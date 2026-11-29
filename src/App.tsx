@@ -1212,7 +1212,7 @@ export default function App() {
       const data = await res.json();
       if (data?.providers && typeof data.providers === 'object') {
         const normalizedProviders: Partial<Record<AIProviderId, AIProviderStatusInfo>> = {};
-        for (const pid of ['gemini', 'groq', 'openrouter'] as AIProviderId[]) {
+        for (const pid of ['gemini', 'groq', 'openrouter', 'cloudflare'] as AIProviderId[]) {
           const entry = data.providers[pid];
           if (entry) {
             normalizedProviders[pid] = normalizeProviderStatusInfo(pid, entry);
@@ -1285,7 +1285,7 @@ export default function App() {
         headers,
         body: JSON.stringify({
           provider: providerId,
-          model: explicitModel || fallbackModel,
+          ...(explicitModel || fallbackModel ? { model: explicitModel || fallbackModel } : {}),
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -1456,7 +1456,7 @@ export default function App() {
       if (data.providers && typeof data.providers === 'object') {
         setProvidersStatus((prev) => {
           const merged: Partial<Record<AIProviderId, AIProviderStatusInfo>> = {};
-          for (const pid of ['gemini', 'groq', 'openrouter'] as AIProviderId[]) {
+          for (const pid of ['gemini', 'groq', 'openrouter', 'cloudflare'] as AIProviderId[]) {
             const incoming = data.providers[pid];
             const prevEntry = prev?.[pid];
             if (incoming) {
@@ -1609,8 +1609,11 @@ export default function App() {
           ? newSettings.openRouterModel || settingsRef.current.openRouterModel
           : undefined) ||
         newSettings.aiModel ||
-        settingsRef.current.aiModel ||
-        AI_PROVIDER_METADATA[nextProvider].defaultModel;
+        (newSettings.aiProvider && newSettings.aiProvider !== settingsRef.current.aiProvider
+          ? AI_PROVIDER_METADATA[nextProvider].defaultModel
+          : settingsRef.current.aiModel) ||
+        AI_PROVIDER_METADATA[nextProvider].defaultModel ||
+        '';
 
       const cachedStatus = providersStatus?.[nextProvider];
       setAiHealth((hPrev) => ({

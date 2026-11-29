@@ -1,4 +1,4 @@
-export type AIProviderId = 'gemini' | 'groq' | 'openrouter';
+export type AIProviderId = 'gemini' | 'groq' | 'openrouter' | 'cloudflare';
 
 export type ProviderConnectionState = 'connected' | 'configured' | 'not_configured' | 'error';
 
@@ -12,6 +12,14 @@ export interface AIModelOption {
   description?: string;
   isDefault?: boolean;
   supportsVision?: boolean;
+  taskName?: string;
+  status?: string;
+  isTextGeneration?: boolean;
+  isExperimental?: boolean;
+  isDeprecated?: boolean;
+  isLoRA?: boolean;
+  isPaidBlockedByDefault?: boolean;
+  hasPriceInfo?: boolean;
 }
 
 export interface ProviderErrorLogEntry {
@@ -36,12 +44,19 @@ export interface ConnectionHistoryEntry {
   code?: string;
 }
 
+export interface CloudflareDailyUsageSummary {
+  dateUtc: string;
+  used: number;
+  limit: number;
+  remaining: number;
+}
+
 export interface AIProviderStatusInfo {
   id: AIProviderId;
   name: string;
   badge: string;
   description: string;
-  envVarName: 'GEMINI_API_KEY' | 'GROQ_API_KEY' | 'OPENROUTER_API_KEY';
+  envVarName: 'GEMINI_API_KEY' | 'GROQ_API_KEY' | 'OPENROUTER_API_KEY' | 'CLOUDFLARE_API_TOKEN';
   configured: boolean;
   status: ProviderConnectionState;
   generationVerified?: boolean;
@@ -57,13 +72,16 @@ export interface AIProviderStatusInfo {
   error?: string;
   errorLog?: ProviderErrorLogEntry[];
   source?: 'live' | 'catalog';
+  enabled?: boolean;
+  allowPaidModels?: boolean;
+  dailyUsage?: CloudflareDailyUsageSummary;
 }
 
 export interface AIProviderSummaryMeta {
   id: AIProviderId;
   name: string;
   shortName: string;
-  envVarName: 'GEMINI_API_KEY' | 'GROQ_API_KEY' | 'OPENROUTER_API_KEY';
+  envVarName: 'GEMINI_API_KEY' | 'GROQ_API_KEY' | 'OPENROUTER_API_KEY' | 'CLOUDFLARE_API_TOKEN';
   defaultModel: string;
   description: string;
   freeTierNotice: string;
@@ -96,6 +114,15 @@ export const AI_PROVIDER_METADATA: Record<AIProviderId, AIProviderSummaryMeta> =
     defaultModel: 'openrouter/free',
     description: 'Unified gateway to curated free and paid models with transparent pricing.',
     freeTierNotice: 'Free (:free & openrouter/free) models have rate/daily limits. Paid models require account credits and are never auto-selected.',
+  },
+  cloudflare: {
+    id: 'cloudflare',
+    name: 'Cloudflare Workers AI',
+    shortName: 'Cloudflare',
+    envVarName: 'CLOUDFLARE_API_TOKEN',
+    defaultModel: '',
+    description: 'Serverless edge AI inference via Cloudflare live model catalog (4th fallback).',
+    freeTierNotice: 'Models are verified dynamically from Cloudflare live catalog. Paid usage is disabled by default and guarded by an application-level daily ceiling.',
   },
 };
 
@@ -269,10 +296,13 @@ export const OPENROUTER_FALLBACK_MODELS: AIModelOption[] = [
   },
 ];
 
+// Never hardcode or assume Cloudflare models are free or available; populated exclusively from live catalog.
+export const CLOUDFLARE_CURATED_MODELS: AIModelOption[] = [];
+
 export function normalizeAIProviderId(raw?: unknown): AIProviderId {
   if (typeof raw !== 'string') return 'gemini';
   const cleaned = raw.trim().toLowerCase();
-  if (cleaned === 'groq' || cleaned === 'openrouter' || cleaned === 'gemini') {
+  if (cleaned === 'groq' || cleaned === 'openrouter' || cleaned === 'gemini' || cleaned === 'cloudflare') {
     return cleaned;
   }
   return 'gemini';
@@ -285,6 +315,7 @@ export function getProviderDisplayName(id: AIProviderId): string {
 export function getProviderSelectorOptionLabel(id: AIProviderId): string {
   if (id === 'gemini') return 'Google Gemini (Default)';
   if (id === 'groq') return 'Groq';
+  if (id === 'cloudflare') return 'Cloudflare Workers AI';
   return 'OpenRouter';
 }
 
@@ -358,6 +389,7 @@ export function getProviderStatusLabel(status: ProviderConnectionState): string 
 export function getStaticCatalogForProvider(provider: AIProviderId): AIModelOption[] {
   if (provider === 'groq') return GROQ_CURATED_MODELS;
   if (provider === 'openrouter') return OPENROUTER_FALLBACK_MODELS;
+  if (provider === 'cloudflare') return CLOUDFLARE_CURATED_MODELS;
   return GEMINI_SUPPORTED_MODELS;
 }
 
@@ -387,7 +419,13 @@ export function normalizeProviderStatusInfo(
     name: raw?.name || meta.name,
     badge:
       raw?.badge ||
-      (id === 'gemini' ? 'Default' : id === 'groq' ? 'Fast LPU' : 'Free & Paid Models'),
+      (id === 'gemini'
+        ? 'Default'
+        : id === 'groq'
+        ? 'Fast LPU'
+        : id === 'cloudflare'
+        ? 'Edge Workers AI'
+        : 'Free & Paid Models'),
     description: raw?.description || meta.description,
     envVarName: raw?.envVarName || meta.envVarName,
     configured: typeof raw?.configured === 'boolean' ? raw.configured : fallbackStatus !== 'not_configured',
@@ -417,6 +455,9 @@ export function normalizeProviderStatusInfo(
         }
       : {}),
     ...(raw?.source ? { source: raw.source } : {}),
+    ...(typeof raw?.enabled === 'boolean' ? { enabled: raw.enabled } : {}),
+    ...(typeof raw?.allowPaidModels === 'boolean' ? { allowPaidModels: raw.allowPaidModels } : {}),
+    ...(raw?.dailyUsage ? { dailyUsage: raw.dailyUsage } : {}),
   };
 }
 
@@ -498,8 +539,205 @@ export function classifyOpenRouterModel(raw: {
 }
 
 /**
- * Ensures we NEVER auto-select a Paid model unless the user explicitly selected that paid model ID.
- * If requestedModel is missing, empty, deprecated, or absent from a live catalog, resolves strictly to a Free default model.
+ * Preserves namespace/model path segments (`@cf/meta/llama-3.1-8b-instruct`) without encoding `/` to `%2F`.
+ * Rejects path traversal, query injection, or malformed model IDs.
+ */
+export function buildCloudflareModelPath(rawModelId: string): string {
+  const trimmed = String(rawModelId || '').trim().replace(/^\/+|\/+$/g, '');
+  if (!trimmed || trimmed.includes('..') || trimmed.includes('?') || trimmed.includes('#') || trimmed.includes('\\')) {
+    throw new Error('Invalid Cloudflare model identifier format.');
+  }
+  const segments = trimmed.split('/');
+  if (segments.length < 2 || segments.length > 6 || segments.some((s) => !s || !/^@?[a-zA-Z0-9._:-]{1,80}$/.test(s))) {
+    throw new Error('Invalid Cloudflare model identifier path segments.');
+  }
+  return segments
+    .map((seg, idx) => (idx === 0 && seg.startsWith('@') ? `@${encodeURIComponent(seg.slice(1))}` : encodeURIComponent(seg)))
+    .join('/');
+}
+
+export interface CloudflareCatalogModel extends AIModelOption {
+  provider: 'cloudflare';
+  taskName: string;
+  status: string;
+  isTextGeneration: boolean;
+  hasVision: boolean;
+  isExperimental: boolean;
+  isDeprecated: boolean;
+  isLoRA: boolean;
+  isPaidBlockedByDefault: boolean;
+  hasPriceInfo: boolean;
+}
+
+export function classifyCloudflareModel(raw: any): CloudflareCatalogModel | null {
+  const rawName = String(raw?.name || '').trim();
+  const rawId = String(raw?.id || '').trim();
+  // Cloudflare /ai/models/search sets `name` to "@cf/vendor/model" (preferred REST run path) and `id` to UUID
+  const canonicalId = rawName.startsWith('@') ? rawName : rawId.startsWith('@') ? rawId : rawName || rawId;
+  if (!canonicalId) return null;
+
+  const taskName = String(raw?.task?.name || raw?.task?.id || raw?.task || '').trim();
+  const taskLower = taskName.toLowerCase();
+  const isTextGeneration =
+    taskLower === 'text generation' ||
+    taskLower === 'text-generation' ||
+    taskLower === 'text_generation';
+
+  const properties: Array<{ property_id?: string; propertyId?: string; value?: unknown }> = Array.isArray(raw?.properties)
+    ? raw.properties
+    : [];
+
+  let isBeta = false;
+  let isDeprecated = false;
+  let isLoRA = /\blora\b/i.test(canonicalId);
+  let contextLength: number | undefined = undefined;
+  let hasVision = /vision|\bvl\b|llama-3\.2-11b-vision|llama-4|llava/i.test(canonicalId);
+  let hasPositivePrice = false;
+  let hasExplicitZeroPrice = false;
+  let hasPriceInfo = false;
+
+  const inspectPriceList = (priceRaw: unknown) => {
+    const items = Array.isArray(priceRaw) ? priceRaw : priceRaw && typeof priceRaw === 'object' ? [priceRaw] : [];
+    for (const entry of items) {
+      const unitPrice = parsePriceNumber((entry as any)?.price ?? (entry as any)?.unit_price ?? (entry as any)?.amount);
+      hasPriceInfo = true;
+      if (unitPrice > 0) {
+        hasPositivePrice = true;
+      } else if (unitPrice === 0) {
+        hasExplicitZeroPrice = true;
+      }
+    }
+  };
+
+  if (raw?.price !== undefined) inspectPriceList(raw.price);
+  if (raw?.pricing !== undefined) inspectPriceList(raw.pricing);
+
+  for (const prop of properties) {
+    const key = String(prop?.property_id || prop?.propertyId || '').trim().toLowerCase();
+    const val = prop?.value;
+    const valStr = String(val ?? '').trim().toLowerCase();
+    if (key === 'beta' || key === 'experimental') {
+      if (val === true || valStr === 'true') isBeta = true;
+    } else if (key === 'deprecated' || key === 'planned_deprecation_date') {
+      if (val === true || (valStr && valStr !== 'false' && valStr !== 'none')) isDeprecated = true;
+    } else if (key === 'lora') {
+      if (val === true || valStr === 'true') isLoRA = true;
+    } else if (key === 'context_window' || key === 'max_input_tokens') {
+      const parsed = Number(val);
+      if (Number.isFinite(parsed) && parsed > 0) contextLength = parsed;
+    } else if (key === 'price' || key === 'pricing') {
+      inspectPriceList(val);
+    } else if (key === 'terms' && valStr.includes('paid')) {
+      hasPositivePrice = true;
+      hasPriceInfo = true;
+    } else if ((key === 'input_modalities' || key === 'vision') && (val === true || valStr.includes('image'))) {
+      hasVision = true;
+    }
+  }
+
+  const rawStatus = String(raw?.status || '').trim().toLowerCase();
+  if (rawStatus === 'deprecated' || rawStatus === 'unavailable' || rawStatus === 'disabled' || rawStatus === 'retired') {
+    isDeprecated = true;
+  }
+
+  // Only treat pricing as paid when catalog explicitly indicates non-zero pricing or paid terms;
+  // NEVER claim catalog presence proves unlimited free allocation.
+  const isPaidModel = hasPositivePrice;
+  const pricingLabel = isPaidModel
+    ? 'Paid Cloudflare Plan (Blocked by default)'
+    : hasExplicitZeroPrice
+    ? 'Catalog Listed $0 (Daily ceiling enforced)'
+    : 'Plan-dependent (Daily ceiling enforced)';
+
+  return {
+    id: canonicalId,
+    name: canonicalId,
+    provider: 'cloudflare',
+    isFree: !isPaidModel,
+    pricingLabel,
+    ...(contextLength ? { contextLength } : {}),
+    description:
+      typeof raw?.description === 'string' && raw.description.trim()
+        ? raw.description.trim().slice(0, 180)
+        : taskName
+        ? `${taskName} model via Cloudflare Workers AI`
+        : undefined,
+    isDefault: false,
+    supportsVision: hasVision,
+    taskName,
+    status: rawStatus || 'available',
+    isTextGeneration,
+    hasVision,
+    isExperimental: isBeta,
+    isDeprecated,
+    isLoRA,
+    isPaidBlockedByDefault: isPaidModel,
+    hasPriceInfo,
+  };
+}
+
+export function checkCloudflareModelCapability(
+  model: CloudflareCatalogModel | AIModelOption | undefined | null,
+  options?: { requiresVision?: boolean; allowPaid?: boolean }
+): { compatible: boolean; code?: string; reason?: string } {
+  if (!model) {
+    return {
+      compatible: false,
+      code: 'MODEL_UNAVAILABLE',
+      reason: 'Requested Cloudflare Workers AI model was not found in the live account catalog.',
+    };
+  }
+  const statusLower = String((model as CloudflareCatalogModel).status || '').toLowerCase();
+  if (
+    (model as CloudflareCatalogModel).isDeprecated ||
+    statusLower === 'deprecated' ||
+    statusLower === 'unavailable' ||
+    statusLower === 'disabled' ||
+    statusLower === 'retired'
+  ) {
+    return {
+      compatible: false,
+      code: 'MODEL_UNAVAILABLE',
+      reason: `Cloudflare model ${model.id} is marked ${statusLower || 'deprecated'} and cannot be used.`,
+    };
+  }
+  if ((model as CloudflareCatalogModel).isLoRA) {
+    return {
+      compatible: false,
+      code: 'MODEL_INCOMPATIBLE',
+      reason: `Cloudflare model ${model.id} is a LoRA adapter rather than a standalone Text Generation model.`,
+    };
+  }
+  if ((model as CloudflareCatalogModel).isTextGeneration === false) {
+    const task = (model as CloudflareCatalogModel).taskName || 'non-text';
+    return {
+      compatible: false,
+      code: 'MODEL_INCOMPATIBLE',
+      reason: `Cloudflare model ${model.id} has task "${task}" instead of Text Generation.`,
+    };
+  }
+  const isPaidModel = (model as CloudflareCatalogModel).isPaidBlockedByDefault || model.isFree === false;
+  if (isPaidModel && options?.allowPaid !== true) {
+    return {
+      compatible: false,
+      code: 'PAID_MODEL_DISABLED',
+      reason: `Cloudflare model ${model.id} requires paid usage and is blocked by default policy.`,
+    };
+  }
+  const supportsVision = Boolean((model as CloudflareCatalogModel).hasVision ?? model.supportsVision);
+  if (options?.requiresVision && !supportsVision) {
+    return {
+      compatible: false,
+      code: 'MODEL_UNSUPPORTED_MODALITY',
+      reason: `Cloudflare model ${model.id} does not support image/vision inputs.`,
+    };
+  }
+  return { compatible: true };
+}
+
+/**
+ * Ensures we NEVER auto-select a Paid model unless explicitly allowed.
+ * For Cloudflare, strictly requires the model to be present in the live catalog (never assumes or hardcodes models).
  */
 export function resolveSafeModelForProvider(
   provider: AIProviderId,
@@ -507,7 +745,30 @@ export function resolveSafeModelForProvider(
   requestedModel?: string | null,
   options?: { allowPaidExplicit?: boolean; requireInCatalog?: boolean }
 ): { modelId: string; isFree: boolean; modelInfo?: AIModelOption } {
-  const catalog = models.length > 0 ? models : getStaticCatalogForProvider(provider);
+  const catalog = provider === 'cloudflare' ? models : models.length > 0 ? models : getStaticCatalogForProvider(provider);
+
+  if (provider === 'cloudflare') {
+    const eligibleCatalog = catalog.filter(
+      (m) => checkCloudflareModelCapability(m, { allowPaid: options?.allowPaidExplicit === true }).compatible
+    );
+    const cleanedReq = typeof requestedModel === 'string' ? requestedModel.trim() : '';
+    if (cleanedReq) {
+      const matched = catalog.find((m) => m.id === cleanedReq);
+      if (matched) {
+        const cap = checkCloudflareModelCapability(matched, { allowPaid: options?.allowPaidExplicit === true });
+        if (cap.compatible) {
+          return { modelId: matched.id, isFree: matched.isFree, modelInfo: matched };
+        }
+      }
+    }
+    const safeFirst = eligibleCatalog.find((m) => m.isFree) || eligibleCatalog[0];
+    return {
+      modelId: safeFirst?.id || '',
+      isFree: safeFirst ? safeFirst.isFree : true,
+      modelInfo: safeFirst,
+    };
+  }
+
   const freeModels = catalog.filter((m) => m.isFree);
   const fallbackFree =
     freeModels.find((m) => m.isDefault) ||
@@ -524,13 +785,9 @@ export function resolveSafeModelForProvider(
         return { modelId: matched.id, isFree: matched.isFree, modelInfo: matched };
       }
     }
-    // If caller passed a known deprecated OpenRouter free model (e.g. old localStorage/Firestore),
-    // fall through to the safe default OpenRouter free model instead of dispatching a dead ID.
     const isKnownDeprecated =
       provider === 'openrouter' && DEPRECATED_OPENROUTER_MODEL_IDS.has(cleanedReq);
 
-    // Only allow uncataloged OpenRouter model IDs when catalog is offline fallback (not exhaustive live list)
-    // and not a known deprecated ID.
     if (
       provider === 'openrouter' &&
       !isKnownDeprecated &&
@@ -572,17 +829,39 @@ export function classifyProviderError(
     lower.includes('unauthorized') ||
     lower.includes('incorrect api key') ||
     lower.includes('no auth credentials') ||
+    lower.includes('authentication error') ||
+    lower.includes('invalid access token') ||
+    lower.includes('unable to authenticate') ||
+    lower.includes('cloudflare code 10000') ||
+    lower.includes('cloudflare code 9109') ||
     lower.includes('user not found')
   ) {
     return {
       httpStatus: 401,
       code: 'INVALID_API_KEY',
-      message: `${providerName} rejected the configured server API key. Please verify ${AI_PROVIDER_METADATA[provider].envVarName} on the server.`,
+      message: `${providerName} rejected the configured server credentials. Please verify ${AI_PROVIDER_METADATA[provider].envVarName} on the server.`,
+    };
+  }
+
+  if (
+    statusCode === 403 ||
+    lower.includes('permission denied') ||
+    lower.includes('permission_denied') ||
+    lower.includes('not authorized') ||
+    lower.includes('workers ai') && lower.includes('permission')
+  ) {
+    return {
+      httpStatus: 403,
+      code: 'PROVIDER_FORBIDDEN',
+      message: `${providerName} denied access due to insufficient permissions or account restrictions.`,
     };
   }
 
   if (
     statusCode === 402 ||
+    lower.includes('paid_model_disabled') ||
+    lower.includes('paid-only') ||
+    lower.includes('paid usage') ||
     lower.includes('insufficient credits') ||
     lower.includes('insufficient_quota') ||
     lower.includes('payment required') ||
@@ -591,8 +870,19 @@ export function classifyProviderError(
   ) {
     return {
       httpStatus: 402,
-      code: 'INSUFFICIENT_CREDITS',
-      message: `${providerName} returned insufficient credits for the selected model. Please pick a Free (:free) model or add credits to your ${providerName} account.`,
+      code: provider === 'cloudflare' ? 'PAID_MODEL_DISABLED' : 'INSUFFICIENT_CREDITS',
+      message:
+        provider === 'cloudflare'
+          ? 'This Cloudflare Workers AI model requires paid usage and is blocked by default safety policy.'
+          : `${providerName} returned insufficient credits for the selected model. Please pick a Free (:free) model or add credits to your ${providerName} account.`,
+    };
+  }
+
+  if (lower.includes('daily ceiling') || lower.includes('daily request limit')) {
+    return {
+      httpStatus: 429,
+      code: 'DAILY_CEILING_REACHED',
+      message: `${providerName} application daily usage ceiling reached. Resets at next UTC midnight.`,
     };
   }
 
@@ -615,12 +905,16 @@ export function classifyProviderError(
     lower.includes('model_not_found') ||
     lower.includes('does not exist') ||
     lower.includes('no endpoints found') ||
-    lower.includes('is not a valid model')
+    lower.includes('is not a valid model') ||
+    lower.includes('no such model') ||
+    lower.includes('model_incompatible') ||
+    lower.includes('model_unavailable') ||
+    lower.includes('not found in the live')
   ) {
     return {
       httpStatus: 400,
       code: 'MODEL_UNAVAILABLE',
-      message: `The selected ${providerName} model is currently unavailable or deprecated. Please pick another supported model.`,
+      message: `The selected ${providerName} model is currently unavailable, incompatible, or deprecated. Please pick another supported model.`,
     };
   }
 
@@ -646,14 +940,6 @@ export function classifyProviderError(
     };
   }
 
-  if (statusCode === 403 || lower.includes('permission denied')) {
-    return {
-      httpStatus: 403,
-      code: 'PROVIDER_FORBIDDEN',
-      message: `${providerName} denied access for this request or model. Please verify account permissions or select a free model.`,
-    };
-  }
-
   return {
     httpStatus: statusCode >= 400 && statusCode < 600 ? statusCode : 502,
     code: 'PROVIDER_ERROR',
@@ -669,6 +955,10 @@ export function sanitizeProviderSecretText(raw: unknown): string {
     .replace(/gsk_[0-9A-Za-z_-]{6,}/g, '[REDACTED_API_KEY]')
     .replace(/sk-or-(?:v1-)?[0-9A-Za-z_-]{6,}/g, '[REDACTED_API_KEY]')
     .replace(/sk-[0-9A-Za-z_-]{12,}/g, '[REDACTED_API_KEY]')
+    .replace(/cfut_[0-9A-Za-z_-]{6,}/gi, '[REDACTED_API_KEY]')
+    .replace(/cfat_[0-9A-Za-z_-]{6,}/gi, '[REDACTED_API_KEY]')
+    .replace(/(\/accounts\/)[a-f0-9]{16,}/gi, '$1[REDACTED_ACCOUNT]')
+    .replace(/(account[_ -]?id\s*[:=]\s*["']?)[a-f0-9]{16,}/gi, '$1[REDACTED_ACCOUNT]')
     .replace(/(Bearer\s+)[A-Za-z0-9._-]{8,}/gi, '$1[REDACTED_TOKEN]')
     .replace(/([?&]key=)[^&\s"']+/gi, '$1[REDACTED]');
 }
@@ -678,12 +968,24 @@ export const GEMINI_QUOTA_FALLBACK_NOTICE =
   'Your primary AI model has reached its usage limit. Aadesh AI automatically switched to Gemini 3.1 Flash-Lite for uninterrupted assistance.';
 
 /**
- * Returns true for 400/401/403 client/auth errors that MUST NEVER trigger silent model fallback.
+ * Returns true for 400/401/402/403/404 client/auth/permission/invalid-model/paid-only errors that MUST NEVER trigger silent model fallback or retries.
  */
 export function isNonFallbackClientError(err: unknown): boolean {
-  const status = Number((err as any)?.status || (err as any)?.code || 0);
+  const status = Number((err as any)?.status || (err as any)?.statusCode || (err as any)?.code || 0);
+  const providerCode = String((err as any)?.providerCode || (err as any)?.code || '').toUpperCase();
   const msg = sanitizeProviderSecretText(err).toLowerCase();
-  if (status === 400 || status === 401 || status === 403) {
+  if (status === 400 || status === 401 || status === 402 || status === 403 || status === 404) {
+    return true;
+  }
+  if (
+    providerCode === 'INVALID_API_KEY' ||
+    providerCode === 'PROVIDER_FORBIDDEN' ||
+    providerCode === 'PAID_MODEL_DISABLED' ||
+    providerCode === 'INSUFFICIENT_CREDITS' ||
+    providerCode === 'MODEL_UNAVAILABLE' ||
+    providerCode === 'MODEL_INCOMPATIBLE' ||
+    providerCode === 'MODEL_UNSUPPORTED_MODALITY'
+  ) {
     return true;
   }
   return (
@@ -695,7 +997,16 @@ export function isNonFallbackClientError(err: unknown): boolean {
     msg.includes('permission denied') ||
     msg.includes('permission_denied') ||
     msg.includes('unauthorized') ||
-    msg.includes('no auth credentials')
+    msg.includes('authentication error') ||
+    msg.includes('no auth credentials') ||
+    msg.includes('no such model') ||
+    msg.includes('invalid model') ||
+    msg.includes('paid-only') ||
+    msg.includes('paid usage') ||
+    msg.includes('requires paid usage') ||
+    msg.includes('payment required') ||
+    msg.includes('cloudflare code 10000') ||
+    msg.includes('cloudflare code 9109')
   );
 }
 
@@ -823,10 +1134,16 @@ export function resolveProviderHealthDisplay(
 /**
  * Priority order for automatic AI provider failover:
  * 1. Google Gemini (primary/default)
- * 2. Groq (first fallback)
- * 3. OpenRouter (second fallback)
+ * 2. Groq (second)
+ * 3. OpenRouter (third)
+ * 4. Cloudflare Workers AI (fourth)
  */
-export const AI_PROVIDER_FAILOVER_PRIORITY: AIProviderId[] = ['gemini', 'groq', 'openrouter'];
+export const AI_PROVIDER_FAILOVER_PRIORITY: AIProviderId[] = [
+  'gemini',
+  'groq',
+  'openrouter',
+  'cloudflare',
+];
 
 export function getFailoverProviderChain(
   preferredProvider: AIProviderId,
@@ -849,8 +1166,9 @@ export function getFailoverProviderChain(
  * - HTTP 429, quota exhaustion, rate limiting, RESOURCE_EXHAUSTED
  * - HTTP 503, 504, temporary server overload, high demand, or request timeout
  * Returns false for:
- * - User errors, malformed prompts, validation errors (HTTP 400)
+ * - User errors, malformed prompts, validation errors, invalid/incompatible models (HTTP 400, 404)
  * - Authentication/authorization errors (HTTP 401, 403, invalid API key, permission denied)
+ * - Paid-only/billing errors (HTTP 402)
  * - Safety blocks or content moderation refusals
  */
 export function isProviderFailoverEligibleError(err: unknown): boolean {
@@ -863,18 +1181,22 @@ export function isProviderFailoverEligibleError(err: unknown): boolean {
   );
   const msg = sanitizeProviderSecretText(err).toLowerCase();
 
-  // Explicit safety or client refusal blocks must never trigger failover
+  // Explicit safety, paid-only, invalid-model, or auth/permission blocks must never trigger failover
   if (
     status === 400 ||
     status === 401 ||
+    status === 402 ||
     status === 403 ||
+    status === 404 ||
     msg.includes('safety') ||
     msg.includes('blocked') ||
     msg.includes('harm') ||
     msg.includes('invalid_argument') ||
     msg.includes('permission_denied') ||
     msg.includes('unauthorized') ||
-    msg.includes('forbidden')
+    msg.includes('forbidden') ||
+    msg.includes('no such model') ||
+    msg.includes('paid-only')
   ) {
     return false;
   }

@@ -515,10 +515,13 @@ export interface GeneratedImageItem {
   id: string;
   userId?: string;
   prompt: string;
+  negativePrompt?: string;
   revisedPrompt?: string;
   style: ImageStylePreset | string;
   aspectRatio: ImageAspectRatio | string;
   resolution?: ImageQualitySize | string;
+  provider?: string;
+  mode?: 'generate' | 'edit';
   modelName: string;
   mimeType: string;
   imageDataUrl: string;

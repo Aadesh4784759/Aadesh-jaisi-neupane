@@ -26,11 +26,14 @@ export type FailoverProviderFilter =
   | 'gemini_failed'
   | 'groq_failed'
   | 'openrouter_failed'
+  | 'cloudflare_failed'
   | 'groq_fallback'
   | 'openrouter_fallback'
+  | 'cloudflare_fallback'
   | 'gemini'
   | 'groq'
-  | 'openrouter';
+  | 'openrouter'
+  | 'cloudflare';
 
 export type FailoverSortField =
   | 'timestamp'
@@ -62,13 +65,18 @@ export function filterFailoverEvents(
       return events.filter((e) => e.failedProvider === 'groq');
     case 'openrouter_failed':
       return events.filter((e) => e.failedProvider === 'openrouter');
+    case 'cloudflare_failed':
+      return events.filter((e) => e.failedProvider === 'cloudflare');
     case 'groq_fallback':
       return events.filter((e) => e.fallbackProvider === 'groq');
     case 'openrouter_fallback':
       return events.filter((e) => e.fallbackProvider === 'openrouter');
+    case 'cloudflare_fallback':
+      return events.filter((e) => e.fallbackProvider === 'cloudflare');
     case 'gemini':
     case 'groq':
     case 'openrouter':
+    case 'cloudflare':
       return events.filter(
         (e) => e.failedProvider === filter || e.fallbackProvider === filter
       );
@@ -224,7 +232,7 @@ export const FailoverActivityTab: React.FC<FailoverActivityTabProps> = ({
             </span>
           </div>
           <p className="text-xs text-purple-200/75 flex flex-wrap items-center gap-x-3 gap-y-1">
-            <span>Automatic provider switch events (Gemini → Groq → OpenRouter)</span>
+            <span>Automatic provider switch events (Gemini → Groq → OpenRouter → Cloudflare)</span>
             <span className="inline-flex items-center gap-1 text-sky-300 font-mono text-[11px]">
               <Clock className="w-3 h-3" />
               <span>Local timezone: {effectiveTimezone}</span>
@@ -246,11 +254,14 @@ export const FailoverActivityTab: React.FC<FailoverActivityTabProps> = ({
               <option value="gemini_failed" className="bg-slate-900 text-white">Gemini Failures Only</option>
               <option value="groq_failed" className="bg-slate-900 text-white">Groq Failures Only</option>
               <option value="openrouter_failed" className="bg-slate-900 text-white">OpenRouter Failures Only</option>
+              <option value="cloudflare_failed" className="bg-slate-900 text-white">Cloudflare Failures Only</option>
               <option value="groq_fallback" className="bg-slate-900 text-white">Groq Fallbacks Only</option>
               <option value="openrouter_fallback" className="bg-slate-900 text-white">OpenRouter Fallbacks Only</option>
+              <option value="cloudflare_fallback" className="bg-slate-900 text-white">Cloudflare Fallbacks Only</option>
               <option value="gemini" className="bg-slate-900 text-white">Google Gemini (All)</option>
               <option value="groq" className="bg-slate-900 text-white">Groq (All)</option>
               <option value="openrouter" className="bg-slate-900 text-white">OpenRouter (All)</option>
+              <option value="cloudflare" className="bg-slate-900 text-white">Cloudflare Workers AI (All)</option>
             </select>
           </label>
 

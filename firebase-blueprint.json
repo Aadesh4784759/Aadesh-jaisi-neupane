@@ -61,7 +61,7 @@
         "aiProvider": {
           "type": "string",
           "description": "User selected AI provider ID",
-          "enum": ["gemini", "groq", "openrouter"]
+          "enum": ["gemini", "groq", "openrouter", "cloudflare"]
         },
         "aiModel": {
           "type": "string",
@@ -352,8 +352,13 @@
         },
         "imageUrl": {
           "type": "string",
-          "description": "Optional attached image reference",
-          "maxLength": 1000
+          "description": "Optional attached image reference or compressed preview",
+          "maxLength": 200000
+        },
+        "videoUrl": {
+          "type": "string",
+          "description": "Optional attached or generated video reference",
+          "maxLength": 200000
         },
         "isVoice": {
           "type": "boolean",
@@ -362,7 +367,7 @@
         "provider": {
           "type": "string",
           "description": "AI provider that generated this response",
-          "enum": ["gemini", "groq", "openrouter"]
+          "enum": ["gemini", "groq", "openrouter", "cloudflare"]
         },
         "modelUsed": {
           "type": "string",
@@ -553,11 +558,14 @@
         "id": { "type": "string", "maxLength": 128 },
         "userId": { "type": "string", "maxLength": 128 },
         "prompt": { "type": "string", "maxLength": 1500 },
+        "negativePrompt": { "type": "string", "maxLength": 600 },
         "revisedPrompt": { "type": "string", "maxLength": 1500 },
         "style": { "type": "string", "maxLength": 64 },
         "aspectRatio": { "type": "string", "maxLength": 16 },
         "resolution": { "type": "string", "maxLength": 16 },
-        "modelName": { "type": "string", "maxLength": 80 },
+        "provider": { "type": "string", "maxLength": 40 },
+        "mode": { "type": "string", "enum": ["generate", "edit"] },
+        "modelName": { "type": "string", "maxLength": 120 },
         "mimeType": { "type": "string", "maxLength": 40 },
         "storageLocation": { "type": "string", "maxLength": 256 },
         "createdAt": { "type": "string", "maxLength": 50 },

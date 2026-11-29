@@ -45,6 +45,25 @@ import {
   listOwnerAuditLogs,
   listOwnerUserConversations,
 } from './server/firebaseAdmin';
+import {
+  callCloudflareChatCompletion,
+  callCloudflareImageGeneration,
+  fetchCloudflareCatalogCached,
+  fetchCloudflareImageCatalogCached,
+  getCloudflareConfig,
+  getCloudflareDailyUsage,
+  getCloudflareDailyUsageAsync,
+  isCloudflareConfiguredAndEnabled,
+  resolveAndCheckCloudflareModel,
+  runOwnerCloudflareDiagnosticTest,
+  sanitizeCloudflareText,
+  streamCloudflareChatCompletion,
+} from './server/cloudflareWorkersAi';
+import {
+  atomicReserveAndExecuteQuota,
+  checkAndRecordIdempotency,
+  getDailyQuotaStatus,
+} from './server/aiQuotaService';
 
 dotenv.config();
 
@@ -640,7 +659,7 @@ function sanitizeErrorMessage(err: unknown): string {
         ? String((err as any).message)
         : 'Unexpected error communicating with AI provider.';
 
-  return sanitizeProviderSecretText(raw);
+  return sanitizeCloudflareText(sanitizeProviderSecretText(raw));
 }
 
 function sanitizeModelName(rawModel?: string): string {
@@ -722,6 +741,7 @@ function isProviderConfiguredOnServer(provider: AIProviderId): boolean {
   if (provider === 'gemini') return Boolean(getGeminiClient());
   if (provider === 'groq') return Boolean(getGroqApiKey());
   if (provider === 'openrouter') return Boolean(getOpenRouterApiKey());
+  if (provider === 'cloudflare') return isCloudflareConfiguredAndEnabled();
   return false;
 }
 
@@ -989,6 +1009,7 @@ const providerErrorLogs: Record<AIProviderId, ProviderErrorLogEntry[]> = {
   gemini: [],
   groq: [],
   openrouter: [],
+  cloudflare: [],
 };
 
 const lastSuccessfulProviderConnectedAt: Partial<Record<AIProviderId, string>> = {};
@@ -1659,6 +1680,114 @@ async function getOpenRouterProviderStatus(forceRefresh: boolean = false): Promi
   };
 }
 
+async function getCloudflareProviderStatus(
+  forceRefresh: boolean = false
+): Promise<AIProviderStatusInfo> {
+  const cfg = getCloudflareConfig();
+  const dailyUsage = getCloudflareDailyUsage();
+  const meta = AI_PROVIDER_METADATA.cloudflare;
+  const checkedAtIso = new Date().toISOString();
+
+  if (!cfg.enabled) {
+    return {
+      id: 'cloudflare',
+      name: meta.name,
+      badge: 'Edge Workers AI',
+      description: meta.description,
+      envVarName: meta.envVarName,
+      configured: false,
+      status: 'not_configured',
+      generationVerified: false,
+      defaultModel: '',
+      activeModel: '',
+      models: [],
+      freeModelsCount: 0,
+      paidModelsCount: 0,
+      latencyMs: 0,
+      checkedAt: checkedAtIso,
+      error: 'Cloudflare Workers AI is disabled via CLOUDFLARE_ENABLED=false.',
+      errorLog: [...providerErrorLogs.cloudflare],
+      source: 'catalog',
+      enabled: false,
+      allowPaidModels: cfg.allowPaid,
+      dailyUsage,
+    };
+  }
+
+  if (!cfg.accountIdConfigured || !cfg.apiTokenConfigured) {
+    return {
+      id: 'cloudflare',
+      name: meta.name,
+      badge: 'Edge Workers AI',
+      description: meta.description,
+      envVarName: meta.envVarName,
+      configured: false,
+      status: 'not_configured',
+      generationVerified: false,
+      defaultModel: '',
+      activeModel: '',
+      models: [],
+      freeModelsCount: 0,
+      paidModelsCount: 0,
+      latencyMs: 0,
+      checkedAt: checkedAtIso,
+      error: 'CLOUDFLARE_ACCOUNT_ID or CLOUDFLARE_API_TOKEN is missing on the server.',
+      errorLog: [...providerErrorLogs.cloudflare],
+      source: 'catalog',
+      enabled: true,
+      allowPaidModels: cfg.allowPaid,
+      dailyUsage,
+    };
+  }
+
+  const catalog = await fetchCloudflareCatalogCached({ forceRefresh });
+  const resolvedDefault = resolveSafeModelForProvider('cloudflare', catalog.models, '', {
+    allowPaidExplicit: cfg.allowPaid,
+    requireInCatalog: true,
+  });
+  const verification = getFreshProviderVerification('cloudflare');
+
+  let status: ProviderConnectionState = 'configured';
+  let errorMsg = catalog.error;
+  if (!catalog.ok) {
+    status = 'error';
+  } else if (verification?.verified) {
+    status = 'connected';
+    errorMsg = undefined;
+  } else if (verification && !verification.verified && verification.error) {
+    status = 'error';
+    errorMsg = verification.error;
+  } else {
+    status = 'configured';
+  }
+
+  return {
+    id: 'cloudflare',
+    name: meta.name,
+    badge: 'Edge Workers AI',
+    description: meta.description,
+    envVarName: meta.envVarName,
+    configured: true,
+    status,
+    generationVerified: Boolean(verification?.verified && catalog.ok),
+    lastTestedAt: verification ? new Date(verification.testedAtMs).toISOString() : null,
+    ...(verification?.verified ? { lastVerifiedModel: verification.model } : {}),
+    defaultModel: resolvedDefault.modelId,
+    activeModel: verification?.verified ? verification.model : resolvedDefault.modelId,
+    models: catalog.models,
+    freeModelsCount: catalog.models.filter((m) => m.isFree).length,
+    paidModelsCount: catalog.paidModelsCount,
+    latencyMs: verification?.latencyMs ?? catalog.latencyMs,
+    checkedAt: checkedAtIso,
+    ...(errorMsg ? { error: errorMsg } : {}),
+    errorLog: [...providerErrorLogs.cloudflare],
+    source: catalog.source,
+    enabled: cfg.enabled,
+    allowPaidModels: cfg.allowPaid,
+    dailyUsage,
+  };
+}
+
 async function getAllProviderStatuses(
   forceRefresh: boolean = false,
   requestedGeminiModel?: string
@@ -1667,10 +1796,11 @@ async function getAllProviderStatuses(
   geminiProbeOk: boolean;
   checkedAtIso: string;
 }> {
-  const [geminiRes, groqStatus, openRouterStatus] = await Promise.all([
+  const [geminiRes, groqStatus, openRouterStatus, cloudflareStatus] = await Promise.all([
     getGeminiProviderStatus(forceRefresh, requestedGeminiModel),
     getGroqProviderStatus(forceRefresh),
     getOpenRouterProviderStatus(forceRefresh),
+    getCloudflareProviderStatus(forceRefresh),
   ]);
 
   return {
@@ -1678,6 +1808,7 @@ async function getAllProviderStatuses(
       gemini: geminiRes.statusInfo,
       groq: groqStatus,
       openrouter: openRouterStatus,
+      cloudflare: cloudflareStatus,
     },
     geminiProbeOk: geminiRes.geminiProbeOk,
     checkedAtIso: geminiRes.checkedAtIso,
@@ -2037,6 +2168,9 @@ app.get('/api/health', async (req: Request, res: Response): Promise<void> => {
         | 'checkedAt'
         | 'error'
         | 'errorLog'
+        | 'enabled'
+        | 'allowPaidModels'
+        | 'dailyUsage'
       >
     > = {
       gemini: {
@@ -2095,6 +2229,28 @@ app.get('/api/health', async (req: Request, res: Response): Promise<void> => {
         checkedAt: providers.openrouter.checkedAt,
         ...(providers.openrouter.error ? { error: providers.openrouter.error } : {}),
         errorLog: providers.openrouter.errorLog || [],
+      },
+      cloudflare: {
+        id: providers.cloudflare.id,
+        name: providers.cloudflare.name,
+        badge: providers.cloudflare.badge,
+        envVarName: providers.cloudflare.envVarName,
+        configured: providers.cloudflare.configured,
+        status: providers.cloudflare.status,
+        generationVerified: Boolean(providers.cloudflare.generationVerified),
+        lastTestedAt: providers.cloudflare.lastTestedAt ?? null,
+        ...(providers.cloudflare.lastVerifiedModel ? { lastVerifiedModel: providers.cloudflare.lastVerifiedModel } : {}),
+        defaultModel: providers.cloudflare.defaultModel,
+        activeModel: providers.cloudflare.activeModel,
+        freeModelsCount: providers.cloudflare.freeModelsCount,
+        paidModelsCount: providers.cloudflare.paidModelsCount,
+        latencyMs: providers.cloudflare.latencyMs,
+        checkedAt: providers.cloudflare.checkedAt,
+        ...(providers.cloudflare.error ? { error: providers.cloudflare.error } : {}),
+        errorLog: providers.cloudflare.errorLog || [],
+        enabled: providers.cloudflare.enabled,
+        allowPaidModels: providers.cloudflare.allowPaidModels,
+        dailyUsage: providers.cloudflare.dailyUsage,
       },
     };
 
@@ -2186,6 +2342,7 @@ app.get('/api/providers/errors', requireAuthenticatedUser, (_req: Request, res: 
       gemini: providerErrorLogs.gemini.slice(0, 3),
       groq: providerErrorLogs.groq.slice(0, 3),
       openrouter: providerErrorLogs.openrouter.slice(0, 3),
+      cloudflare: providerErrorLogs.cloudflare.slice(0, 3),
     },
     checkedAt: new Date().toISOString(),
   });
@@ -2226,6 +2383,23 @@ app.get('/api/providers/models', requireAuthenticatedUser, async (req: Request, 
     return;
   }
 
+  if (provider === 'cloudflare') {
+    const statusInfo = await getCloudflareProviderStatus(forceRefresh);
+    res.json({
+      ok: true,
+      provider,
+      configured: statusInfo.configured,
+      enabled: statusInfo.enabled,
+      status: statusInfo.status,
+      defaultModel: statusInfo.defaultModel,
+      models: statusInfo.models,
+      freeModelsCount: statusInfo.freeModelsCount,
+      paidModelsCount: statusInfo.paidModelsCount,
+      dailyUsage: statusInfo.dailyUsage,
+    });
+    return;
+  }
+
   const geminiRes = await getGeminiProviderStatus(forceRefresh);
   res.json({
     ok: true,
@@ -2241,12 +2415,23 @@ app.get('/api/providers/models', requireAuthenticatedUser, async (req: Request, 
 });
 
 // REAL AI GENERATION CONNECTION TEST ENDPOINT (tests actual AI generation, not just key presence)
+// NOTE: Cloudflare diagnostics are strictly owner-only via POST /api/admin/owner/cloudflare/test.
 app.post('/api/providers/test', requireAuthenticatedUser, async (req: Request, res: Response): Promise<void> => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
   const provider = normalizeAIProviderId(req.body?.provider);
   const requestedModel = typeof req.body?.model === 'string' ? req.body.model.trim() : '';
   const meta = AI_PROVIDER_METADATA[provider];
   const startMs = Date.now();
+
+  if (provider === 'cloudflare') {
+    res.status(403).json({
+      ok: false,
+      provider,
+      code: 'OWNER_ONLY_TEST',
+      error: 'Cloudflare Workers AI connection diagnostics are restricted exclusively to the platform owner.',
+    });
+    return;
+  }
 
   try {
     if (provider === 'gemini') {
@@ -2619,6 +2804,149 @@ Tone requirement: ${personaInstruction}${memoryBlock}`;
     for (let pIdx = 0; pIdx < orderedCandidates.length; pIdx++) {
       const activeProviderToTry = orderedCandidates[pIdx];
 
+      // 0. Cloudflare Workers AI execution (4th fallback)
+      if (activeProviderToTry === 'cloudflare') {
+        if (!isCloudflareConfiguredAndEnabled()) continue;
+        let attemptedModel = activeProviderToTry === requestedProvider ? requestedModel : '';
+
+        try {
+          const cfHistory: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
+            {
+              role: 'system',
+              content: `${systemInstruction}
+
+Return valid JSON matching this schema:
+{
+  "reply": "Accurate, helpful response in clean markdown.",
+  "translation": ${shouldGenerateTranslation ? `"Natural translation of reply into ${translationLangName}."` : '""'},
+  "detectedLanguage": "ISO 639-1 code of user input (e.g. en, ne, hi, es)",
+  "sentiment": "positive | curious | inquiry | urgent | neutral",
+  "suggestedQuestions": ["short follow-up 1", "short follow-up 2", "short follow-up 3"]
+}`,
+            },
+          ];
+          if (Array.isArray(messages)) {
+            for (const msg of messages.slice(-6)) {
+              if (!msg?.content || msg.isError) continue;
+              cfHistory.push({
+                role: msg.role === 'user' ? 'user' : 'assistant',
+                content: String(msg.content),
+              });
+            }
+          }
+          const lastCf = cfHistory[cfHistory.length - 1];
+          if (lastCf && lastCf.role === 'user' && lastCf.content === promptText) {
+            cfHistory[cfHistory.length - 1] = { role: 'user', content: promptText };
+          } else {
+            cfHistory.push({ role: 'user', content: promptText });
+          }
+
+          const cfResult = await callCloudflareChatCompletion({
+            requestedModel: activeProviderToTry === requestedProvider ? requestedModel : undefined,
+            messages: cfHistory,
+            temperature: 0.5,
+            maxTokens: 768,
+            requiresVision: Boolean(imageData),
+            timeoutMs: 24000,
+          });
+          attemptedModel = cfResult.modelUsed;
+          const latencyMs = Date.now() - startTime;
+          recordProviderGenerationResult('cloudflare', {
+            verified: true,
+            model: cfResult.modelUsed,
+            latencyMs,
+            source: 'chat',
+          });
+          providerFailoverCooldowns.delete('cloudflare');
+
+          const isFailover = activeProviderToTry !== requestedProvider;
+          if (isFailover && firstFailedInfo) {
+            recordFailoverEvent({
+              failedProvider: firstFailedInfo.failedProvider,
+              failedModel: firstFailedInfo.failedModel,
+              reasonCode: firstFailedInfo.reasonCode,
+              errorMessage: firstFailedInfo.errorMessage,
+              fallbackProvider: 'cloudflare',
+              fallbackModel: cfResult.modelUsed,
+              success: true,
+              endpoint: '/api/chat',
+              latencyMs,
+            });
+          }
+
+          let parsed: Record<string, any> = {};
+          try {
+            parsed = extractJsonText(cfResult.text);
+          } catch {}
+
+          res.json({
+            reply: parsed.reply || cfResult.text,
+            translation: shouldGenerateTranslation ? (parsed.translation || '') : '',
+            detectedLanguage: parsed.detectedLanguage || effectiveResponseLang,
+            sentiment: parsed.sentiment || 'positive',
+            suggestedQuestions:
+              Array.isArray(parsed.suggestedQuestions) && parsed.suggestedQuestions.length > 0
+                ? parsed.suggestedQuestions
+                : ['Explain in more detail', 'Give a practical example', 'Summarize the key points'],
+            geotagInsights: parsed.geotagInsights || undefined,
+            latencyMs,
+            isLiveAI: true,
+            provider: 'cloudflare',
+            modelUsed: cfResult.modelUsed,
+            ...(isFailover
+              ? {
+                  failoverOccurred: true,
+                  originalProvider: requestedProvider,
+                  failoverReasonCode: firstFailedInfo?.reasonCode || '429',
+                }
+              : {}),
+          });
+          return;
+        } catch (cfErr: any) {
+          lastFailoverError = cfErr;
+          const isEligible = isProviderFailoverEligibleError(cfErr);
+          const reasonCode = extractFailoverReasonCode(cfErr);
+          const safeErrText = sanitizeErrorMessage(cfErr);
+          recordProviderGenerationResult('cloudflare', {
+            verified: false,
+            model: attemptedModel || 'cloudflare-catalog',
+            latencyMs: Date.now() - startTime,
+            error: safeErrText,
+            code: reasonCode,
+            source: 'chat',
+          });
+
+          if (!isEligible || !isAutoFailover) {
+            throw cfErr;
+          }
+
+          providerFailoverCooldowns.set('cloudflare', Date.now() + PROVIDER_FAILOVER_COOLDOWN_MS);
+          if (!firstFailedInfo) {
+            firstFailedInfo = {
+              failedProvider: 'cloudflare',
+              failedModel: attemptedModel,
+              reasonCode,
+              errorMessage: safeErrText,
+            };
+          }
+
+          if (pIdx === orderedCandidates.length - 1) {
+            recordFailoverEvent({
+              failedProvider: 'cloudflare',
+              failedModel: attemptedModel,
+              reasonCode,
+              errorMessage: safeErrText,
+              fallbackProvider: null,
+              success: false,
+              endpoint: '/api/chat',
+              latencyMs: Date.now() - startTime,
+            });
+            break;
+          }
+          continue;
+        }
+      }
+
       // 1. Groq or OpenRouter execution
       if (activeProviderToTry === 'groq' || activeProviderToTry === 'openrouter') {
         const apiKey = activeProviderToTry === 'groq' ? getGroqApiKey() : getOpenRouterApiKey();
@@ -2632,7 +2960,7 @@ Tone requirement: ${personaInstruction}${memoryBlock}`;
               : await fetchOpenRouterCatalogCached();
           const targetModelParam = activeProviderToTry === requestedProvider ? requestedModel : undefined;
           const resolvedModel = resolveSafeModelForProvider(activeProviderToTry, catalogResult.models, targetModelParam, {
-            allowPaidExplicit: true,
+            allowPaidExplicit: activeProviderToTry === requestedProvider && Boolean(requestedModel),
             requireInCatalog: catalogResult.source === 'live',
           });
           attemptedModel = resolvedModel.modelId;
@@ -3188,6 +3516,152 @@ Tone: ${personaInstruction}${memoryBlock}`;
       const activeProviderToTry = orderedCandidates[pIdx];
       const isFailover = activeProviderToTry !== requestedProvider;
 
+      // 0. Cloudflare Workers AI Streaming (4th fallback)
+      if (activeProviderToTry === 'cloudflare') {
+        if (!isCloudflareConfiguredAndEnabled()) continue;
+        let attemptedModel = activeProviderToTry === requestedProvider ? requestedModel : '';
+
+        try {
+          const cfMessages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
+            { role: 'system', content: systemInstruction },
+          ];
+          if (Array.isArray(messages)) {
+            for (const msg of messages.slice(-6)) {
+              if (!msg?.content || msg.isError) continue;
+              cfMessages.push({
+                role: msg.role === 'user' ? 'user' : 'assistant',
+                content: String(msg.content),
+              });
+            }
+          }
+          const lastCf = cfMessages[cfMessages.length - 1];
+          if (lastCf && lastCf.role === 'user' && lastCf.content === promptText) {
+            cfMessages[cfMessages.length - 1] = { role: 'user', content: promptText };
+          } else {
+            cfMessages.push({ role: 'user', content: promptText });
+          }
+
+          let sentFailoverNoticeInStream = false;
+          const { modelUsed, totalChars } = await streamCloudflareChatCompletion({
+            requestedModel: activeProviderToTry === requestedProvider ? requestedModel : undefined,
+            messages: cfMessages,
+            requiresVision: Boolean(imageData),
+            onChunk: (chunk) => {
+              if (clientAborted) return;
+              ensureSseHeaders();
+              if (isFailover && !sentFailoverNoticeInStream) {
+                sentFailoverNoticeInStream = true;
+                res.write(
+                  `data: ${JSON.stringify({
+                    failoverOccurred: true,
+                    originalProvider: requestedProvider,
+                    provider: 'cloudflare',
+                    failoverReasonCode: firstFailedInfo?.reasonCode || '429',
+                    modelUsed: attemptedModel || undefined,
+                  })}\n\n`
+                );
+              }
+              totalStreamedChars += chunk.length;
+              res.write(`data: ${JSON.stringify({ chunk })}\n\n`);
+            },
+            isAborted: () => clientAborted,
+          });
+          attemptedModel = modelUsed;
+
+          if (clientAborted) {
+            if (res.headersSent) res.end();
+            return;
+          }
+          if (totalChars === 0) {
+            throw new Error('Cloudflare Workers AI returned an empty stream response.');
+          }
+
+          const latencyMs = Date.now() - startTime;
+          recordProviderGenerationResult('cloudflare', {
+            verified: true,
+            model: modelUsed,
+            latencyMs,
+            source: 'chat',
+          });
+          providerFailoverCooldowns.delete('cloudflare');
+
+          if (isFailover && firstFailedInfo) {
+            recordFailoverEvent({
+              failedProvider: firstFailedInfo.failedProvider,
+              failedModel: firstFailedInfo.failedModel,
+              reasonCode: firstFailedInfo.reasonCode,
+              errorMessage: firstFailedInfo.errorMessage,
+              fallbackProvider: 'cloudflare',
+              fallbackModel: modelUsed,
+              success: true,
+              endpoint: '/api/chat/stream',
+              latencyMs,
+            });
+          }
+
+          ensureSseHeaders();
+          res.write(
+            `data: ${JSON.stringify({
+              done: true,
+              modelUsed,
+              provider: 'cloudflare',
+              ...(isFailover
+                ? {
+                    failoverOccurred: true,
+                    originalProvider: requestedProvider,
+                    failoverReasonCode: firstFailedInfo?.reasonCode || '429',
+                  }
+                : {}),
+            })}\n\n`
+          );
+          res.end();
+          return;
+        } catch (cfStreamErr: any) {
+          if (clientAborted) {
+            if (res.headersSent) res.end();
+            return;
+          }
+          const safeErrText = sanitizeErrorMessage(cfStreamErr);
+          const reasonCode = extractFailoverReasonCode(cfStreamErr);
+          recordProviderGenerationResult('cloudflare', {
+            verified: false,
+            model: attemptedModel || 'cloudflare-catalog',
+            latencyMs: Date.now() - startTime,
+            error: safeErrText,
+            code: reasonCode,
+            source: 'chat',
+          });
+
+          if (totalStreamedChars > 0 || !isProviderFailoverEligibleError(cfStreamErr) || !isAutoFailover) {
+            throw cfStreamErr;
+          }
+
+          providerFailoverCooldowns.set('cloudflare', Date.now() + PROVIDER_FAILOVER_COOLDOWN_MS);
+          if (!firstFailedInfo) {
+            firstFailedInfo = {
+              failedProvider: 'cloudflare',
+              failedModel: attemptedModel,
+              reasonCode,
+              errorMessage: safeErrText,
+            };
+          }
+          if (pIdx === orderedCandidates.length - 1) {
+            recordFailoverEvent({
+              failedProvider: 'cloudflare',
+              failedModel: attemptedModel,
+              reasonCode,
+              errorMessage: safeErrText,
+              fallbackProvider: null,
+              success: false,
+              endpoint: '/api/chat/stream',
+              latencyMs: Date.now() - startTime,
+            });
+            break;
+          }
+          continue;
+        }
+      }
+
       // 1. Groq or OpenRouter Streaming
       if (activeProviderToTry === 'groq' || activeProviderToTry === 'openrouter') {
         const apiKey = activeProviderToTry === 'groq' ? getGroqApiKey() : getOpenRouterApiKey();
@@ -3201,7 +3675,7 @@ Tone: ${personaInstruction}${memoryBlock}`;
               : await fetchOpenRouterCatalogCached();
           const targetModelParam = activeProviderToTry === requestedProvider ? requestedModel : undefined;
           const resolvedModel = resolveSafeModelForProvider(activeProviderToTry, catalogResult.models, targetModelParam, {
-            allowPaidExplicit: true,
+            allowPaidExplicit: activeProviderToTry === requestedProvider && Boolean(requestedModel),
             requireInCatalog: catalogResult.source === 'live',
           });
           attemptedModel = resolvedModel.modelId;
@@ -3745,6 +4219,50 @@ Latest AI Reply:
 ${trimmedReply.slice(0, 1600)}
 """`;
 
+    if (requestedProvider === 'cloudflare') {
+      if (!isCloudflareConfiguredAndEnabled()) {
+        res.json({
+          suggestedReplies: buildFallbackSuggestions(),
+          latencyMs: Date.now() - startTime,
+          isLiveAI: false,
+          isFallback: true,
+        });
+        return;
+      }
+      const cfOut = await callCloudflareChatCompletion({
+        requestedModel,
+        messages: [
+          {
+            role: 'system',
+            content: 'Return ONLY JSON: {"suggestedReplies": ["string 1", "string 2", "string 3"]}',
+          },
+          { role: 'user', content: prompt },
+        ],
+        maxTokens: 256,
+        timeoutMs: 9000,
+      });
+      let parsedReplies: string[] = [];
+      try {
+        const parsed = extractJsonText(cfOut.text);
+        if (Array.isArray(parsed?.suggestedReplies)) {
+          parsedReplies = parsed.suggestedReplies
+            .filter((item: unknown): item is string => typeof item === 'string' && item.trim().length > 1)
+            .map((item: string) => item.trim().slice(0, 72))
+            .slice(0, 4);
+        }
+      } catch {}
+
+      res.json({
+        suggestedReplies: parsedReplies.length > 0 ? parsedReplies : buildFallbackSuggestions(),
+        modelUsed: cfOut.modelUsed,
+        provider: 'cloudflare',
+        isLiveAI: parsedReplies.length > 0,
+        isFallback: parsedReplies.length === 0,
+        latencyMs: Date.now() - startTime,
+      });
+      return;
+    }
+
     if (requestedProvider === 'groq' || requestedProvider === 'openrouter') {
       const apiKey = requestedProvider === 'groq' ? getGroqApiKey() : getOpenRouterApiKey();
       if (!apiKey) {
@@ -3919,6 +4437,56 @@ Text:
 ${String(text).slice(0, 18000)}
 """`;
 
+    if (requestedProvider === 'cloudflare') {
+      if (!isCloudflareConfiguredAndEnabled()) {
+        res.status(400).json({
+          error: 'Cloudflare Workers AI is not configured or is disabled on the server.',
+          latencyMs: Date.now() - startTime,
+        });
+        return;
+      }
+      const cfOut = await callCloudflareChatCompletion({
+        requestedModel,
+        messages: [
+          {
+            role: 'system',
+            content:
+              'Return valid JSON matching {"translatedText":"string","detectedSourceLang":"string","pronunciation":"string","culturalNote":"string","correctedText":"string","grammarNotes":["string"]}.',
+          },
+          { role: 'user', content: prompt },
+        ],
+        maxTokens: 768,
+        timeoutMs: 18000,
+      });
+      try {
+        const parsed = extractJsonText(cfOut.text);
+        res.json({
+          translatedText: parsed.translatedText || cfOut.text || text,
+          detectedSourceLang: parsed.detectedSourceLang || 'en',
+          pronunciation: parsed.pronunciation || '',
+          culturalNote: parsed.culturalNote || '',
+          correctedText: parsed.correctedText || '',
+          grammarNotes: Array.isArray(parsed.grammarNotes) ? parsed.grammarNotes : [],
+          provider: 'cloudflare',
+          modelUsed: cfOut.modelUsed,
+          latencyMs: Date.now() - startTime,
+        });
+      } catch {
+        res.json({
+          translatedText: cfOut.text || text,
+          detectedSourceLang: 'en',
+          pronunciation: '',
+          culturalNote: '',
+          correctedText: '',
+          grammarNotes: [],
+          provider: 'cloudflare',
+          modelUsed: cfOut.modelUsed,
+          latencyMs: Date.now() - startTime,
+        });
+      }
+      return;
+    }
+
     if (requestedProvider === 'groq' || requestedProvider === 'openrouter') {
       const apiKey = requestedProvider === 'groq' ? getGroqApiKey() : getOpenRouterApiKey();
       const meta = AI_PROVIDER_METADATA[requestedProvider];
@@ -4077,6 +4645,49 @@ Message to summarize:
 """
 ${clippedText}
 """`;
+
+    if (requestedProvider === 'cloudflare') {
+      if (!isCloudflareConfiguredAndEnabled()) {
+        res.status(400).json({
+          error: 'Cloudflare Workers AI is not configured or is disabled on the server.',
+          latencyMs: Date.now() - startTime,
+        });
+        return;
+      }
+      const cfOut = await callCloudflareChatCompletion({
+        requestedModel,
+        messages: [
+          {
+            role: 'system',
+            content: 'Return valid JSON matching {"summary":"1-3 sentence concise summary","keyPoints":["point 1","point 2"]}.',
+          },
+          { role: 'user', content: prompt },
+        ],
+        maxTokens: 512,
+        timeoutMs: 18000,
+      });
+      let summary = cfOut.text;
+      let keyPoints: string[] = [];
+      try {
+        const parsed = extractJsonText(cfOut.text);
+        if (typeof parsed.summary === 'string' && parsed.summary.trim()) {
+          summary = parsed.summary.trim();
+        }
+        if (Array.isArray(parsed.keyPoints)) {
+          keyPoints = parsed.keyPoints.filter((p: unknown) => typeof p === 'string' && p.trim()).slice(0, 5);
+        }
+      } catch {}
+
+      res.json({
+        summary,
+        keyPoints,
+        provider: 'cloudflare',
+        modelUsed: cfOut.modelUsed,
+        latencyMs: Date.now() - startTime,
+        originalChars: rawText.length,
+      });
+      return;
+    }
 
     if (requestedProvider === 'groq' || requestedProvider === 'openrouter') {
       const apiKey = requestedProvider === 'groq' ? getGroqApiKey() : getOpenRouterApiKey();
@@ -4337,6 +4948,40 @@ app.get('/api/admin/failover-events', requireAadeshAdmin, async (_req: Request, 
   });
 });
 
+// Exclusively owner-authorized Cloudflare Workers AI configuration, catalog capability & lightweight generation test
+app.post('/api/admin/owner/cloudflare/test', requireAadeshAdmin, async (req: Request, res: Response): Promise<void> => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  const requestedModel = typeof req.body?.model === 'string' ? req.body.model.trim() : '';
+  const diagnostic = await runOwnerCloudflareDiagnosticTest({ requestedModel });
+  recordProviderGenerationResult('cloudflare', {
+    verified: diagnostic.generationVerified,
+    model: diagnostic.modelUsed || requestedModel || 'cloudflare-catalog',
+    latencyMs: diagnostic.latencyMs,
+    ...(diagnostic.error ? { error: diagnostic.error } : {}),
+    ...(diagnostic.code ? { code: diagnostic.code } : {}),
+    source: 'test',
+  });
+  const statusInfo = await getCloudflareProviderStatus(false);
+  const httpStatus = diagnostic.ok
+    ? 200
+    : diagnostic.code === 'INVALID_API_KEY'
+    ? 401
+    : diagnostic.code === 'PROVIDER_FORBIDDEN'
+    ? 403
+    : diagnostic.code === 'PAID_MODEL_DISABLED'
+    ? 402
+    : diagnostic.code === 'RATE_LIMITED' || diagnostic.code === 'DAILY_CEILING_REACHED'
+    ? 429
+    : 400;
+
+  res.status(httpStatus).json({
+    ...diagnostic,
+    statusInfo,
+    connectionHistory: connectionHistory.slice(0, 30),
+    timestamp: new Date().toISOString(),
+  });
+});
+
 app.get('/api/admin/backup', async (req: Request, res: Response): Promise<void> => {
   const result = await verifyOwnerFromRequest(req);
   if (!result.ok) {
@@ -4571,22 +5216,48 @@ app.get('/api/admin/owner/audit-logs', requireAadeshAdmin, async (req: Request, 
 });
 
 // 5. IMAGE GENERATION & STUDIO ENDPOINTS
+const IMAGE_GENERATION_DAILY_LIMIT = 2;
+const IMAGE_EDIT_DAILY_LIMIT = 1;
+
 const IMAGE_MODEL_CAPABILITIES = {
   'gemini-3.1-flash-lite-image': {
     id: 'gemini-3.1-flash-lite-image',
-    label: 'Flash Lite Image (Fast)',
-    description: 'High-speed raster image generation powered by Gemini 3.1 Flash Lite Image',
-    aspectRatios: ['1:1', '16:9', '9:16', '4:3'],
+    provider: 'gemini' as const,
+    label: 'Nano Banana (Flash Lite Image)',
+    description: 'Fast text-to-image generation & reference image editing powered by Gemini 3.1 Flash Lite Image',
+    aspectRatios: ['1:1', '3:4', '4:3', '9:16', '16:9'],
     resolutions: [] as string[],
     supportsResolution: false,
+    supportsGeneration: true,
+    supportsEditing: true,
+    supportsNegativePrompt: false,
+    requiresPaidAuth: false,
   },
   'gemini-nano-banana-2.1': {
     id: 'gemini-nano-banana-2.1',
+    provider: 'gemini' as const,
     label: 'Nano Banana 2.1 (HD)',
-    description: 'Studio-quality 1K / 2K / 4K image generation powered by Gemini Nano Banana 2.1',
-    aspectRatios: ['1:1', '16:9', '9:16', '4:3'],
+    description: 'Studio-quality 1K / 2K / 4K image generation & editing powered by Gemini Nano Banana 2.1',
+    aspectRatios: ['1:1', '3:4', '4:3', '9:16', '16:9'],
     resolutions: ['1K', '2K', '4K'],
     supportsResolution: true,
+    supportsGeneration: true,
+    supportsEditing: true,
+    supportsNegativePrompt: false,
+    requiresPaidAuth: false,
+  },
+  'gemini-3-pro-image': {
+    id: 'gemini-3-pro-image',
+    provider: 'gemini-pro' as const,
+    label: 'Nano Banana Pro',
+    description: 'Flagship high-precision image generation & editing powered by Gemini 3 Pro Image (requires authorized paid key)',
+    aspectRatios: ['1:1', '3:4', '4:3', '9:16', '16:9'],
+    resolutions: ['1K', '2K', '4K'],
+    supportsResolution: true,
+    supportsGeneration: true,
+    supportsEditing: true,
+    supportsNegativePrompt: false,
+    requiresPaidAuth: true,
   },
 } as const;
 
@@ -4632,7 +5303,7 @@ function classifyImageGenError(err: unknown): { status: number; message: string 
     return {
       status: 403,
       message:
-        'Image generation access denied or billing required for this Gemini API key. Add a billing-enabled Gemini API key in Settings to generate images.',
+        'Image generation access denied or paid billing tier required for this Gemini model.',
     };
   }
   if (
@@ -4644,13 +5315,13 @@ function classifyImageGenError(err: unknown): { status: number; message: string 
     return {
       status: 429,
       message:
-        'Gemini image generation quota or rate limit reached. Please wait a moment or check billing/quota for your API key.',
+        'Gemini image generation quota or rate limit reached. Please wait a moment or try another available provider.',
     };
   }
   if (rawStatus === 404 || lower.includes('not found') || lower.includes('is not supported')) {
     return {
       status: 404,
-      message: `Selected image model is unavailable for this API key: ${safeMsg}`,
+      message: `Selected image model is unavailable: ${safeMsg}`,
     };
   }
   return {
@@ -4759,14 +5430,22 @@ async function generateRasterImageWithGemini(params: {
   aspectRatio?: string;
   resolution?: string;
   model?: string;
+  mode?: 'generate' | 'edit';
+  referenceImageData?: string;
+  referenceImageMimeType?: string;
+  allowVectorFallback?: boolean;
 }) {
   const startTime = Date.now();
+  const mode = params.mode === 'edit' ? 'edit' : 'generate';
   const cleanPrompt = String(params.prompt || '').trim().slice(0, 1500);
   if (!cleanPrompt) {
     return {
       ok: false as const,
       status: 400,
-      error: 'Please enter a descriptive prompt for the image you want to generate.',
+      error:
+        mode === 'edit'
+          ? 'Please enter instructions describing how you want to edit this photo.'
+          : 'Please enter a descriptive prompt for the image you want to generate.',
       latencyMs: Date.now() - startTime,
     };
   }
@@ -4782,6 +5461,7 @@ async function generateRasterImageWithGemini(params: {
   }
 
   const primaryModelId = requestedModel as SupportedImageModelId;
+  // Never auto-switch to paid Nano Banana Pro; only allow standard single-model execution or Nano Banana 2.1 -> Flash Lite
   const candidateModels: SupportedImageModelId[] =
     primaryModelId === 'gemini-nano-banana-2.1'
       ? ['gemini-nano-banana-2.1', 'gemini-3.1-flash-lite-image']
@@ -4793,9 +5473,39 @@ async function generateRasterImageWithGemini(params: {
     IMAGE_STYLE_DIRECTIVES[cleanStyle] ||
     (cleanStyle && cleanStyle.toLowerCase() !== 'none' ? `${cleanStyle} style` : '');
 
-  const finalPrompt = styleDirective
-    ? `${cleanPrompt}\n\nStyle direction: ${styleDirective}.`
-    : cleanPrompt;
+  const finalPrompt =
+    mode === 'edit'
+      ? styleDirective
+        ? `Edit the attached reference image carefully while preserving key identity and composition unless instructed otherwise: ${cleanPrompt}\n\nStyle direction: ${styleDirective}.`
+        : `Edit the attached reference image carefully while preserving key identity and composition unless instructed otherwise: ${cleanPrompt}`
+      : styleDirective
+      ? `${cleanPrompt}\n\nStyle direction: ${styleDirective}.`
+      : cleanPrompt;
+
+  let refBase64 = '';
+  let refMime = params.referenceImageMimeType || 'image/jpeg';
+  if (mode === 'edit') {
+    const rawRef = String(params.referenceImageData || '');
+    if (!rawRef) {
+      return {
+        ok: false as const,
+        status: 400,
+        error: 'Reference image upload is required for Photo Editing.',
+        latencyMs: Date.now() - startTime,
+      };
+    }
+    const mimeMatch = rawRef.match(/^data:(image\/(?:png|jpeg|jpg|webp));base64,/i);
+    if (!mimeMatch) {
+      return {
+        ok: false as const,
+        status: 400,
+        error: 'Invalid reference image format. Upload PNG, JPG, or WebP.',
+        latencyMs: Date.now() - startTime,
+      };
+    }
+    refMime = mimeMatch[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : mimeMatch[1].toLowerCase();
+    refBase64 = rawRef.replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, '');
+  }
 
   let lastClassified: { status: number; message: string } | null = null;
   let safeAspect = '1:1';
@@ -4829,16 +5539,28 @@ async function generateRasterImageWithGemini(params: {
       imageConfig.imageSize = safeResolution;
     }
 
+    const contentsPayload =
+      mode === 'edit'
+        ? {
+            parts: [
+              { inlineData: { mimeType: refMime, data: refBase64 } },
+              { text: finalPrompt },
+            ],
+          }
+        : {
+            parts: [{ text: finalPrompt }],
+          };
+
     try {
       const response = await withTimeout(
         params.ai.models.generateContent({
           model: modelId,
-          contents: finalPrompt,
+          contents: contentsPayload,
           config: {
             imageConfig,
           },
         }),
-        25000
+        30000
       );
 
       const parts = response.candidates?.[0]?.content?.parts ?? [];
@@ -4873,7 +5595,9 @@ async function generateRasterImageWithGemini(params: {
         imageDataUrl: `data:${mimeType};base64,${base64Image}`,
         mimeType,
         revisedPrompt: textParts.join(' ').trim() || undefined,
+        providerUsed: cap.provider,
         modelUsed: modelId,
+        mode,
         aspectRatio: safeAspect,
         resolution: safeResolution,
         style: cleanStyle,
@@ -4891,8 +5615,13 @@ async function generateRasterImageWithGemini(params: {
     }
   }
 
-  // Automatic Free-Tier Vector Studio SVG fallback when raster models hit Free Tier quota (429) or billing gate (403)
-  if (lastClassified && (lastClassified.status === 429 || lastClassified.status === 403 || lastClassified.status === 404)) {
+  // Never substitute fake SVG for real image edits or direct raster generation endpoints unless explicitly opted in
+  if (
+    params.allowVectorFallback === true &&
+    mode === 'generate' &&
+    lastClassified &&
+    (lastClassified.status === 429 || lastClassified.status === 403 || lastClassified.status === 404)
+  ) {
     try {
       return await generateVectorFallbackSvg({
         ai: params.ai,
@@ -4901,7 +5630,7 @@ async function generateRasterImageWithGemini(params: {
         aspectRatio: safeAspect,
         startTime,
         notice:
-          'Raster image models require paid-tier quota (current key has Free Tier limit 0). Generated a crisp Vector Studio SVG illustration instead using Gemini 4.',
+          'Raster image models require paid-tier quota. Generated a crisp Vector Studio SVG illustration instead.',
       });
     } catch (svgErr: any) {
       const svgClassified = classifyImageGenError(svgErr);
@@ -4922,42 +5651,265 @@ async function generateRasterImageWithGemini(params: {
   };
 }
 
-app.get('/api/images/models', requireAuthenticatedUser, (_req: Request, res: Response): void => {
+async function fetchUserImageQuotas(uid: string) {
+  try {
+    const [generation, edit] = await Promise.all([
+      getDailyQuotaStatus({ scope: `image_gen_${uid}`, limit: IMAGE_GENERATION_DAILY_LIMIT }),
+      getDailyQuotaStatus({ scope: `image_edit_${uid}`, limit: IMAGE_EDIT_DAILY_LIMIT }),
+    ]);
+    return {
+      dateUtc: generation.dateUtc,
+      generation: { used: generation.used, limit: generation.limit, remaining: generation.remaining },
+      edit: { used: edit.used, limit: edit.limit, remaining: edit.remaining },
+    };
+  } catch {
+    const today = new Date().toISOString().slice(0, 10);
+    return {
+      dateUtc: today,
+      generation: { used: 0, limit: IMAGE_GENERATION_DAILY_LIMIT, remaining: IMAGE_GENERATION_DAILY_LIMIT },
+      edit: { used: 0, limit: IMAGE_EDIT_DAILY_LIMIT, remaining: IMAGE_EDIT_DAILY_LIMIT },
+    };
+  }
+}
+
+app.get('/api/images/models', requireAuthenticatedUser, async (req: Request, res: Response): Promise<void> => {
+  const uid = (req as Request & { authUser?: AuthenticatedFirebaseUser }).authUser?.uid || 'anonymous';
+  const hasGeminiKey = Boolean(getGeminiClient());
+  const allowPaidPro = process.env.GEMINI_ALLOW_PAID_IMAGE === 'true';
+
+  const [cfCatalog, quotas] = await Promise.all([
+    fetchCloudflareImageCatalogCached().catch(() => ({
+      ok: false as const,
+      models: [],
+      textToImageModels: [],
+      imageToImageModels: [],
+      videoModels: [],
+      totalScanned: 0,
+      rateLimited: false,
+      latencyMs: 0,
+      code: 'PROVIDER_ERROR',
+      error: 'Unable to check Cloudflare image catalog.',
+    })),
+    fetchUserImageQuotas(uid),
+  ]);
+
+  const cfGenAvailable = cfCatalog.ok && cfCatalog.textToImageModels.length > 0;
+  const cfEditAvailable = cfCatalog.ok && cfCatalog.imageToImageModels.length > 0;
+
+  const cfUnavailableReason = !cfCatalog.ok
+    ? cfCatalog.error
+    : cfCatalog.textToImageModels.length === 0
+    ? 'No free/verified text-to-image model found in Cloudflare live catalog.'
+    : undefined;
+
+  const providers = [
+    {
+      id: 'cloudflare',
+      name: 'Cloudflare Workers AI',
+      available: cfGenAvailable,
+      supportsGeneration: cfGenAvailable,
+      supportsEditing: cfEditAvailable,
+      requiresPaidAuth: false,
+      unavailableReason: cfUnavailableReason,
+    },
+    {
+      id: 'gemini',
+      name: 'Google Gemini Nano Banana',
+      available: hasGeminiKey,
+      supportsGeneration: hasGeminiKey,
+      supportsEditing: hasGeminiKey,
+      requiresPaidAuth: false,
+      unavailableReason: hasGeminiKey ? undefined : 'GEMINI_API_KEY is not configured on the server.',
+    },
+    {
+      id: 'gemini-pro',
+      name: 'Google Nano Banana Pro',
+      available: hasGeminiKey && allowPaidPro,
+      supportsGeneration: hasGeminiKey && allowPaidPro,
+      supportsEditing: hasGeminiKey && allowPaidPro,
+      requiresPaidAuth: true,
+      unavailableReason: !hasGeminiKey
+        ? 'GEMINI_API_KEY is not configured on the server.'
+        : !allowPaidPro
+        ? 'Paid Nano Banana Pro is disabled by default unless explicitly authorized on the server (GEMINI_ALLOW_PAID_IMAGE=true).'
+        : undefined,
+    },
+  ];
+
+  const cfModels = (cfCatalog.ok ? [...cfCatalog.textToImageModels, ...cfCatalog.imageToImageModels] : [])
+    .filter((m, idx, arr) => arr.findIndex((x) => x.id === m.id) === idx)
+    .map((m) => ({
+      id: m.id,
+      provider: 'cloudflare' as const,
+      label: `${m.id} (Cloudflare)`,
+      description: m.description,
+      aspectRatios: m.aspectRatios,
+      resolutions: [] as string[],
+      supportsResolution: false,
+      supportsGeneration: m.capabilities.includes('text-to-image'),
+      supportsEditing: m.capabilities.includes('image-to-image'),
+      supportsNegativePrompt: m.supportsNegativePrompt,
+      requiresPaidAuth: m.isPaidBlockedByDefault,
+      available: true,
+    }));
+
+  const geminiModels = Object.values(IMAGE_MODEL_CAPABILITIES).map((m) => ({
+    ...m,
+    available:
+      m.provider === 'gemini-pro'
+        ? hasGeminiKey && allowPaidPro
+        : hasGeminiKey,
+  }));
+
+  const allModels = [...cfModels, ...geminiModels];
+  const defaultProvider = cfGenAvailable ? 'cloudflare' : 'gemini';
+  const defaultModel = cfGenAvailable
+    ? cfCatalog.textToImageModels[0].id
+    : 'gemini-3.1-flash-lite-image';
+
   res.json({
-    defaultModel: 'gemini-3.1-flash-lite-image',
-    models: Object.values(IMAGE_MODEL_CAPABILITIES),
+    defaultProvider,
+    defaultModel,
+    providers,
+    models: allModels,
+    quotas,
   });
 });
 
 app.post('/api/images/generate', requireAuthenticatedUser, async (req: Request, res: Response): Promise<void> => {
-  const ai = getGeminiClient();
-  if (!ai) {
+  const startTime = Date.now();
+  const uid = (req as Request & { authUser?: AuthenticatedFirebaseUser }).authUser?.uid || 'anonymous';
+  const mode: 'generate' | 'edit' = req.body?.mode === 'edit' ? 'edit' : 'generate';
+  const prompt = String(req.body?.prompt || '').trim();
+  const negativePrompt = typeof req.body?.negativePrompt === 'string' ? req.body.negativePrompt.trim() : undefined;
+  const style = req.body?.style;
+  const aspectRatio = req.body?.aspectRatio || '1:1';
+  const resolution = req.body?.resolution;
+  const requestedModel = typeof req.body?.model === 'string' ? req.body.model.trim() : '';
+  const requestedProvider = typeof req.body?.provider === 'string' ? req.body.provider.trim() : '';
+  const referenceImageData = typeof req.body?.referenceImageData === 'string' ? req.body.referenceImageData : undefined;
+  const referenceImageMimeType = typeof req.body?.referenceImageMimeType === 'string' ? req.body.referenceImageMimeType : 'image/jpeg';
+  const idempotencyKey = typeof req.body?.idempotencyKey === 'string' ? req.body.idempotencyKey.trim() : undefined;
+
+  if (!prompt) {
     res.status(400).json({
       ok: false,
-      error: 'Gemini API key is not configured on the server.',
+      error: mode === 'edit' ? 'Please provide photo editing instructions.' : 'Please enter an image prompt.',
     });
     return;
   }
 
-  const result = await generateRasterImageWithGemini({
-    ai,
-    prompt: req.body?.prompt,
-    style: req.body?.style,
-    aspectRatio: req.body?.aspectRatio,
-    resolution: req.body?.resolution,
-    model: req.body?.model,
-  });
+  if (mode === 'edit') {
+    if (!referenceImageData || referenceImageData.length > 14 * 1024 * 1024) {
+      res.status(400).json({
+        ok: false,
+        error: 'Upload a valid reference photo (under 10MB) for photo editing.',
+      });
+      return;
+    }
+  }
 
-  if (!result.ok) {
-    res.status(result.status).json({
+  // Determine provider cleanly without silent paid fallback
+  const inferredProvider =
+    requestedProvider ||
+    (requestedModel.startsWith('@cf/')
+      ? 'cloudflare'
+      : requestedModel === 'gemini-3-pro-image'
+      ? 'gemini-pro'
+      : 'gemini');
+
+  const allowPaidPro = process.env.GEMINI_ALLOW_PAID_IMAGE === 'true';
+  if ((inferredProvider === 'gemini-pro' || requestedModel === 'gemini-3-pro-image') && !allowPaidPro) {
+    res.status(402).json({
       ok: false,
-      error: result.error,
-      latencyMs: result.latencyMs,
+      code: 'PAID_MODEL_DISABLED',
+      error: 'Nano Banana Pro requires paid authorization and is disabled by default to protect against unexpected billing.',
     });
     return;
   }
 
-  res.json(result);
+  const quotaScope = mode === 'edit' ? `image_edit_${uid}` : `image_gen_${uid}`;
+  const quotaLimit = mode === 'edit' ? IMAGE_EDIT_DAILY_LIMIT : IMAGE_GENERATION_DAILY_LIMIT;
+
+  try {
+    const output = await checkAndRecordIdempotency(
+      { idempotencyKey, uid, scope: `img_${mode}` },
+      async () => {
+        const reserved = await atomicReserveAndExecuteQuota(
+          { scope: quotaScope, limit: quotaLimit, releaseOnFailure: true },
+          async () => {
+            if (inferredProvider === 'cloudflare') {
+              const cfRes = await callCloudflareImageGeneration({
+                prompt,
+                negativePrompt,
+                aspectRatio,
+                mode,
+                referenceImageData,
+                requestedModel: requestedModel || undefined,
+              });
+              return {
+                ok: true as const,
+                status: 200,
+                imageDataUrl: cfRes.imageDataUrl,
+                mimeType: cfRes.mimeType,
+                providerUsed: 'cloudflare',
+                modelUsed: cfRes.modelUsed,
+                mode,
+                aspectRatio: cfRes.aspectRatio,
+                style: style || 'Realistic',
+                latencyMs: Date.now() - startTime,
+              };
+            }
+
+            const ai = getGeminiClient();
+            if (!ai) {
+              const err: any = new Error('Gemini API key is not configured on the server.');
+              err.status = 400;
+              throw err;
+            }
+
+            const gemRes = await generateRasterImageWithGemini({
+              ai,
+              prompt,
+              style,
+              aspectRatio,
+              resolution,
+              model: requestedModel || 'gemini-3.1-flash-lite-image',
+              mode,
+              referenceImageData,
+              referenceImageMimeType,
+              allowVectorFallback: false,
+            });
+
+            if (!gemRes.ok) {
+              const err: any = new Error(gemRes.error || 'Image generation failed.');
+              err.status = gemRes.status || 502;
+              throw err;
+            }
+            return gemRes;
+          }
+        );
+
+        const quotas = await fetchUserImageQuotas(uid);
+        return {
+          ...reserved.result,
+          quotas,
+        };
+      }
+    );
+
+    res.json(output);
+  } catch (err: any) {
+    const status = Number(err?.status || err?.statusCode || 502);
+    const quotas = await fetchUserImageQuotas(uid);
+    res.status(status >= 400 && status < 600 ? status : 502).json({
+      ok: false,
+      code: err?.code || undefined,
+      error: sanitizeErrorMessage(err?.message || 'Unable to process image request.'),
+      quotas,
+      latencyMs: Date.now() - startTime,
+    });
+  }
 });
 
 app.post('/api/studio/image', requireAuthenticatedUser, async (req: Request, res: Response): Promise<void> => {

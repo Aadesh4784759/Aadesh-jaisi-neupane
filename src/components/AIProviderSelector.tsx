@@ -37,7 +37,7 @@ interface AIProviderSelectorProps {
   compact?: boolean;
 }
 
-const PROVIDER_ORDER: AIProviderId[] = ['gemini', 'groq', 'openrouter'];
+const PROVIDER_ORDER: AIProviderId[] = ['gemini', 'groq', 'openrouter', 'cloudflare'];
 
 function getStatusBadgeClasses(status: ProviderConnectionState): string {
   if (status === 'connected') {
@@ -64,23 +64,23 @@ function getStatusDotClass(status: ProviderConnectionState): string {
 
 function getTroubleshootingTip(errorMsg?: string): string {
   const msg = (errorMsg || '').toLowerCase();
-  if (msg.includes('api_key') || msg.includes('unauthorized') || msg.includes('401') || msg.includes('invalid')) {
-    return 'Action: Check server environment variables (GEMINI_API_KEY, GROQ_API_KEY, OPENROUTER_API_KEY) and ensure keys are valid and unexpired.';
+  if (msg.includes('api_key') || msg.includes('api_token') || msg.includes('unauthorized') || msg.includes('401') || msg.includes('invalid')) {
+    return 'Action: Check server environment variables (GEMINI_API_KEY, GROQ_API_KEY, OPENROUTER_API_KEY, CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_API_TOKEN) and ensure credentials are valid and unexpired.';
   }
-  if (msg.includes('rate_limit') || msg.includes('429') || msg.includes('quota') || msg.includes('exhausted')) {
-    return 'Action: Rate limit exceeded. Wait 30-60 seconds or switch to another supported model.';
+  if (msg.includes('rate_limit') || msg.includes('429') || msg.includes('quota') || msg.includes('exhausted') || msg.includes('ceiling')) {
+    return 'Action: Rate limit or daily ceiling exceeded. Wait 30-60 seconds or switch to another supported model.';
   }
-  if (msg.includes('credit') || msg.includes('balance') || msg.includes('402') || msg.includes('insufficient')) {
-    return 'Action: Insufficient credits or balance on OpenRouter/Groq. Switch to a free model or replenish credits.';
+  if (msg.includes('credit') || msg.includes('balance') || msg.includes('402') || msg.includes('insufficient') || msg.includes('paid')) {
+    return 'Action: Insufficient credits or paid-only model blocked. Switch to a free compatible model or check provider limits.';
   }
-  if (msg.includes('thinking') || msg.includes('unsupported') || msg.includes('reasoning')) {
-    return 'Action: The selected model does not support thinking/reasoning parameters. Choose a standard chat model.';
+  if (msg.includes('thinking') || msg.includes('unsupported') || msg.includes('reasoning') || msg.includes('incompatible')) {
+    return 'Action: The selected model is incompatible with chat parameters or task requirements. Choose a verified Text Generation model.';
   }
   if (msg.includes('timeout') || msg.includes('timed out')) {
     return 'Action: Request timed out. Check your internet connection or try again later.';
   }
   if (msg.includes('not_configured') || msg.includes('missing')) {
-    return 'Action: Provider API key is missing from server environment variables.';
+    return 'Action: Provider credentials are missing from server environment variables.';
   }
   return 'Action: Verify API credentials in server environment, check model ID validity, or run connection test again.';
 }
@@ -182,7 +182,7 @@ export const AIProviderSelector: React.FC<AIProviderSelectorProps> = ({
               Automatic AI Provider Failover
             </span>
             <span className="text-[10px] font-mono font-semibold text-purple-600 dark:text-purple-300 px-1.5 py-0.5 rounded bg-purple-500/10 border border-purple-500/25">
-              Gemini → Groq → OpenRouter
+              Gemini → Groq → OpenRouter → Cloudflare
             </span>
           </div>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
@@ -209,7 +209,7 @@ export const AIProviderSelector: React.FC<AIProviderSelectorProps> = ({
       {/* Real Measured Provider Response Time Comparison */}
       <div
         aria-label="Provider Response Time Comparison"
-        className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 p-3 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 text-xs"
+        className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 p-3 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 text-xs"
       >
         {PROVIDER_ORDER.map((pid) => {
           const info = getProviderStatus(pid);
@@ -243,7 +243,7 @@ export const AIProviderSelector: React.FC<AIProviderSelectorProps> = ({
                   </span>
                 </div>
                 <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate">
-                  {info.activeModel || meta.defaultModel}
+                  {info.activeModel || meta.defaultModel || 'Live Catalog'}
                 </div>
               </div>
               <span className={`text-[10px] font-bold shrink-0 ${compareHealth.textClass}`}>
@@ -255,7 +255,7 @@ export const AIProviderSelector: React.FC<AIProviderSelectorProps> = ({
       </div>
 
       {/* Professional AI Provider Cards Dashboard */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
         {PROVIDER_ORDER.map((pid) => {
           const info = getProviderStatus(pid);
           const meta = AI_PROVIDER_METADATA[pid];
@@ -378,8 +378,8 @@ export const AIProviderSelector: React.FC<AIProviderSelectorProps> = ({
                     <span>Active Model</span>
                     <HelpCircle className="w-3 h-3 text-slate-400" />
                   </span>
-                  <span className="font-mono text-[11px] font-semibold text-slate-800 dark:text-slate-200 truncate max-w-[170px]" title={info.activeModel || info.defaultModel}>
-                    {info.activeModel || info.defaultModel}
+                  <span className="font-mono text-[11px] font-semibold text-slate-800 dark:text-slate-200 truncate max-w-[170px]" title={info.activeModel || info.defaultModel || 'Live Catalog'}>
+                    {info.activeModel || info.defaultModel || 'Live Catalog'}
                   </span>
                   <div className="absolute left-0 bottom-full mb-2 w-72 p-2.5 rounded-xl bg-slate-900 text-white text-[10.5px] shadow-2xl border border-slate-700 opacity-0 group-hover/model:opacity-100 transition-opacity pointer-events-none z-30">
                     <p className="font-bold text-purple-300 mb-1">Model Capabilities &amp; Thinking Compatibility:</p>
@@ -388,6 +388,8 @@ export const AIProviderSelector: React.FC<AIProviderSelectorProps> = ({
                         ? 'Google Gemini model. Supports advanced reasoning and thinking levels (thinkingConfig: MINIMAL/MEDIUM). Fully compatible.'
                         : pid === 'groq'
                         ? 'Groq ultra-fast LPU inference model. Uses standard OpenAI chat completion spec. Thinking parameters are automatically omitted for full compatibility.'
+                        : pid === 'cloudflare'
+                        ? 'Cloudflare Workers AI REST catalog. Models and capabilities (Text Generation, pricing, non-LoRA, vision) are verified live before generation with an enforced daily usage ceiling.'
                         : 'OpenRouter model catalog. Uses standard OpenAI-compatible API spec. Thinking parameters are omitted to prevent unsupported model errors.'}
                     </p>
                   </div>
@@ -439,11 +441,15 @@ export const AIProviderSelector: React.FC<AIProviderSelectorProps> = ({
                         }}
                         className="w-full px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-[11px] font-mono text-slate-900 dark:text-slate-100 outline-none focus:border-purple-500 cursor-pointer"
                       >
-                        {catalog.map((m) => (
-                          <option key={`${pid}-opt-${m.id}`} value={m.id}>
-                            {m.name} {m.isFree === false ? '(Paid)' : '(Free)'}
-                          </option>
-                        ))}
+                        {catalog.length === 0 ? (
+                          <option value="">Live catalog verified on demand</option>
+                        ) : (
+                          catalog.map((m) => (
+                            <option key={`${pid}-opt-${m.id}`} value={m.id}>
+                              {m.name} {m.isFree === false ? '(Paid)' : '(Free)'}
+                            </option>
+                          ))
+                        )}
                       </select>
                     </label>
                   );
@@ -542,16 +548,22 @@ export const AIProviderSelector: React.FC<AIProviderSelectorProps> = ({
                   </div>
                 )}
 
-                {onTestProvider && (
-                  <button
-                    type="button"
-                    onClick={() => void handleTestSpecificProvider(pid)}
-                    disabled={Boolean(testingProviderId)}
-                    className="w-full py-2 px-3 rounded-xl border border-sky-500/40 bg-sky-500/15 hover:bg-sky-500/25 text-xs font-extrabold text-sky-700 dark:text-sky-200 disabled:opacity-50 transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
-                  >
-                    <FlaskConical className={`w-3.5 h-3.5 ${isTestingThis ? 'animate-pulse' : ''}`} />
-                    <span>{isTestingThis ? 'Testing Real Generation...' : 'Test Connection'}</span>
-                  </button>
+                {pid === 'cloudflare' ? (
+                  <div className="w-full py-2 px-3 rounded-xl border border-amber-500/35 bg-amber-500/10 text-[11px] font-semibold text-amber-800 dark:text-amber-200 text-center">
+                    Owner-only diagnostic test available in Admin Dashboard → Overview
+                  </div>
+                ) : (
+                  onTestProvider && (
+                    <button
+                      type="button"
+                      onClick={() => void handleTestSpecificProvider(pid)}
+                      disabled={Boolean(testingProviderId)}
+                      className="w-full py-2 px-3 rounded-xl border border-sky-500/40 bg-sky-500/15 hover:bg-sky-500/25 text-xs font-extrabold text-sky-700 dark:text-sky-200 disabled:opacity-50 transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <FlaskConical className={`w-3.5 h-3.5 ${isTestingThis ? 'animate-pulse' : ''}`} />
+                      <span>{isTestingThis ? 'Testing Real Generation...' : 'Test Connection'}</span>
+                    </button>
+                  )
                 )}
               </div>
             </div>

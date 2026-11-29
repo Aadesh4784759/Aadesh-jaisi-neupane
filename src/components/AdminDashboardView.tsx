@@ -71,6 +71,36 @@ interface ServerStatusPayload {
   recentErrors?: ServerErrorRecord[];
 }
 
+interface CloudflareOwnerDiagResult {
+  ok: boolean;
+  provider: 'cloudflare';
+  configured?: {
+    accountIdConfigured: boolean;
+    apiTokenConfigured: boolean;
+    enabled: boolean;
+    allowPaid: boolean;
+  };
+  authVerified: boolean;
+  catalogVerified: boolean;
+  capabilityVerified: boolean;
+  generationVerified: boolean;
+  modelUsed: string;
+  compatibleModelsCount: number;
+  totalCatalogCount: number;
+  dailyUsage?: {
+    dateUtc: string;
+    used: number;
+    limit: number;
+    remaining: number;
+  };
+  latencyMs: number;
+  replyPreview?: string;
+  checks?: Array<{ step: string; ok: boolean; detail: string }>;
+  code?: string;
+  error?: string;
+  message?: string;
+}
+
 type AdminTabId =
   | 'overview'
   | 'directory'
@@ -126,6 +156,10 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [maintenanceMode, setMaintenanceMode] = useState(false);
   const [savingAnnouncement, setSavingAnnouncement] = useState(false);
   const [saveToast, setSaveToast] = useState<string | null>(null);
+
+  const [cfDiagModelInput, setCfDiagModelInput] = useState('');
+  const [cfDiagLoading, setCfDiagLoading] = useState(false);
+  const [cfDiagResult, setCfDiagResult] = useState<CloudflareOwnerDiagResult | null>(null);
 
   const loadOwnerAdminSdkData = async (idTokenOverride?: string) => {
     setOwnerControlLoading(true);
@@ -236,6 +270,76 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       // keep existing state cleanly
     } finally {
       setRefreshingFailover(false);
+    }
+  };
+
+  const handleRunCloudflareDiagnostic = async () => {
+    setCfDiagLoading(true);
+    try {
+      const idToken = await getCurrentIdToken();
+      if (!idToken) {
+        setCfDiagResult({
+          ok: false,
+          provider: 'cloudflare',
+          authVerified: false,
+          catalogVerified: false,
+          capabilityVerified: false,
+          generationVerified: false,
+          modelUsed: '',
+          compatibleModelsCount: 0,
+          totalCatalogCount: 0,
+          latencyMs: 0,
+          error: 'Owner authentication token required.',
+        });
+        return;
+      }
+
+      const res = await fetch(buildApiUrl('/api/admin/owner/cloudflare/test'), {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          ...(cfDiagModelInput.trim() ? { model: cfDiagModelInput.trim() } : {}),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      setCfDiagResult({
+        ok: Boolean(res.ok && data?.ok),
+        provider: 'cloudflare',
+        configured: data?.configured,
+        authVerified: Boolean(data?.authVerified),
+        catalogVerified: Boolean(data?.catalogVerified),
+        capabilityVerified: Boolean(data?.capabilityVerified),
+        generationVerified: Boolean(data?.generationVerified),
+        modelUsed: String(data?.modelUsed || ''),
+        compatibleModelsCount: Number(data?.compatibleModelsCount || 0),
+        totalCatalogCount: Number(data?.totalCatalogCount || 0),
+        dailyUsage: data?.dailyUsage,
+        latencyMs: Number(data?.latencyMs || 0),
+        replyPreview: typeof data?.replyPreview === 'string' ? data.replyPreview : undefined,
+        checks: Array.isArray(data?.checks) ? data.checks : undefined,
+        code: data?.code,
+        error: data?.error,
+        message: data?.message,
+      });
+    } catch (err: any) {
+      setCfDiagResult({
+        ok: false,
+        provider: 'cloudflare',
+        authVerified: false,
+        catalogVerified: false,
+        capabilityVerified: false,
+        generationVerified: false,
+        modelUsed: '',
+        compatibleModelsCount: 0,
+        totalCatalogCount: 0,
+        latencyMs: 0,
+        error: err?.message || 'Unable to run Cloudflare diagnostic.',
+      });
+    } finally {
+      setCfDiagLoading(false);
     }
   };
 
@@ -627,6 +731,106 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           <div className="p-3 rounded-xl v2-neu-inset text-xs text-emerald-300 flex items-center gap-2">
             <Check className="w-4 h-4 shrink-0" />
             <span>Zero server errors logged during current uptime.</span>
+          </div>
+        )}
+      </div>
+
+      {/* Owner-Only Cloudflare Workers AI Diagnostic Card */}
+      <div className="v2-neu-card rounded-3xl p-5 border border-orange-500/35 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-white/10 pb-3">
+          <div>
+            <h3 className="text-sm font-bold text-white flex items-center gap-2">
+              <Zap className="w-4 h-4 text-orange-400" />
+              <span>Owner-Only Cloudflare Workers AI Diagnostic</span>
+            </h3>
+            <p className="text-[11px] text-purple-200/75 mt-0.5">
+              Verifies server credentials, live catalog authentication, model capability checks, daily ceiling, and lightweight text generation without exposing any secrets.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="text"
+              value={cfDiagModelInput}
+              onChange={(e) => setCfDiagModelInput(e.target.value)}
+              placeholder="Optional @cf/... model ID"
+              aria-label="Optional Cloudflare model ID"
+              className="v2-neu-inset border border-white/10 focus:border-orange-400 rounded-xl px-3 py-1.5 text-xs font-mono text-white outline-none w-56"
+            />
+            <button
+              type="button"
+              onClick={() => void handleRunCloudflareDiagnostic()}
+              disabled={cfDiagLoading}
+              className="electric-purple-btn px-4 py-2 rounded-xl text-xs font-bold text-white flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${cfDiagLoading ? 'animate-spin' : ''}`} />
+              <span>{cfDiagLoading ? 'Testing Cloudflare...' : 'Test Cloudflare Connection'}</span>
+            </button>
+          </div>
+        </div>
+
+        {cfDiagResult && (
+          <div className="space-y-3 text-xs">
+            <div
+              className={`p-3 rounded-xl border flex flex-wrap items-center justify-between gap-2 ${
+                cfDiagResult.ok
+                  ? 'bg-emerald-950/40 border-emerald-500/40 text-emerald-200'
+                  : 'bg-rose-950/40 border-rose-500/40 text-rose-200'
+              }`}
+            >
+              <span className="font-bold">
+                {cfDiagResult.message || cfDiagResult.error || (cfDiagResult.ok ? 'Cloudflare verified.' : 'Cloudflare diagnostic failed.')}
+              </span>
+              <span className="font-mono text-[11px] tabular-nums">
+                {cfDiagResult.latencyMs > 0 ? `${cfDiagResult.latencyMs} ms` : '—'}
+                {cfDiagResult.dailyUsage
+                  ? ` · Daily usage: ${cfDiagResult.dailyUsage.used}/${cfDiagResult.dailyUsage.limit}`
+                  : ''}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              <div className="p-2.5 rounded-xl v2-neu-inset border border-white/10">
+                <div className="text-[10px] text-purple-200/70">Credentials</div>
+                <div className={`font-bold ${cfDiagResult.configured?.accountIdConfigured && cfDiagResult.configured?.apiTokenConfigured ? 'text-emerald-300' : 'text-rose-300'}`}>
+                  {cfDiagResult.configured?.accountIdConfigured && cfDiagResult.configured?.apiTokenConfigured ? 'Configured' : 'Missing'}
+                </div>
+              </div>
+              <div className="p-2.5 rounded-xl v2-neu-inset border border-white/10">
+                <div className="text-[10px] text-purple-200/70">Auth &amp; Catalog</div>
+                <div className={`font-bold ${cfDiagResult.authVerified && cfDiagResult.catalogVerified ? 'text-emerald-300' : 'text-rose-300'}`}>
+                  {cfDiagResult.authVerified ? `Verified (${cfDiagResult.compatibleModelsCount})` : 'Failed'}
+                </div>
+              </div>
+              <div className="p-2.5 rounded-xl v2-neu-inset border border-white/10">
+                <div className="text-[10px] text-purple-200/70">Capability Check</div>
+                <div className={`font-bold ${cfDiagResult.capabilityVerified ? 'text-emerald-300' : 'text-rose-300'}`}>
+                  {cfDiagResult.capabilityVerified ? 'Compatible' : 'Not Verified'}
+                </div>
+              </div>
+              <div className="p-2.5 rounded-xl v2-neu-inset border border-white/10">
+                <div className="text-[10px] text-purple-200/70">Text Generation</div>
+                <div className={`font-bold ${cfDiagResult.generationVerified ? 'text-emerald-300' : 'text-rose-300'}`}>
+                  {cfDiagResult.generationVerified ? (cfDiagResult.modelUsed || 'Verified') : 'Failed'}
+                </div>
+              </div>
+            </div>
+
+            {cfDiagResult.checks && cfDiagResult.checks.length > 0 && (
+              <ul className="space-y-1.5">
+                {cfDiagResult.checks.map((chk, i) => (
+                  <li
+                    key={`${chk.step}-${i}`}
+                    className="p-2 rounded-xl v2-neu-inset border border-white/10 flex items-center justify-between gap-2 text-[11px]"
+                  >
+                    <span className="font-mono text-purple-200">{chk.step}</span>
+                    <span className="flex-1 text-gray-200 truncate">{chk.detail}</span>
+                    <span className={`font-bold shrink-0 ${chk.ok ? 'text-emerald-300' : 'text-rose-300'}`}>
+                      {chk.ok ? 'PASS' : 'FAIL'}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
           </div>
         )}
       </div>

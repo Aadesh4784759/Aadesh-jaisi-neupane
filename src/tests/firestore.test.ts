@@ -192,7 +192,7 @@ function evaluateUserCreateRules(
     Boolean(auth.emailVerified) && String(auth.email || '').toLowerCase() === 'aadeshjaisi6@gmail.com';
   if ('role' in incoming && incoming.role !== 'user' && !isAdmin) return false;
   if ('status' in incoming && incoming.status !== 'active' && !isAdmin) return false;
-  if ('aiProvider' in incoming && !['gemini', 'groq', 'openrouter'].includes(incoming.aiProvider)) return false;
+  if ('aiProvider' in incoming && !['gemini', 'groq', 'openrouter', 'cloudflare'].includes(incoming.aiProvider)) return false;
   if ('aiModel' in incoming && !isStrInRange(incoming.aiModel, 0, 120)) return false;
   if ('openRouterModel' in incoming && !isStrInRange(incoming.openRouterModel, 0, 120)) return false;
   if ('recoveryCount' in incoming && !isNumInRange(incoming.recoveryCount, 0, 5)) return false;
@@ -280,7 +280,7 @@ function evaluateIsValidUserUpdateDoc(
   ) {
     return false;
   }
-  if (affected.has('aiProvider') && !['gemini', 'groq', 'openrouter'].includes(incoming.aiProvider)) {
+  if (affected.has('aiProvider') && !['gemini', 'groq', 'openrouter', 'cloudflare'].includes(incoming.aiProvider)) {
     return false;
   }
   if (affected.has('aiModel') && !isStrInRange(incoming.aiModel, 0, 120)) return false;
@@ -599,6 +599,15 @@ test('F5. Owner cannot escalate role, mutate account status, alter createdAt, or
       auth,
       uid,
       { ...existing, aiProvider: 'openrouter', aiModel: 'openrouter/free', openRouterModel: 'openrouter/free' },
+      existing
+    ),
+    true
+  );
+  assert.equal(
+    evaluateUserUpdateRules(
+      auth,
+      uid,
+      { ...existing, aiProvider: 'cloudflare', aiModel: '' },
       existing
     ),
     true

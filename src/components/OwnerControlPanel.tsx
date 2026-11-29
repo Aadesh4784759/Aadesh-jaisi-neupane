@@ -62,6 +62,11 @@ interface OwnerConversationMessage {
   provider?: AIProviderId;
   modelUsed?: string;
   timestamp: string;
+  isVoice?: boolean;
+  latencyMs?: number;
+  attachmentName?: string;
+  imageUrl?: string;
+  videoUrl?: string;
 }
 
 interface OwnerUserDetailResponse {
@@ -1088,6 +1093,7 @@ export const OwnerControlPanel: React.FC<OwnerControlPanelProps> = ({
                   <option value="gemini">Google Gemini (Default)</option>
                   <option value="groq">Groq</option>
                   <option value="openrouter">OpenRouter</option>
+                  <option value="cloudflare">Cloudflare Workers AI</option>
                 </select>
               </label>
 
@@ -1513,15 +1519,31 @@ export const OwnerControlPanel: React.FC<OwnerControlPanelProps> = ({
             )}
           </div>
 
-          <div className="lg:col-span-7 v2-neu-card rounded-3xl p-4 border border-purple-500/30 space-y-3 max-h-[460px] overflow-y-auto">
+          <div className="lg:col-span-7 v2-neu-card rounded-3xl p-4 border border-purple-500/30 space-y-3">
             <div className="font-bold text-white border-b border-white/10 pb-2 flex items-center justify-between">
               <span className="flex items-center gap-1.5">
                 <Eye className="w-4 h-4 text-sky-400" />
-                <span>Inspected Messages</span>
+                <span>Inspected Messages ({inspectedMessages.length})</span>
               </span>
-              {inspectedConvId && (
-                <span className="font-mono text-[10px] text-gray-400">{inspectedConvId}</span>
-              )}
+              <div className="flex items-center gap-2">
+                {inspectedConvId && (
+                  <span className="font-mono text-[10px] text-gray-400 truncate max-w-[140px]">
+                    {inspectedConvId}
+                  </span>
+                )}
+                {inspectedConvId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInspectedConvId('');
+                      setInspectedMessages([]);
+                    }}
+                    className="px-2 py-0.5 rounded-lg bg-rose-950/70 border border-rose-500/40 text-rose-200 text-[10px] hover:bg-rose-900/80 cursor-pointer"
+                  >
+                    Close View
+                  </button>
+                )}
+              </div>
             </div>
 
             {messagesError && (
@@ -1531,37 +1553,72 @@ export const OwnerControlPanel: React.FC<OwnerControlPanelProps> = ({
             )}
 
             {loadingMessages ? (
-              <div className="py-8 text-center text-sky-300">Loading messages &amp; writing audit log...</div>
+              <div className="py-8 text-center text-sky-300">Loading messages &amp; writing immutable audit log...</div>
             ) : inspectedMessages.length === 0 ? (
               <div className="py-8 text-center text-gray-500 italic">
                 Check the support confirmation above and select a conversation to inspect.
               </div>
             ) : (
-              inspectedMessages.map((msg) => {
-                const ts = formatOwnerTimestamps(msg.timestamp, activeUser?.timezone);
-                return (
-                  <div
-                    key={msg.id}
-                    className="p-3 rounded-2xl v2-neu-inset border border-white/10 space-y-1.5"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-[10px]">
-                      <div className="flex items-center gap-1.5">
-                        <span className="font-bold uppercase text-sky-300">{msg.role}</span>
-                        {msg.provider && (
-                          <span className="px-1.5 py-0.5 rounded bg-purple-950/80 border border-purple-400/30 text-purple-200 font-semibold">
-                            {msg.provider}
-                            {msg.modelUsed ? ` · ${msg.modelUsed}` : ''}
+              <div className="space-y-3 max-h-[420px] overflow-y-auto pr-1">
+                {inspectedMessages.map((msg) => {
+                  const ts = formatOwnerTimestamps(msg.timestamp, activeUser?.timezone);
+                  return (
+                    <div
+                      key={msg.id}
+                      className="p-3.5 rounded-2xl v2-neu-inset border border-white/10 space-y-2"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[10px]">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="font-bold uppercase px-2 py-0.5 rounded bg-sky-950/80 border border-sky-400/30 text-sky-200">
+                            {msg.role}
+                            {msg.isVoice ? ' (Voice)' : ''}
                           </span>
-                        )}
+                          {msg.provider && (
+                            <span className="px-1.5 py-0.5 rounded bg-purple-950/80 border border-purple-400/30 text-purple-200 font-semibold">
+                              {msg.provider}
+                              {msg.modelUsed ? ` · ${msg.modelUsed}` : ''}
+                            </span>
+                          )}
+                          {typeof msg.latencyMs === 'number' && msg.latencyMs > 0 && (
+                            <span className="text-emerald-300 font-mono">{msg.latencyMs}ms</span>
+                          )}
+                        </div>
+                        <span className="text-gray-400 tabular-nums">
+                          {ts.local} ({ts.utc})
+                        </span>
                       </div>
-                      <span className="text-gray-400 tabular-nums">
-                        {ts.local} ({ts.utc})
-                      </span>
+
+                      <p className="text-gray-100 whitespace-pre-wrap break-words">{msg.content}</p>
+
+                      {msg.attachmentName && (
+                        <div className="text-[11px] text-sky-300 flex items-center gap-1 pt-1">
+                          <span>📎 Attachment: {msg.attachmentName}</span>
+                        </div>
+                      )}
+
+                      {msg.imageUrl && (
+                        <div className="mt-2">
+                          <img
+                            src={msg.imageUrl}
+                            alt="Reference or generated attachment"
+                            className="max-h-48 rounded-xl border border-white/20 object-cover"
+                          />
+                        </div>
+                      )}
+
+                      {msg.videoUrl && (
+                        <div className="mt-2">
+                          <video
+                            src={msg.videoUrl}
+                            controls
+                            className="max-h-48 rounded-xl border border-white/20 w-full"
+                          />
+                        </div>
+                      )}
                     </div>
-                    <p className="text-gray-100 whitespace-pre-wrap break-words">{msg.content}</p>
-                  </div>
-                );
-              })
+                  );
+                })}
+              </div>
             )}
           </div>
         </div>

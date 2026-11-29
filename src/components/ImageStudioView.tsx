@@ -16,6 +16,11 @@ import {
   Cpu,
   WifiOff,
   Settings,
+  Upload,
+  X,
+  Scissors,
+  ShieldCheck,
+  Ban,
 } from 'lucide-react';
 import {
   AppSettings,
@@ -40,33 +45,123 @@ import {
 } from '../utils/firebase';
 import { buildApiUrl } from '../utils/apiConfig';
 
+type ImageProviderId = 'cloudflare' | 'gemini' | 'gemini-pro';
+type ImageStudioMode = 'generate' | 'edit';
+
+interface ImageProviderOption {
+  id: ImageProviderId;
+  name: string;
+  available: boolean;
+  supportsGeneration: boolean;
+  supportsEditing: boolean;
+  requiresPaidAuth: boolean;
+  unavailableReason?: string;
+}
+
 interface ImageModelOption {
   id: string;
+  provider: ImageProviderId;
   label: string;
   description: string;
   aspectRatios: ImageAspectRatio[];
   resolutions: ImageQualitySize[];
   supportsResolution: boolean;
+  supportsGeneration: boolean;
+  supportsEditing: boolean;
+  supportsNegativePrompt?: boolean;
+  requiresPaidAuth?: boolean;
+  available?: boolean;
 }
+
+interface ImageQuotaState {
+  dateUtc: string;
+  generation: { used: number; limit: number; remaining: number };
+  edit: { used: number; limit: number; remaining: number };
+}
+
+const DEFAULT_IMAGE_PROVIDERS: ImageProviderOption[] = [
+  {
+    id: 'cloudflare',
+    name: 'Cloudflare Workers AI',
+    available: false,
+    supportsGeneration: false,
+    supportsEditing: false,
+    requiresPaidAuth: false,
+    unavailableReason: 'Checking live Cloudflare image model catalog...',
+  },
+  {
+    id: 'gemini',
+    name: 'Google Gemini Nano Banana',
+    available: true,
+    supportsGeneration: true,
+    supportsEditing: true,
+    requiresPaidAuth: false,
+  },
+  {
+    id: 'gemini-pro',
+    name: 'Google Nano Banana Pro',
+    available: false,
+    supportsGeneration: false,
+    supportsEditing: false,
+    requiresPaidAuth: true,
+    unavailableReason:
+      'Paid Nano Banana Pro is disabled by default unless explicitly authorized on the server.',
+  },
+];
 
 const DEFAULT_IMAGE_MODELS: ImageModelOption[] = [
   {
     id: 'gemini-3.1-flash-lite-image',
-    label: 'Flash Lite Image (Fast)',
-    description: 'High-speed raster image generation powered by Gemini 3.1 Flash Lite Image',
-    aspectRatios: ['1:1', '16:9', '9:16', '4:3'],
+    provider: 'gemini',
+    label: 'Nano Banana (Flash Lite Image)',
+    description:
+      'Fast text-to-image generation & reference image editing powered by Gemini 3.1 Flash Lite Image',
+    aspectRatios: ['1:1', '4:3', '9:16', '16:9'],
     resolutions: [],
     supportsResolution: false,
+    supportsGeneration: true,
+    supportsEditing: true,
+    supportsNegativePrompt: false,
+    requiresPaidAuth: false,
+    available: true,
   },
   {
     id: 'gemini-nano-banana-2.1',
+    provider: 'gemini',
     label: 'Nano Banana 2.1 (HD)',
-    description: 'Studio-quality 1K / 2K / 4K image generation powered by Gemini Nano Banana 2.1',
-    aspectRatios: ['1:1', '16:9', '9:16', '4:3'],
+    description:
+      'Studio-quality 1K / 2K / 4K image generation & editing powered by Gemini Nano Banana 2.1',
+    aspectRatios: ['1:1', '4:3', '9:16', '16:9'],
     resolutions: ['1K', '2K', '4K'],
     supportsResolution: true,
+    supportsGeneration: true,
+    supportsEditing: true,
+    supportsNegativePrompt: false,
+    requiresPaidAuth: false,
+    available: true,
+  },
+  {
+    id: 'gemini-3-pro-image',
+    provider: 'gemini-pro',
+    label: 'Nano Banana Pro',
+    description:
+      'Flagship high-precision image generation & editing (requires authorized paid key)',
+    aspectRatios: ['1:1', '4:3', '9:16', '16:9'],
+    resolutions: ['1K', '2K', '4K'],
+    supportsResolution: true,
+    supportsGeneration: true,
+    supportsEditing: true,
+    supportsNegativePrompt: false,
+    requiresPaidAuth: true,
+    available: false,
   },
 ];
+
+const DEFAULT_QUOTAS: ImageQuotaState = {
+  dateUtc: new Date().toISOString().slice(0, 10),
+  generation: { used: 0, limit: 2, remaining: 2 },
+  edit: { used: 0, limit: 1, remaining: 1 },
+};
 
 const STYLE_PRESETS: ImageStylePreset[] = [
   'Realistic',
@@ -115,6 +210,15 @@ const EXAMPLE_PROMPTS = [
   },
 ];
 
+const MAX_REFERENCE_FILE_BYTES = 10 * 1024 * 1024;
+const ALLOWED_REFERENCE_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
+
+function formatProviderDisplay(provider?: string): string {
+  if (provider === 'cloudflare') return 'Cloudflare Workers AI';
+  if (provider === 'gemini-pro') return 'Nano Banana Pro';
+  return 'Gemini Nano Banana';
+}
+
 interface ImageStudioViewProps {
   settings: AppSettings;
   user: UserProfile;
@@ -130,12 +234,22 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
   onOpenSettings,
   onImageGenerated,
 }) => {
+  const [mode, setMode] = useState<ImageStudioMode>('generate');
+  const [providers, setProviders] = useState<ImageProviderOption[]>(DEFAULT_IMAGE_PROVIDERS);
   const [models, setModels] = useState<ImageModelOption[]>(DEFAULT_IMAGE_MODELS);
+  const [selectedProvider, setSelectedProvider] = useState<ImageProviderId>('gemini');
   const [selectedModel, setSelectedModel] = useState<string>('gemini-3.1-flash-lite-image');
+  const [quotas, setQuotas] = useState<ImageQuotaState>(DEFAULT_QUOTAS);
+
   const [prompt, setPrompt] = useState<string>('');
+  const [negativePrompt, setNegativePrompt] = useState<string>('');
   const [style, setStyle] = useState<ImageStylePreset>('Realistic');
   const [aspectRatio, setAspectRatio] = useState<ImageAspectRatio>('1:1');
   const [resolution, setResolution] = useState<ImageQualitySize>('1K');
+
+  const [referenceImageData, setReferenceImageData] = useState<string | null>(null);
+  const [referenceImageMimeType, setReferenceImageMimeType] = useState<string>('image/jpeg');
+  const [referenceImageName, setReferenceImageName] = useState<string>('');
 
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
   const [elapsedSeconds, setElapsedSeconds] = useState<number>(0);
@@ -152,27 +266,68 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
   const [lightboxImage, setLightboxImage] = useState<LightboxImageData | null>(null);
 
   const inFlightRef = useRef<boolean>(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const activeProviderMeta =
+    providers.find((p) => p.id === selectedProvider) ||
+    providers[1] ||
+    DEFAULT_IMAGE_PROVIDERS[1];
+
+  const modelsForProviderAndMode = models.filter((m) => {
+    if (m.provider !== selectedProvider) return false;
+    return mode === 'edit' ? m.supportsEditing : m.supportsGeneration;
+  });
 
   const activeModelMeta =
-    models.find((m) => m.id === selectedModel) || models[0] || DEFAULT_IMAGE_MODELS[0];
+    modelsForProviderAndMode.find((m) => m.id === selectedModel) ||
+    modelsForProviderAndMode[0] ||
+    models.find((m) => m.id === selectedModel) ||
+    DEFAULT_IMAGE_MODELS[0];
 
-  // Fetch supported models & capabilities from backend
+  // Fetch supported providers, live catalog models, and server-side UTC daily quotas
   useEffect(() => {
+    if (!user?.isLoggedIn) return;
     let cancelled = false;
     (async () => {
       try {
         const headers = await getAuthHeaders();
         const res = await fetch(buildApiUrl('/api/images/models'), { headers });
         const data = res.ok ? await res.json() : null;
-        if (cancelled || !data?.models?.length) return;
-        setModels(data.models);
-        if (data.defaultModel) {
+        if (cancelled || !data) return;
+
+        if (Array.isArray(data.providers) && data.providers.length > 0) {
+          setProviders(data.providers);
+        }
+        if (Array.isArray(data.models) && data.models.length > 0) {
+          setModels(data.models);
+        }
+        if (data.quotas) {
+          setQuotas(data.quotas);
+        }
+
+        const nextProviders: ImageProviderOption[] = Array.isArray(data.providers)
+          ? data.providers
+          : DEFAULT_IMAGE_PROVIDERS;
+        const resolvedDefaultProvider: ImageProviderId =
+          data.defaultProvider &&
+          nextProviders.some((p) => p.id === data.defaultProvider && p.available)
+            ? data.defaultProvider
+            : nextProviders.find((p) => p.available)?.id || 'gemini';
+
+        setSelectedProvider((prev) => {
+          const prevOk = nextProviders.some((p) => p.id === prev && p.available);
+          return prevOk ? prev : resolvedDefaultProvider;
+        });
+
+        if (data.defaultModel && Array.isArray(data.models)) {
           setSelectedModel((prev) =>
-            data.models.some((m: ImageModelOption) => m.id === prev) ? prev : data.defaultModel
+            data.models.some((m: ImageModelOption) => m.id === prev && m.available !== false)
+              ? prev
+              : data.defaultModel
           );
         }
       } catch {
-        // Silent fallback to DEFAULT_IMAGE_MODELS
+        // Keep safe defaults
       }
     })();
     return () => {
@@ -180,7 +335,38 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
     };
   }, [user?.id, user?.isLoggedIn]);
 
-  // Load persistent history from IndexedDB + optional Firestore metadata when logged in
+  // Keep selectedProvider compatible with mode (e.g. if Cloudflare supports generate but not edit)
+  useEffect(() => {
+    const currentOk =
+      activeProviderMeta.available &&
+      (mode === 'edit' ? activeProviderMeta.supportsEditing : activeProviderMeta.supportsGeneration);
+    if (!currentOk) {
+      const fallback = providers.find(
+        (p) => p.available && (mode === 'edit' ? p.supportsEditing : p.supportsGeneration)
+      );
+      if (fallback) {
+        setSelectedProvider(fallback.id);
+      }
+    }
+  }, [mode, providers, activeProviderMeta]);
+
+  // Keep selectedModel synchronized with active provider + mode
+  useEffect(() => {
+    if (modelsForProviderAndMode.length === 0) return;
+    if (!modelsForProviderAndMode.some((m) => m.id === selectedModel)) {
+      setSelectedModel(modelsForProviderAndMode[0].id);
+    }
+  }, [selectedProvider, mode, modelsForProviderAndMode, selectedModel]);
+
+  // Keep aspectRatio valid for the selected model
+  useEffect(() => {
+    const allowed = activeModelMeta.aspectRatios || [];
+    if (allowed.length > 0 && !allowed.includes(aspectRatio)) {
+      setAspectRatio(allowed[0]);
+    }
+  }, [activeModelMeta, aspectRatio]);
+
+  // Load persistent history from IndexedDB + Firestore metadata when logged in
   useEffect(() => {
     let cancelled = false;
     const uid = user?.id || 'guest';
@@ -208,7 +394,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
     };
   }, [user?.id, user?.isLoggedIn]);
 
-  // Live elapsed timer & honest progress stage text while generating
+  // Live elapsed timer & progress stage text while processing
   useEffect(() => {
     if (!isGenerating) {
       setElapsedSeconds(0);
@@ -217,12 +403,20 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
     }
 
     setElapsedSeconds(0);
-    setGenerationStage('Sending prompt to Gemini Image AI...');
+    setGenerationStage(
+      mode === 'edit'
+        ? `Uploading reference photo & editing instructions to ${activeProviderMeta.name}...`
+        : `Sending prompt to ${activeProviderMeta.name}...`
+    );
     const interval = window.setInterval(() => {
       setElapsedSeconds((prev) => {
         const next = prev + 1;
         if (next >= 3 && next < 9) {
-          setGenerationStage('Composing scene & rendering pixels...');
+          setGenerationStage(
+            mode === 'edit'
+              ? 'Applying multimodal image edits...'
+              : 'Composing scene & rendering pixels...'
+          );
         } else if (next >= 9) {
           setGenerationStage('Finalizing high-resolution image...');
         }
@@ -231,20 +425,100 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
     }, 1000);
 
     return () => window.clearInterval(interval);
-  }, [isGenerating]);
+  }, [isGenerating, mode, activeProviderMeta.name]);
+
+  const handleReferenceFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    if (!ALLOWED_REFERENCE_TYPES.includes(file.type)) {
+      setErrorMessage('Unsupported image type. Please upload a PNG, JPEG, or WebP photo.');
+      e.target.value = '';
+      return;
+    }
+    if (file.size > MAX_REFERENCE_FILE_BYTES) {
+      setErrorMessage('Reference photo is too large. Please choose an image under 10MB.');
+      e.target.value = '';
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      if (!result.startsWith('data:image/')) {
+        setErrorMessage('Could not read reference image file.');
+        return;
+      }
+      setReferenceImageData(result);
+      setReferenceImageMimeType(file.type);
+      setReferenceImageName(file.name);
+      setErrorMessage(null);
+    };
+    reader.onerror = () => {
+      setErrorMessage('Failed to load reference image from disk.');
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const clearReferenceImage = () => {
+    setReferenceImageData(null);
+    setReferenceImageName('');
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
+  };
+
+  const quotaForMode = mode === 'edit' ? quotas.edit : quotas.generation;
+  const isQuotaExhausted = quotaForMode.remaining <= 0;
+  const isProviderSupportedForMode =
+    activeProviderMeta.available &&
+    (mode === 'edit' ? activeProviderMeta.supportsEditing : activeProviderMeta.supportsGeneration);
 
   const handleGenerate = async (overridePrompt?: string) => {
     if (inFlightRef.current || isGenerating) return;
 
+    if (!user?.isLoggedIn) {
+      setErrorMessage('Please sign in to generate or edit images.');
+      return;
+    }
+
     const promptToUse = (overridePrompt !== undefined ? overridePrompt : prompt).trim();
     if (!promptToUse) {
-      setErrorMessage('Please enter a prompt describing the image you want to create.');
+      setErrorMessage(
+        mode === 'edit'
+          ? 'Please enter instructions describing how you want to edit the uploaded photo.'
+          : 'Please enter a prompt describing the image you want to create.'
+      );
+      return;
+    }
+
+    if (mode === 'edit' && !referenceImageData) {
+      setErrorMessage('Please upload a reference photo before editing.');
+      return;
+    }
+
+    if (!isProviderSupportedForMode) {
+      setErrorMessage(
+        activeProviderMeta.unavailableReason ||
+          `${activeProviderMeta.name} does not support ${
+            mode === 'edit' ? 'photo editing' : 'image generation'
+          } right now.`
+      );
+      return;
+    }
+
+    if (isQuotaExhausted) {
+      setErrorMessage(
+        mode === 'edit'
+          ? `Daily UTC limit reached (${quotas.edit.limit}/day for photo editing). Quota resets at 00:00 UTC.`
+          : `Daily UTC limit reached (${quotas.generation.limit}/day for image generation). Quota resets at 00:00 UTC.`
+      );
       return;
     }
 
     if (!isOnline) {
       setErrorMessage(
-        'Image generation requires an active internet connection. Reconnect from Offline Mode and try again.'
+        'Image generation requires an active internet connection. Reconnect and try again.'
       );
       return;
     }
@@ -254,19 +528,31 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
     setErrorMessage(null);
     setFallbackNotice(null);
 
+    const idempotencyKey = `imgreq-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+
     try {
       const headers = await getAuthHeaders({
         'Content-Type': 'application/json',
       });
 
       const payload: Record<string, any> = {
+        mode,
         prompt: promptToUse,
         style,
         aspectRatio,
-        model: selectedModel,
+        provider: selectedProvider,
+        model: activeModelMeta.id,
+        idempotencyKey,
       };
+      if (activeModelMeta.supportsNegativePrompt && negativePrompt.trim()) {
+        payload.negativePrompt = negativePrompt.trim();
+      }
       if (activeModelMeta.supportsResolution) {
         payload.resolution = resolution;
+      }
+      if (mode === 'edit' && referenceImageData) {
+        payload.referenceImageData = referenceImageData;
+        payload.referenceImageMimeType = referenceImageMimeType;
       }
 
       const res = await fetch(buildApiUrl('/api/images/generate'), {
@@ -276,9 +562,14 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
       });
 
       const data = await res.json().catch(() => ({}));
+      if (data?.quotas) {
+        setQuotas(data.quotas);
+      }
+
       if (!res.ok || !data?.imageDataUrl || !String(data.imageDataUrl).startsWith('data:image/')) {
         throw new Error(
-          data?.error || `Image generation failed (${res.status}). Please verify server AI configuration or try again.`
+          data?.error ||
+            `Image ${mode === 'edit' ? 'editing' : 'generation'} failed (${res.status}). Please verify server AI configuration or try again.`
         );
       }
 
@@ -288,11 +579,17 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
         id: newId,
         userId: uid,
         prompt: promptToUse,
+        negativePrompt:
+          activeModelMeta.supportsNegativePrompt && negativePrompt.trim()
+            ? negativePrompt.trim()
+            : undefined,
         revisedPrompt: data.revisedPrompt,
         style: data.style || style,
         aspectRatio: data.aspectRatio || aspectRatio,
         resolution: data.resolution || (activeModelMeta.supportsResolution ? resolution : undefined),
-        modelName: data.modelUsed || selectedModel,
+        provider: data.providerUsed || selectedProvider,
+        mode,
+        modelName: data.modelUsed || activeModelMeta.id,
         mimeType: data.mimeType || 'image/png',
         imageDataUrl: data.imageDataUrl,
         storageLocation: `indexeddb:${newId}`,
@@ -319,7 +616,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
       onImageGenerated?.(generatedItem.latencyMs);
     } catch (err: any) {
       setErrorMessage(
-        err?.message || 'Unable to generate image right now. Please try again.'
+        err?.message || `Unable to ${mode === 'edit' ? 'edit photo' : 'generate image'} right now.`
       );
     } finally {
       inFlightRef.current = false;
@@ -328,9 +625,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
   };
 
   const handleDownloadImage = (item: GeneratedImageItem) => {
-    const ext = item.mimeType?.includes('svg')
-      ? 'svg'
-      : item.mimeType?.includes('jpeg')
+    const ext = item.mimeType?.includes('jpeg')
       ? 'jpg'
       : item.mimeType?.includes('webp')
       ? 'webp'
@@ -365,14 +660,23 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
     }
   };
 
-  const needsBillingHint =
+  const handleEditActiveImage = (item: GeneratedImageItem) => {
+    setMode('edit');
+    setReferenceImageData(item.imageDataUrl);
+    setReferenceImageMimeType(item.mimeType || 'image/png');
+    setReferenceImageName(`${item.id}.png`);
+    setPrompt('');
+    setErrorMessage(null);
+  };
+
+  const needsConfigHint =
     Boolean(errorMessage) &&
-    /billing|permission|quota|api key|403|401|429/i.test(errorMessage || '');
+    /billing|permission|quota|api key|403|401|429|not configured/i.test(errorMessage || '');
 
   return (
     <div className="max-w-7xl mx-auto w-full px-3 sm:px-6 py-4 sm:py-6 pb-28 lg:pb-10 space-y-6">
-      {/* Studio Header */}
-      <div className="glass-card rounded-3xl p-4 sm:p-6 border border-purple-500/35 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      {/* Studio Header + Live Server UTC Daily Quota Strip */}
+      <div className="glass-card rounded-3xl p-4 sm:p-6 border border-purple-500/35 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="flex items-start sm:items-center gap-3.5">
           <div className="w-11 h-11 rounded-2xl purple-glow-btn flex items-center justify-center shrink-0 shadow-lg">
             <Wand2 className="w-5 h-5 text-white" />
@@ -381,22 +685,35 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
             <h1 className="text-lg sm:text-2xl font-black text-white tracking-tight flex flex-wrap items-center gap-2">
               <span>Aadesh AI Image Studio</span>
               <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-purple-900/60 border border-purple-400/40 text-purple-200">
-                {activeModelMeta.label}
+                {activeProviderMeta.name}
               </span>
             </h1>
             <p className="text-xs sm:text-sm text-gray-400 mt-0.5">
-              Generate real high-detail raster artwork with aspect ratio, style, and resolution controls.
+              Text-to-image creation & multimodal reference photo editing with strict UTC daily budget protection.
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           {!isOnline && (
             <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-950/70 border border-amber-500/40 text-amber-300 text-xs font-semibold">
               <WifiOff className="w-3.5 h-3.5" />
               <span>Offline</span>
             </span>
           )}
+          <div
+            className="px-3 py-1.5 rounded-xl bg-[#090a0f]/90 border border-[#232738] text-xs text-gray-300 flex items-center gap-1.5"
+            title={`Resets 00:00 UTC (${quotas.dateUtc})`}
+          >
+            <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+            <span>
+              Gen: <strong className="text-white">{quotas.generation.remaining}/{quotas.generation.limit}</strong>
+            </span>
+            <span className="text-gray-600">·</span>
+            <span>
+              Edit: <strong className="text-white">{quotas.edit.remaining}/{quotas.edit.limit}</strong>
+            </span>
+          </div>
           <div className="px-3 py-1.5 rounded-xl bg-[#090a0f]/90 border border-[#232738] text-xs text-gray-300 flex items-center gap-2">
             <Layers className="w-3.5 h-3.5 text-purple-400" />
             <span>
@@ -408,8 +725,110 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
 
       {/* Main Responsive Grid: Controls Left, Preview Right */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        {/* LEFT COLUMN: Prompt & Model Settings */}
+        {/* LEFT COLUMN: Mode, Provider, Reference Photo, Prompt & Model Settings */}
         <div className="lg:col-span-5 glass-card rounded-3xl p-4 sm:p-5 border border-purple-500/30 space-y-5">
+          {/* Studio Mode Toggle */}
+          <div className="grid grid-cols-2 gap-2 p-1 rounded-2xl bg-[#090a0f]/95 border border-[#232738]">
+            <button
+              type="button"
+              onClick={() => {
+                setMode('generate');
+                setErrorMessage(null);
+              }}
+              className={`py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                mode === 'generate'
+                  ? 'purple-glow-btn text-white shadow'
+                  : 'text-gray-400 hover:text-white'
+              }`}
+            >
+              <Wand2 className="w-3.5 h-3.5" />
+              <span>Create Image ({quotas.generation.remaining}/{quotas.generation.limit})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMode('edit');
+                setErrorMessage(null);
+              }}
+              className={`py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                mode === 'edit'
+                  ? 'purple-glow-btn text-white shadow'
+                  : 'text-gray-400 hover:text-white'
+              }`}
+            >
+              <Scissors className="w-3.5 h-3.5" />
+              <span>Edit Photo ({quotas.edit.remaining}/{quotas.edit.limit})</span>
+            </button>
+          </div>
+
+          {/* Reference Photo Upload (shown in Edit Photo mode) */}
+          {mode === 'edit' && (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between text-xs font-bold uppercase tracking-wider text-purple-300">
+                <span className="flex items-center gap-1.5">
+                  <Upload className="w-3.5 h-3.5 text-purple-400" />
+                  <span>Reference Photo</span>
+                </span>
+                {referenceImageData && (
+                  <button
+                    type="button"
+                    onClick={clearReferenceImage}
+                    className="text-[11px] font-semibold text-rose-300 hover:text-rose-200 flex items-center gap-1 cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                    <span>Clear</span>
+                  </button>
+                )}
+              </div>
+
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                onChange={handleReferenceFileChange}
+                className="hidden"
+                id="reference-photo-upload"
+              />
+
+              {referenceImageData ? (
+                <div className="relative rounded-2xl overflow-hidden border border-purple-500/40 bg-[#090a0f] p-2 flex items-center gap-3">
+                  <img
+                    src={referenceImageData}
+                    alt="Reference preview"
+                    className="w-16 h-16 rounded-xl object-cover shrink-0 border border-white/10"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs font-semibold text-white truncate">
+                      {referenceImageName || 'Uploaded Reference Photo'}
+                    </div>
+                    <div className="text-[11px] text-gray-400 mt-0.5">
+                      {referenceImageMimeType} · Ready for multimodal edit
+                    </div>
+                    <label
+                      htmlFor="reference-photo-upload"
+                      className="inline-block mt-1.5 text-[11px] font-semibold text-purple-300 hover:text-purple-200 cursor-pointer"
+                    >
+                      Replace photo
+                    </label>
+                  </div>
+                </div>
+              ) : (
+                <label
+                  htmlFor="reference-photo-upload"
+                  className="flex flex-col items-center justify-center gap-2 py-5 px-4 rounded-2xl border border-dashed border-purple-500/45 bg-[#090a0f]/80 hover:bg-purple-950/25 text-center cursor-pointer transition-colors"
+                >
+                  <Upload className="w-5 h-5 text-purple-300" />
+                  <div className="text-xs font-semibold text-gray-200">
+                    Upload reference image (PNG, JPG, WebP · max 10MB)
+                  </div>
+                  <div className="text-[11px] text-gray-400">
+                    Processed strictly by real multimodal / image-to-image models — never faked.
+                  </div>
+                </label>
+              )}
+            </div>
+          )}
+
           {/* Prompt Box */}
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2">
@@ -418,7 +837,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                 className="text-xs font-bold uppercase tracking-wider text-purple-300 flex items-center gap-1.5"
               >
                 <Sparkles className="w-3.5 h-3.5 text-purple-400" />
-                <span>Image Prompt</span>
+                <span>{mode === 'edit' ? 'Editing Instructions' : 'Image Prompt'}</span>
               </label>
               {prompt.trim() && (
                 <button
@@ -453,67 +872,161 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                   handleGenerate();
                 }
               }}
-              placeholder="Describe your scene, subject, lighting, mood, and composition..."
-              className="w-full bg-[#090a0f]/95 border border-[#232738] focus:border-purple-500 rounded-2xl p-3.5 text-sm text-gray-100 placeholder-gray-500 outline-none resize-y min-h-[108px] leading-relaxed transition-colors"
+              placeholder={
+                mode === 'edit'
+                  ? 'Describe exact changes to apply to the reference photo (e.g. change sky to golden sunset, keep subject unchanged)...'
+                  : 'Describe your scene, subject, lighting, mood, and composition...'
+              }
+              className="w-full bg-[#090a0f]/95 border border-[#232738] focus:border-purple-500 rounded-2xl p-3.5 text-sm text-gray-100 placeholder-gray-500 outline-none resize-y min-h-[104px] leading-relaxed transition-colors"
             />
             <div className="flex items-center justify-between text-[11px] text-gray-500">
-              <span>Ctrl/Cmd + Enter to generate</span>
+              <span>Ctrl/Cmd + Enter to submit</span>
               <span>{prompt.length}/1500</span>
             </div>
           </div>
 
-          {/* Starter Example Prompts */}
-          <div className="space-y-2">
-            <div className="text-[11px] font-bold uppercase tracking-wider text-gray-400">
-              Starter Prompts
+          {/* Negative Prompt (only shown for models supporting negative_prompt) */}
+          {activeModelMeta.supportsNegativePrompt && (
+            <div className="space-y-1.5">
+              <label
+                htmlFor="image-negative-prompt"
+                className="text-[11px] font-bold uppercase tracking-wider text-purple-300 flex items-center gap-1.5"
+              >
+                <Ban className="w-3.5 h-3.5 text-purple-400" />
+                <span>Negative Prompt (Optional)</span>
+              </label>
+              <input
+                id="image-negative-prompt"
+                type="text"
+                maxLength={600}
+                value={negativePrompt}
+                onChange={(e) => setNegativePrompt(e.target.value)}
+                placeholder="Elements to avoid (e.g. blurry, watermark, extra fingers, text)"
+                className="w-full bg-[#090a0f]/95 border border-[#232738] focus:border-purple-500 rounded-xl px-3 py-2 text-xs text-gray-100 placeholder-gray-500 outline-none"
+              />
             </div>
-            <div className="flex flex-wrap gap-1.5">
-              {EXAMPLE_PROMPTS.map((ex) => (
-                <button
-                  key={ex.label}
-                  type="button"
-                  onClick={() => {
-                    setPrompt(ex.prompt);
-                    setStyle(ex.style);
-                    setAspectRatio(ex.aspectRatio);
-                    setErrorMessage(null);
-                  }}
-                  className="px-2.5 py-1.5 rounded-xl bg-[#090a0f] hover:bg-purple-950/60 border border-[#232738] hover:border-purple-500/50 text-[11px] font-semibold text-purple-200 transition-all cursor-pointer"
-                >
-                  {ex.label}
-                </button>
-              ))}
+          )}
+
+          {/* Starter Example Prompts (Create Mode only) */}
+          {mode === 'generate' && (
+            <div className="space-y-2">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-gray-400">
+                Starter Prompts
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {EXAMPLE_PROMPTS.map((ex) => (
+                  <button
+                    key={ex.label}
+                    type="button"
+                    onClick={() => {
+                      setPrompt(ex.prompt);
+                      setStyle(ex.style);
+                      setAspectRatio(ex.aspectRatio);
+                      setErrorMessage(null);
+                    }}
+                    className="px-2.5 py-1.5 rounded-xl bg-[#090a0f] hover:bg-purple-950/60 border border-[#232738] hover:border-purple-500/50 text-[11px] font-semibold text-purple-200 transition-all cursor-pointer"
+                  >
+                    {ex.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Provider Selector */}
+          <div className="space-y-2">
+            <div className="text-xs font-bold uppercase tracking-wider text-purple-300 flex items-center gap-1.5">
+              <Cpu className="w-3.5 h-3.5 text-purple-400" />
+              <span>AI Image Provider</span>
+            </div>
+            <div className="space-y-2">
+              {providers.map((prov) => {
+                const modeSupported =
+                  prov.available && (mode === 'edit' ? prov.supportsEditing : prov.supportsGeneration);
+                const selected = selectedProvider === prov.id;
+                return (
+                  <button
+                    key={prov.id}
+                    type="button"
+                    disabled={!modeSupported}
+                    onClick={() => setSelectedProvider(prov.id)}
+                    className={`w-full p-2.5 rounded-2xl border text-left transition-all ${
+                      !modeSupported
+                        ? 'bg-[#090a0f]/50 border-[#1b1f2e] text-gray-500 opacity-75 cursor-not-allowed'
+                        : selected
+                        ? 'bg-purple-900/40 border-purple-400 text-white shadow-md shadow-purple-950/50 cursor-pointer'
+                        : 'bg-[#090a0f]/90 border-[#232738] text-gray-300 hover:border-purple-500/40 cursor-pointer'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold">{prov.name}</span>
+                      <span
+                        className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${
+                          modeSupported
+                            ? 'bg-emerald-950/80 text-emerald-300 border border-emerald-500/35'
+                            : prov.requiresPaidAuth
+                            ? 'bg-amber-950/80 text-amber-300 border border-amber-500/35'
+                            : 'bg-gray-900 text-gray-400 border border-white/10'
+                        }`}
+                      >
+                        {modeSupported
+                          ? 'Available'
+                          : prov.requiresPaidAuth
+                          ? 'Paid Disabled'
+                          : 'Unavailable'}
+                      </span>
+                    </div>
+                    {!modeSupported && prov.unavailableReason && (
+                      <p className="text-[10px] text-gray-400 mt-1 leading-snug">
+                        {prov.unavailableReason}
+                      </p>
+                    )}
+                    {prov.available && mode === 'edit' && !prov.supportsEditing && (
+                      <p className="text-[10px] text-gray-400 mt-1 leading-snug">
+                        No verified image-editing model available on this provider.
+                      </p>
+                    )}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
           {/* Model Selector */}
           <div className="space-y-2">
             <div className="text-xs font-bold uppercase tracking-wider text-purple-300 flex items-center gap-1.5">
-              <Cpu className="w-3.5 h-3.5 text-purple-400" />
-              <span>AI Image Model</span>
+              <Sparkles className="w-3.5 h-3.5 text-purple-400" />
+              <span>Model ({activeProviderMeta.name})</span>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-2">
-              {models.map((m) => {
-                const selected = selectedModel === m.id;
-                return (
-                  <button
-                    key={m.id}
-                    type="button"
-                    onClick={() => setSelectedModel(m.id)}
-                    className={`p-3 rounded-2xl border text-left transition-all cursor-pointer ${
-                      selected
-                        ? 'bg-purple-900/40 border-purple-400 text-white shadow-md shadow-purple-950/50'
-                        : 'bg-[#090a0f]/90 border-[#232738] text-gray-300 hover:border-purple-500/40'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-bold">{m.label}</span>
-                      <span className="text-[10px] font-mono text-purple-300 truncate">{m.id}</span>
-                    </div>
-                    <p className="text-[11px] text-gray-400 mt-1">{m.description}</p>
-                  </button>
-                );
-              })}
+            <div className="grid grid-cols-1 gap-2">
+              {modelsForProviderAndMode.length === 0 ? (
+                <div className="p-3 rounded-2xl bg-[#090a0f]/80 border border-[#232738] text-xs text-gray-400">
+                  No verified {mode === 'edit' ? 'photo-editing' : 'image-generation'} models active for{' '}
+                  {activeProviderMeta.name}.
+                </div>
+              ) : (
+                modelsForProviderAndMode.map((m) => {
+                  const selected = activeModelMeta.id === m.id;
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => setSelectedModel(m.id)}
+                      className={`p-3 rounded-2xl border text-left transition-all cursor-pointer ${
+                        selected
+                          ? 'bg-purple-900/40 border-purple-400 text-white shadow-md shadow-purple-950/50'
+                          : 'bg-[#090a0f]/90 border-[#232738] text-gray-300 hover:border-purple-500/40'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold">{m.label}</span>
+                        <span className="text-[10px] font-mono text-purple-300 truncate">{m.id}</span>
+                      </div>
+                      <p className="text-[11px] text-gray-400 mt-1">{m.description}</p>
+                    </button>
+                  );
+                })
+              )}
             </div>
           </div>
 
@@ -575,7 +1088,9 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
             <div className="space-y-2">
               <div className="flex items-center justify-between text-xs font-bold uppercase tracking-wider text-purple-300">
                 <span>Quality / Resolution</span>
-                <span className="text-[10px] font-normal text-purple-200/80">Nano Banana 2.1</span>
+                <span className="text-[10px] font-normal text-purple-200/80">
+                  {activeModelMeta.label}
+                </span>
               </div>
               <div className="grid grid-cols-3 gap-2">
                 {activeModelMeta.resolutions.map((resOpt) => {
@@ -599,22 +1114,44 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
             </div>
           )}
 
-          {/* Primary Generate CTA */}
+          {/* Primary Generate / Edit CTA */}
           <button
             type="button"
             onClick={() => handleGenerate()}
-            disabled={isGenerating || !prompt.trim() || !isOnline}
+            disabled={
+              isGenerating ||
+              !prompt.trim() ||
+              !isOnline ||
+              !user?.isLoggedIn ||
+              !isProviderSupportedForMode ||
+              isQuotaExhausted ||
+              (mode === 'edit' && !referenceImageData)
+            }
             className="w-full purple-glow-btn text-white font-bold py-3.5 px-5 rounded-2xl flex items-center justify-center gap-2 text-sm disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer transition-all"
           >
             {isGenerating ? (
               <>
                 <RefreshCw className="w-4 h-4 animate-spin" />
-                <span>Generating ({elapsedSeconds}s)...</span>
+                <span>
+                  {mode === 'edit' ? 'Editing' : 'Generating'} ({elapsedSeconds}s)...
+                </span>
+              </>
+            ) : isQuotaExhausted ? (
+              <>
+                <Ban className="w-4 h-4" />
+                <span>
+                  Daily {mode === 'edit' ? 'Edit' : 'Generation'} Quota Reached ({quotas.dateUtc})
+                </span>
+              </>
+            ) : mode === 'edit' ? (
+              <>
+                <Scissors className="w-4 h-4" />
+                <span>Apply Photo Edit ({quotaForMode.remaining} left today)</span>
               </>
             ) : (
               <>
                 <Wand2 className="w-4 h-4" />
-                <span>Generate Image</span>
+                <span>Generate Image ({quotaForMode.remaining} left today)</span>
               </>
             )}
           </button>
@@ -622,6 +1159,15 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
 
         {/* RIGHT COLUMN: Live Preview, Errors & Metadata */}
         <div className="lg:col-span-7 space-y-5">
+          {!user?.isLoggedIn && (
+            <div className="rounded-2xl bg-indigo-950/60 border border-indigo-400/40 p-4 text-xs text-indigo-100 flex items-center gap-2.5">
+              <AlertCircle className="w-4 h-4 text-indigo-300 shrink-0" />
+              <span>
+                Sign in with your account to generate images, edit photos, and sync daily quotas across sessions.
+              </span>
+            </div>
+          )}
+
           {/* Honest Error Banner with Retry */}
           {errorMessage && (
             <div
@@ -632,7 +1178,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                 <AlertCircle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
                 <div className="min-w-0 flex-1 space-y-1">
                   <div className="text-xs sm:text-sm font-bold text-rose-200">
-                    Image Generation Unavailable
+                    Image {mode === 'edit' ? 'Editing' : 'Generation'} Unavailable
                   </div>
                   <p className="text-xs text-rose-100/90 leading-relaxed break-words">
                     {errorMessage}
@@ -643,20 +1189,25 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                 <button
                   type="button"
                   onClick={() => handleGenerate()}
-                  disabled={isGenerating || !prompt.trim()}
+                  disabled={
+                    isGenerating ||
+                    !prompt.trim() ||
+                    isQuotaExhausted ||
+                    (mode === 'edit' && !referenceImageData)
+                  }
                   className="px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
-                  <span>Retry Generation</span>
+                  <span>Retry</span>
                 </button>
-                {needsBillingHint && onOpenSettings && (
+                {needsConfigHint && onOpenSettings && (
                   <button
                     type="button"
                     onClick={onOpenSettings}
                     className="px-3.5 py-1.5 rounded-xl bg-[#131520] hover:bg-white/10 border border-rose-400/40 text-rose-200 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     <Settings className="w-3.5 h-3.5" />
-                    <span>Configure Gemini API Key</span>
+                    <span>Open Provider Settings</span>
                   </button>
                 )}
               </div>
@@ -682,10 +1233,10 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                 </div>
                 <div className="space-y-1.5 max-w-sm">
                   <h3 className="text-sm sm:text-base font-bold text-white">
-                    {generationStage || 'Generating your image...'}
+                    {generationStage || 'Processing image request...'}
                   </h3>
                   <p className="text-xs text-purple-300 font-mono">
-                    {selectedModel} · {aspectRatio} · {style} · {elapsedSeconds}s
+                    {activeProviderMeta.name} · {activeModelMeta.id} · {aspectRatio} · {elapsedSeconds}s
                   </p>
                 </div>
                 <div className="w-48 h-1.5 rounded-full bg-[#131520] overflow-hidden">
@@ -702,7 +1253,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                       setLightboxImage({
                         url: activeImage.imageDataUrl,
                         alt: activeImage.prompt,
-                        senderName: `Aadesh AI · ${activeImage.modelName}`,
+                        senderName: `${formatProviderDisplay(activeImage.provider)} · ${activeImage.modelName}`,
                         timestamp: activeImage.createdAt,
                         caption: activeImage.prompt,
                       })
@@ -715,7 +1266,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                       setLightboxImage({
                         url: activeImage.imageDataUrl,
                         alt: activeImage.prompt,
-                        senderName: `Aadesh AI · ${activeImage.modelName}`,
+                        senderName: `${formatProviderDisplay(activeImage.provider)} · ${activeImage.modelName}`,
                         timestamp: activeImage.createdAt,
                         caption: activeImage.prompt,
                       })
@@ -736,9 +1287,17 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
 
                   <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2 border-t border-white/10">
                     <div className="flex flex-wrap items-center gap-2 text-[11px] text-gray-400">
+                      <span className="px-2 py-0.5 rounded-lg bg-purple-950/70 border border-purple-500/40 text-purple-200 font-semibold">
+                        {formatProviderDisplay(activeImage.provider)}
+                      </span>
                       <span className="px-2 py-0.5 rounded-lg bg-[#090a0f] border border-purple-500/30 text-purple-200 font-mono">
                         {activeImage.modelName}
                       </span>
+                      {activeImage.mode === 'edit' && (
+                        <span className="px-2 py-0.5 rounded-lg bg-emerald-950/60 border border-emerald-500/35 text-emerald-300 font-semibold">
+                          Edited Photo
+                        </span>
+                      )}
                       <span className="px-2 py-0.5 rounded-lg bg-[#090a0f] border border-white/10">
                         {activeImage.aspectRatio}
                       </span>
@@ -779,12 +1338,22 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
 
                       <button
                         type="button"
+                        onClick={() => handleEditActiveImage(activeImage)}
+                        className="px-3 py-1.5 rounded-xl bg-[#090a0f] hover:bg-purple-900/40 border border-purple-500/35 text-xs font-semibold text-purple-200 flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Scissors className="w-3.5 h-3.5" />
+                        <span>Edit This</span>
+                      </button>
+
+                      <button
+                        type="button"
                         onClick={() => {
+                          setMode('generate');
                           setPrompt(activeImage.prompt);
                           handleGenerate(activeImage.prompt);
                         }}
-                        disabled={isGenerating}
-                        className="px-3 py-1.5 rounded-xl bg-[#090a0f] hover:bg-purple-900/40 border border-purple-500/35 text-xs font-semibold text-purple-200 flex items-center gap-1.5 cursor-pointer"
+                        disabled={isGenerating || quotas.generation.remaining <= 0}
+                        className="px-3 py-1.5 rounded-xl bg-[#090a0f] hover:bg-purple-900/40 disabled:opacity-45 border border-purple-500/35 text-xs font-semibold text-purple-200 flex items-center gap-1.5 cursor-pointer"
                       >
                         <RefreshCw className="w-3.5 h-3.5" />
                         <span>Regenerate</span>
@@ -809,10 +1378,11 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                 </div>
                 <div className="space-y-1 max-w-md">
                   <h3 className="text-sm sm:text-base font-bold text-white">
-                    Create High-Detail Images with Aadesh AI
+                    Create & Edit Images with Aadesh AI
                   </h3>
                   <p className="text-xs text-gray-400 leading-relaxed">
-                    Enter a prompt or pick a starter idea on the left, customize your style and aspect ratio, then click <strong className="text-purple-300">Generate Image</strong>.
+                    Choose <strong className="text-purple-300">Create Image</strong> ({quotas.generation.limit}/day) or{' '}
+                    <strong className="text-purple-300">Edit Photo</strong> ({quotas.edit.limit}/day), pick an available AI provider, and submit your prompt.
                   </p>
                 </div>
               </div>
@@ -853,13 +1423,18 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                         setActiveImage(item);
                         setPrompt(item.prompt);
                       }}
-                      className="aspect-square w-full overflow-hidden bg-black/50 cursor-pointer block"
+                      className="aspect-square w-full overflow-hidden bg-black/50 cursor-pointer block relative"
                     >
                       <img
                         src={item.imageDataUrl}
                         alt={item.prompt}
                         className="w-full h-full object-cover hover:scale-105 transition-transform duration-300"
                       />
+                      {item.mode === 'edit' && (
+                        <span className="absolute top-2 left-2 px-1.5 py-0.5 rounded bg-emerald-950/90 border border-emerald-500/40 text-[9px] font-bold text-emerald-300">
+                          EDITED
+                        </span>
+                      )}
                     </button>
 
                     <div className="p-2.5 space-y-2 flex-1 flex flex-col justify-between">
@@ -869,7 +1444,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
 
                       <div className="flex items-center justify-between gap-1 pt-1 border-t border-white/5">
                         <span className="text-[10px] text-purple-300 font-semibold truncate">
-                          {item.style} · {item.aspectRatio}
+                          {formatProviderDisplay(item.provider)} · {item.aspectRatio}
                         </span>
                         <div className="flex items-center gap-1 shrink-0">
                           <button
@@ -910,6 +1485,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                     key={meta.id}
                     type="button"
                     onClick={() => {
+                      setMode(meta.mode === 'edit' ? 'edit' : 'generate');
                       setPrompt(meta.prompt);
                       if (STYLE_PRESETS.includes(meta.style as ImageStylePreset)) {
                         setStyle(meta.style as ImageStylePreset);
@@ -922,7 +1498,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                   >
                     <p className="text-xs text-gray-200 line-clamp-1">{meta.prompt}</p>
                     <div className="text-[10px] text-purple-300">
-                      {meta.style} · {meta.aspectRatio} · {meta.modelName}
+                      {formatProviderDisplay(meta.provider)} · {meta.style} · {meta.aspectRatio} · {meta.modelName}
                     </div>
                   </button>
                 ))}

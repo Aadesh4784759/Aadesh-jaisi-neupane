@@ -70,10 +70,12 @@ test('P1: Gemini is the default provider and valid provider IDs switch cleanly',
   assert.equal(normalizeAIProviderId('GEMINI'), 'gemini');
   assert.equal(normalizeAIProviderId('groq'), 'groq');
   assert.equal(normalizeAIProviderId('OpenRouter'), 'openrouter');
+  assert.equal(normalizeAIProviderId('Cloudflare'), 'cloudflare');
 
   assert.equal(getProviderDisplayName('gemini'), 'Google Gemini');
   assert.equal(getProviderDisplayName('groq'), 'Groq');
   assert.equal(getProviderDisplayName('openrouter'), 'OpenRouter');
+  assert.equal(getProviderDisplayName('cloudflare'), 'Cloudflare Workers AI');
 
   assert.equal(getProviderStatusLabel('connected'), 'Connected');
   assert.equal(getProviderStatusLabel('not_configured'), 'Not Configured');
@@ -1097,9 +1099,10 @@ test('P28: Firebase Hosting routes /api requests to Vercel backend with strict o
   assert.equal(hasRootNoCache, true);
 });
 
-test('P29: Groq and OpenRouter API providers are correctly configured with exact env variables, endpoints, auth headers, and real connection tests', async () => {
+test('P29: Groq, OpenRouter, and Cloudflare API providers are correctly configured with exact env variables, endpoints, auth headers, and real connection tests', async () => {
   assert.equal(AI_PROVIDER_METADATA.groq.envVarName, 'GROQ_API_KEY');
   assert.equal(AI_PROVIDER_METADATA.openrouter.envVarName, 'OPENROUTER_API_KEY');
+  assert.equal(AI_PROVIDER_METADATA.cloudflare.envVarName, 'CLOUDFLARE_API_TOKEN');
   assert.equal(DEFAULT_SETTINGS.aiProvider, 'gemini');
 
   assert.ok(GROQ_CURATED_MODELS.some((m) => m.id === 'llama-3.3-70b-versatile'));
@@ -1110,12 +1113,15 @@ test('P29: Groq and OpenRouter API providers are correctly configured with exact
   assert.match(serverTs, /https:\/\/openrouter\.ai\/api\/v1\/models/);
   assert.match(serverTs, /Authorization:\s*`Bearer \$\{apiKey\}`/);
   assert.match(serverTs, /app\.post\('\/api\/providers\/test'/);
+  assert.match(serverTs, /app\.post\('\/api\/admin\/owner\/cloudflare\/test'/);
 });
 
-test('P30: Automatic provider failover switches Gemini -> Groq and Gemini -> Groq -> OpenRouter on 429/503 without duplicating calls', async () => {
-  assert.deepEqual(AI_PROVIDER_FAILOVER_PRIORITY, ['gemini', 'groq', 'openrouter']);
-  assert.deepEqual(getFailoverProviderChain('gemini', true), ['gemini', 'groq', 'openrouter']);
-  assert.deepEqual(getFailoverProviderChain('groq', true), ['groq', 'openrouter']);
+test('P30: Automatic provider failover switches Gemini -> Groq -> OpenRouter -> Cloudflare on 429/503 without duplicating calls', async () => {
+  assert.deepEqual(AI_PROVIDER_FAILOVER_PRIORITY, ['gemini', 'groq', 'openrouter', 'cloudflare']);
+  assert.deepEqual(getFailoverProviderChain('gemini', true), ['gemini', 'groq', 'openrouter', 'cloudflare']);
+  assert.deepEqual(getFailoverProviderChain('groq', true), ['groq', 'openrouter', 'cloudflare']);
+  assert.deepEqual(getFailoverProviderChain('openrouter', true), ['openrouter', 'cloudflare']);
+  assert.deepEqual(getFailoverProviderChain('cloudflare', true), ['cloudflare']);
   assert.deepEqual(getFailoverProviderChain('gemini', false), ['gemini']);
 
   // 1. Gemini -> Groq on HTTP 429
@@ -1147,9 +1153,9 @@ test('P30: Automatic provider failover switches Gemini -> Groq and Gemini -> Gro
   assert.equal(switches1[0].reasonCode, '429');
   assert.equal(switches1[0].success, true);
 
-  // 2. Gemini -> Groq -> OpenRouter when both Gemini and Groq hit 429/503
+  // 2. Gemini -> Groq -> OpenRouter -> Cloudflare when Gemini, Groq, OpenRouter hit 429/503
   const calls2: string[] = [];
-  const cooldowns2 = new Map<'gemini' | 'groq' | 'openrouter', number>();
+  const cooldowns2 = new Map<'gemini' | 'groq' | 'openrouter' | 'cloudflare', number>();
   const now = 1_800_000_000_000;
   const res2 = await executeWithProviderFailover({
     preferredProvider: 'gemini',
@@ -1170,14 +1176,19 @@ test('P30: Automatic provider failover switches Gemini -> Groq and Gemini -> Gro
         err.status = 503;
         throw err;
       }
+      if (provider === 'openrouter') {
+        const err: any = new Error('Rate limit exceeded');
+        err.status = 429;
+        throw err;
+      }
       return `ok-${provider}`;
     },
   });
-  assert.deepEqual(calls2, ['gemini', 'groq', 'openrouter']);
-  assert.equal(res2.providerUsed, 'openrouter');
+  assert.deepEqual(calls2, ['gemini', 'groq', 'openrouter', 'cloudflare']);
+  assert.equal(res2.providerUsed, 'cloudflare');
   assert.equal(res2.failoverOccurred, true);
 
-  // 3. Cooldown skips cooling preferred provider temporarily, then retries preferred provider once cooldown expires
+  // 3. Cooldown skips cooling preferred providers temporarily, then retries preferred provider once cooldown expires
   const candidatesDuringCooldown = resolveOrderedFailoverCandidates({
     preferredProvider: 'gemini',
     autoFailoverEnabled: true,
@@ -1185,8 +1196,8 @@ test('P30: Automatic provider failover switches Gemini -> Groq and Gemini -> Gro
     cooldowns: cooldowns2,
     nowMs: now + 10_000,
   });
-  assert.equal(candidatesDuringCooldown.orderedCandidates[0], 'openrouter');
-  assert.deepEqual(candidatesDuringCooldown.skippedDueToCooldown, ['gemini', 'groq']);
+  assert.equal(candidatesDuringCooldown.orderedCandidates[0], 'cloudflare');
+  assert.deepEqual(candidatesDuringCooldown.skippedDueToCooldown, ['gemini', 'groq', 'openrouter']);
 
   const candidatesAfterExpiry = resolveOrderedFailoverCandidates({
     preferredProvider: 'gemini',
@@ -1195,20 +1206,19 @@ test('P30: Automatic provider failover switches Gemini -> Groq and Gemini -> Gro
     cooldowns: cooldowns2,
     nowMs: now + 61_000,
   });
-  assert.deepEqual(candidatesAfterExpiry.orderedCandidates, ['gemini', 'groq', 'openrouter']);
+  assert.deepEqual(candidatesAfterExpiry.orderedCandidates, ['gemini', 'groq', 'openrouter', 'cloudflare']);
   assert.deepEqual(candidatesAfterExpiry.skippedDueToCooldown, []);
 });
 
 test('P31: Failover rejects all-unavailable cleanly, skips unconfigured providers, never triggers on 400/401/403/safety or after streaming begins, and respects disabled autoFailover', async () => {
-  // 1. All configured providers unavailable
+  // 1. All configured providers unavailable (Groq and Cloudflare not configured -> only try Gemini and OpenRouter)
   const callsAllDown: string[] = [];
   await assert.rejects(
     () =>
       executeWithProviderFailover({
         preferredProvider: 'gemini',
         autoFailoverEnabled: true,
-        // Groq not configured -> only try Gemini and OpenRouter
-        isConfigured: (p) => p !== 'groq',
+        isConfigured: (p) => p !== 'groq' && p !== 'cloudflare',
         attemptProvider: async (p) => {
           callsAllDown.push(p);
           const err: any = new Error('429 Rate limit reached');

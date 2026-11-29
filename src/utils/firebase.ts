@@ -637,7 +637,10 @@ export async function loadUserProfileFromFirestoreWithStatus(
         termsAcceptedAt: data.termsAcceptedAt,
         preferredTheme: data.preferredTheme,
         aiProvider:
-          data.aiProvider === 'gemini' || data.aiProvider === 'groq' || data.aiProvider === 'openrouter'
+          data.aiProvider === 'gemini' ||
+          data.aiProvider === 'groq' ||
+          data.aiProvider === 'openrouter' ||
+          data.aiProvider === 'cloudflare'
             ? data.aiProvider
             : undefined,
         aiModel: typeof data.aiModel === 'string' ? data.aiModel.slice(0, 120) : undefined,
@@ -1341,6 +1344,9 @@ export async function loadConversationsFromFirestore(userId: string): Promise<Ch
               pinnedAt: m.pinnedAt ? new Date(m.pinnedAt).getTime() : undefined,
               attachmentName: m.attachmentName,
               imageUrl: m.imageUrl,
+              videoUrl: m.videoUrl,
+              provider: m.provider,
+              modelUsed: m.modelUsed,
               isVoiceInput: Boolean(m.isVoice),
               editedAt: m.editedAt ? new Date(m.editedAt).getTime() : undefined,
               timestamp: m.timestamp ? new Date(m.timestamp).getTime() : Date.now(),
@@ -1410,8 +1416,8 @@ export async function saveConversationAndMessagesToFirestore(
       });
     }
 
-    // Persist the most recent 4 messages concurrently to avoid unnecessary serialization
-    const recentMsgs = session.messages.slice(-4);
+    // Persist up to the most recent 50 messages concurrently
+    const recentMsgs = session.messages.slice(-50);
     await Promise.all(recentMsgs.map((msg) => saveSingleMessageToFirestore(uid, convId, msg)));
   } catch (err) {
     console.warn('Firestore conversation sync warning:', err);
@@ -1435,51 +1441,39 @@ export async function saveSingleMessageToFirestore(
 
   try {
     const snap = await getDoc(msgRef);
+    const payload: Record<string, any> = {
+      id: msgId,
+      userId: uid,
+      conversationId: convId,
+      role: msg.role === 'user' ? 'user' : msg.role === 'participant' ? 'participant' : 'model',
+      content: (msg.content || '').slice(0, 49000),
+      timestamp: new Date(msg.timestamp || Date.now()).toISOString(),
+    };
+    if (msg.senderName) payload.senderName = msg.senderName.slice(0, 100);
+    if (msg.senderAvatarUrl && msg.senderAvatarUrl.length <= 1000) {
+      payload.senderAvatarUrl = msg.senderAvatarUrl;
+    }
+    if (msg.translation) payload.translation = msg.translation.slice(0, 49000);
+    if (msg.translationLanguage) payload.translationLanguage = msg.translationLanguage.slice(0, 20);
+    if (msg.feedback) payload.feedback = msg.feedback;
+    if (msg.reactions && Object.keys(msg.reactions).length > 0) payload.reactions = msg.reactions;
+    if (Array.isArray(msg.userReactions) && msg.userReactions.length > 0) {
+      payload.userReactions = msg.userReactions.slice(0, 6);
+    }
+    if (typeof msg.isPinned === 'boolean') payload.isPinned = msg.isPinned;
+    if (msg.pinnedAt) payload.pinnedAt = new Date(msg.pinnedAt).toISOString();
+    if (msg.attachmentName) payload.attachmentName = msg.attachmentName.slice(0, 256);
+    if (msg.imageUrl && msg.imageUrl.length <= 200000) payload.imageUrl = msg.imageUrl;
+    if (msg.videoUrl && msg.videoUrl.length <= 200000) payload.videoUrl = msg.videoUrl;
+    if (typeof msg.isVoiceInput === 'boolean') payload.isVoice = msg.isVoiceInput;
+    if (msg.provider) payload.provider = msg.provider;
+    if (msg.modelUsed) payload.modelUsed = msg.modelUsed.slice(0, 120);
+    if (msg.editedAt) payload.editedAt = new Date(msg.editedAt).toISOString();
+
     if (!snap.exists()) {
-      const payload: Record<string, any> = {
-        id: msgId,
-        userId: uid,
-        conversationId: convId,
-        role: msg.role === 'user' ? 'user' : msg.role === 'participant' ? 'participant' : 'model',
-        content: (msg.content || '').slice(0, 49000),
-        timestamp: new Date(msg.timestamp || Date.now()).toISOString(),
-      };
-      if (msg.senderName) payload.senderName = msg.senderName.slice(0, 100);
-      if (msg.senderAvatarUrl && msg.senderAvatarUrl.length <= 1000) {
-        payload.senderAvatarUrl = msg.senderAvatarUrl;
-      }
-      if (msg.translation) payload.translation = msg.translation.slice(0, 49000);
-      if (msg.translationLanguage) payload.translationLanguage = msg.translationLanguage.slice(0, 20);
-      if (msg.feedback) payload.feedback = msg.feedback;
-      if (msg.reactions && Object.keys(msg.reactions).length > 0) payload.reactions = msg.reactions;
-      if (Array.isArray(msg.userReactions) && msg.userReactions.length > 0) {
-        payload.userReactions = msg.userReactions.slice(0, 6);
-      }
-      if (typeof msg.isPinned === 'boolean') payload.isPinned = msg.isPinned;
-      if (msg.pinnedAt) payload.pinnedAt = new Date(msg.pinnedAt).toISOString();
-      if (msg.attachmentName) payload.attachmentName = msg.attachmentName.slice(0, 256);
-      if (msg.imageUrl && msg.imageUrl.length <= 950) payload.imageUrl = msg.imageUrl;
-      if (typeof msg.isVoiceInput === 'boolean') payload.isVoice = msg.isVoiceInput;
-      if (msg.provider) payload.provider = msg.provider;
-      if (msg.modelUsed) payload.modelUsed = msg.modelUsed.slice(0, 120);
-      if (msg.editedAt) payload.editedAt = new Date(msg.editedAt).toISOString();
       await setDoc(msgRef, payload);
     } else {
-      const patch: Record<string, any> = {};
-      if (msg.content !== undefined) patch.content = msg.content.slice(0, 49000);
-      if (msg.editedAt !== undefined) patch.editedAt = new Date(msg.editedAt).toISOString();
-      if (msg.translation !== undefined) patch.translation = msg.translation.slice(0, 49000);
-      if (msg.translationLanguage !== undefined) patch.translationLanguage = msg.translationLanguage.slice(0, 20);
-      if (msg.feedback !== undefined) patch.feedback = msg.feedback;
-      if (msg.reactions !== undefined) patch.reactions = msg.reactions;
-      if (msg.userReactions !== undefined) patch.userReactions = msg.userReactions.slice(0, 6);
-      if (typeof msg.isPinned === 'boolean') patch.isPinned = msg.isPinned;
-      if (msg.isPinned !== undefined) {
-        patch.pinnedAt = msg.isPinned && msg.pinnedAt ? new Date(msg.pinnedAt).toISOString() : '';
-      }
-      if (Object.keys(patch).length > 0) {
-        await updateDoc(msgRef, patch);
-      }
+      await updateDoc(msgRef, payload);
     }
   } catch (err) {
     console.warn('Firestore message sync warning:', err);
@@ -2103,13 +2097,16 @@ export async function saveGeneratedImageMetaToFirestore(
       prompt: item.prompt.slice(0, 1500),
       style: (item.style || 'Realistic').slice(0, 64),
       aspectRatio: (item.aspectRatio || '1:1').slice(0, 16),
-      modelName: (item.modelName || 'gemini-3.1-flash-lite-image').slice(0, 80),
+      modelName: (item.modelName || 'gemini-3.1-flash-lite-image').slice(0, 120),
       mimeType: (item.mimeType || 'image/png').slice(0, 40),
       storageLocation: (item.storageLocation || `indexeddb:${imageId}`).slice(0, 256),
       createdAt: new Date(item.createdAt || Date.now()).toISOString(),
     };
+    if (item.negativePrompt) payload.negativePrompt = item.negativePrompt.slice(0, 600);
     if (item.revisedPrompt) payload.revisedPrompt = item.revisedPrompt.slice(0, 1500);
     if (item.resolution) payload.resolution = String(item.resolution).slice(0, 16);
+    if (item.provider) payload.provider = String(item.provider).slice(0, 40);
+    if (item.mode === 'generate' || item.mode === 'edit') payload.mode = item.mode;
     if (typeof item.latencyMs === 'number') payload.latencyMs = item.latencyMs;
 
     await setDoc(doc(db, 'users', uid, 'generatedImages', imageId), payload);
@@ -2136,10 +2133,13 @@ export async function loadGeneratedImagesMetaFromFirestore(
         id: data.id || d.id,
         userId: uid,
         prompt: data.prompt || '',
+        negativePrompt: data.negativePrompt,
         revisedPrompt: data.revisedPrompt,
         style: data.style || 'Realistic',
         aspectRatio: data.aspectRatio || '1:1',
         resolution: data.resolution,
+        provider: data.provider,
+        mode: data.mode === 'edit' ? 'edit' : data.mode === 'generate' ? 'generate' : undefined,
         modelName: data.modelName || 'gemini-3.1-flash-lite-image',
         mimeType: data.mimeType || 'image/png',
         storageLocation: data.storageLocation || `indexeddb:${d.id}`,

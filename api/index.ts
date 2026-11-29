@@ -3,13 +3,23 @@ import type { Request, Response } from 'express';
 
 // Helper to sanitize error messages so no keys, tokens, or secrets are ever exposed
 export function sanitizeLogText(text: unknown): string {
-  const str = String(text ?? '');
+  let str = String(text ?? '');
+  const cfToken = String(process.env.CLOUDFLARE_API_TOKEN || '').trim();
+  const cfAccount = String(process.env.CLOUDFLARE_ACCOUNT_ID || '').trim();
+  if (cfToken) {
+    str = str.split(cfToken).join('[REDACTED_CLOUDFLARE_TOKEN]');
+  }
+  if (cfAccount) {
+    str = str.split(cfAccount).join('[REDACTED_ACCOUNT_ID]');
+  }
   return str
     .replace(/AIza[0-9A-Za-z-_]{35}/g, '[REDACTED_GEMINI_KEY]')
     .replace(/gsk_[a-zA-Z0-9]{20,}/g, '[REDACTED_GROQ_KEY]')
     .replace(/sk-or-[a-zA-Z0-9-]{20,}/g, '[REDACTED_OPENROUTER_KEY]')
+    .replace(/cf(?:ut|at)_[a-zA-Z0-9_-]{12,}/g, '[REDACTED_CLOUDFLARE_TOKEN]')
+    .replace(/(\/accounts\/)[a-f0-9]{32}(\b|\/)/gi, '$1[REDACTED_ACCOUNT_ID]$2')
     .replace(/-----BEGIN (?:RSA )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA )?PRIVATE KEY-----/g, '[REDACTED_PRIVATE_KEY]')
-    .replace(/bearer\s+[a-zA-Z0-9_.-]{20,}/gi, 'Bearer [REDACTED_TOKEN]')
+    .replace(/bearer\s+[a-zA-Z0-9_.-]{12,}/gi, 'Bearer [REDACTED_TOKEN]')
     .replace(/"private_key"\s*:\s*"[^"]+"/g, '"private_key": "[REDACTED]"')
     .replace(/\\n/g, ' ')
     .trim();

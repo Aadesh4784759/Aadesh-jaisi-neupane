@@ -950,6 +950,12 @@ export async function inspectUserConversationMessagesAudit(params: {
         typeof data.translationLanguage === 'string' ? data.translationLanguage : undefined,
       provider: data.provider ? normalizeAIProviderId(data.provider) : undefined,
       modelUsed: typeof data.modelUsed === 'string' ? data.modelUsed : undefined,
+      imageUrl: typeof data.imageUrl === 'string' ? data.imageUrl : undefined,
+      videoUrl: typeof data.videoUrl === 'string' ? data.videoUrl : undefined,
+      attachmentName: typeof data.attachmentName === 'string' ? data.attachmentName : undefined,
+      isVoice: typeof data.isVoice === 'boolean' ? data.isVoice : undefined,
+      failoverOccurred: typeof data.failoverOccurred === 'boolean' ? data.failoverOccurred : undefined,
+      latencyMs: typeof data.latencyMs === 'number' ? data.latencyMs : undefined,
       timestamp: safeIso(data.timestamp, new Date().toISOString()),
     };
   });
