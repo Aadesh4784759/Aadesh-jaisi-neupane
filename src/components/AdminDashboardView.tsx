@@ -370,7 +370,41 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     setSelectedConvTitle(conv.title);
     setLoadingSubData(true);
     try {
-      const msgs = await fetchAdminConversationMessages(conv.userId, conv.id);
+      let msgs: ChatMessage[] = [];
+      try {
+        const token = await auth?.currentUser?.getIdToken();
+        if (token) {
+          const res = await fetch(
+            `/api/admin/owner/users/${encodeURIComponent(conv.userId)}/conversations/${encodeURIComponent(conv.id)}/messages?reason=Owner%20support%20inspection`,
+            {
+              headers: { Authorization: `Bearer ${token}` },
+            }
+          );
+          if (res.ok) {
+            const data = await res.json();
+            if (Array.isArray(data.messages)) {
+              msgs = data.messages.map((d: any) => ({
+                id: d.id,
+                role: d.role === 'user' ? 'user' : d.role === 'participant' ? 'participant' : 'model',
+                content: d.content || '',
+                provider: d.provider,
+                modelUsed: d.modelUsed,
+                imageUrl: d.imageUrl,
+                videoUrl: d.videoUrl,
+                attachmentName: d.attachmentName,
+                isVoiceInput: d.isVoice,
+                timestamp: d.timestamp ? new Date(d.timestamp).getTime() : Date.now(),
+              }));
+            }
+          }
+        }
+      } catch {
+        // Fallback to client SDK
+      }
+
+      if (msgs.length === 0) {
+        msgs = await fetchAdminConversationMessages(conv.userId, conv.id);
+      }
       setSelectedConvMessages(msgs);
     } catch (err: any) {
       setAuthError(err?.message || 'Could not load messages.');
@@ -1057,20 +1091,54 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               </div>
 
               {selectedConvMessages.length > 0 && (
-                <div className="border-t border-white/10 pt-3 space-y-2 max-h-56 overflow-y-auto pr-1">
-                  <div className="text-[11px] font-bold text-sky-300">Messages: {selectedConvTitle}</div>
-                  {selectedConvMessages.map((m) => (
-                    <div
-                      key={m.id}
-                      className="p-2.5 rounded-xl v2-neu-inset border border-white/10 text-xs space-y-1"
-                    >
-                      <div className="flex justify-between text-[10px] text-gray-400 font-bold uppercase">
-                        <span>{m.role}</span>
-                        <span className="tabular-nums">{new Date(m.timestamp).toLocaleTimeString()}</span>
+                <div className="border-t border-white/10 pt-3 space-y-2.5 max-h-80 overflow-y-auto pr-1">
+                  <div className="flex items-center justify-between text-[11px] font-bold text-sky-300">
+                    <span>Messages: {selectedConvTitle}</span>
+                    <span className="text-gray-400 font-normal">({selectedConvMessages.length} total)</span>
+                  </div>
+                  {selectedConvMessages.map((m) => {
+                    const isAi = m.role === 'model';
+                    return (
+                      <div
+                        key={m.id}
+                        className={`p-3 rounded-xl border text-xs space-y-1.5 ${
+                          isAi
+                            ? 'bg-purple-950/20 border-purple-500/30 text-purple-100'
+                            : 'bg-sky-950/20 border-sky-500/30 text-sky-100'
+                        }`}
+                      >
+                        <div className="flex justify-between items-center text-[10px] font-bold">
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[9px] uppercase tracking-wider font-extrabold border ${
+                              isAi
+                                ? 'bg-purple-500/20 text-purple-300 border-purple-500/40'
+                                : 'bg-sky-500/20 text-sky-300 border-sky-500/40'
+                            }`}
+                          >
+                            {isAi ? `AI Assistant (${m.provider || 'Aadesh AI'})` : 'User'}
+                          </span>
+                          <span className="text-gray-400 tabular-nums">
+                            {new Date(m.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+                          </span>
+                        </div>
+                        <p className="text-gray-200 whitespace-pre-wrap leading-relaxed">{m.content}</p>
+                        {isAi && m.modelUsed && (
+                          <div className="text-[10px] text-purple-300/70 pt-0.5">
+                            Model: <span className="font-mono text-purple-200">{m.modelUsed}</span>
+                          </div>
+                        )}
+                        {m.imageUrl && (
+                          <div className="pt-1">
+                            <img
+                              src={m.imageUrl}
+                              alt="Attachment preview"
+                              className="max-h-36 rounded-lg border border-white/15 object-cover"
+                            />
+                          </div>
+                        )}
                       </div>
-                      <p className="text-gray-200 whitespace-pre-wrap">{m.content}</p>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>

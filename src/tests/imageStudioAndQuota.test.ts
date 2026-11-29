@@ -211,7 +211,7 @@ test('IMG2: fetchCloudflareModelCatalog handles HTTP 429 Retry-After backoff & s
 test('IMG3: callCloudflareImageGeneration handles binary PNG, JSON base64, negative prompts, and blocks unsupported edits', async () => {
   resetCloudflareAdapterStateForTests();
   const env = makeEnv();
-  const fakePngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const fakePngBytes = Buffer.alloc(100, 0x89);
   let capturedBody: any = null;
   let capturedUrl = '';
 
@@ -390,8 +390,9 @@ test('IMG5: Image Studio backend endpoints enforce auth, paid-model gate, quota 
   process.env.AADESH_SKIP_SERVER_LISTEN = '1';
   const serverMod = await import('../../server');
   const srv = serverMod.app.listen(0, '127.0.0.1');
+  await new Promise<void>((resolve) => srv.once('listening', resolve));
   const address = srv.address();
-  const port = typeof address === 'object' && address ? address.port : 0;
+  const port = typeof address === 'object' && address && address.port ? address.port : 0;
   assert.ok(port > 0);
 
   try {

@@ -1466,14 +1466,39 @@ export async function saveSingleMessageToFirestore(
     if (msg.imageUrl && msg.imageUrl.length <= 200000) payload.imageUrl = msg.imageUrl;
     if (msg.videoUrl && msg.videoUrl.length <= 200000) payload.videoUrl = msg.videoUrl;
     if (typeof msg.isVoiceInput === 'boolean') payload.isVoice = msg.isVoiceInput;
-    if (msg.provider) payload.provider = msg.provider;
-    if (msg.modelUsed) payload.modelUsed = msg.modelUsed.slice(0, 120);
+    if (msg.provider) {
+      const normP = normalizeAIProviderId(msg.provider);
+      if (['gemini', 'groq', 'openrouter', 'cloudflare'].includes(normP)) {
+        payload.provider = normP;
+      }
+    }
+    if (msg.modelUsed) payload.modelUsed = String(msg.modelUsed).slice(0, 120);
     if (msg.editedAt) payload.editedAt = new Date(msg.editedAt).toISOString();
 
     if (!snap.exists()) {
       await setDoc(msgRef, payload);
     } else {
-      await updateDoc(msgRef, payload);
+      const updateData: Record<string, any> = {
+        content: payload.content,
+        timestamp: payload.timestamp,
+      };
+      if (payload.senderName !== undefined) updateData.senderName = payload.senderName;
+      if (payload.senderAvatarUrl !== undefined) updateData.senderAvatarUrl = payload.senderAvatarUrl;
+      if (payload.translation !== undefined) updateData.translation = payload.translation;
+      if (payload.translationLanguage !== undefined) updateData.translationLanguage = payload.translationLanguage;
+      if (payload.feedback !== undefined) updateData.feedback = payload.feedback;
+      if (payload.reactions !== undefined) updateData.reactions = payload.reactions;
+      if (payload.userReactions !== undefined) updateData.userReactions = payload.userReactions;
+      if (payload.isPinned !== undefined) updateData.isPinned = payload.isPinned;
+      if (payload.pinnedAt !== undefined) updateData.pinnedAt = payload.pinnedAt;
+      if (payload.attachmentName !== undefined) updateData.attachmentName = payload.attachmentName;
+      if (payload.imageUrl !== undefined) updateData.imageUrl = payload.imageUrl;
+      if (payload.videoUrl !== undefined) updateData.videoUrl = payload.videoUrl;
+      if (payload.isVoice !== undefined) updateData.isVoice = payload.isVoice;
+      if (payload.provider !== undefined) updateData.provider = payload.provider;
+      if (payload.modelUsed !== undefined) updateData.modelUsed = payload.modelUsed;
+      if (payload.editedAt !== undefined) updateData.editedAt = payload.editedAt;
+      await updateDoc(msgRef, updateData);
     }
   } catch (err) {
     console.warn('Firestore message sync warning:', err);
@@ -1747,13 +1772,20 @@ export async function fetchAdminConversationMessages(
   const path = `users/${uid}/conversations/${convId}/messages`;
   try {
     const snap = await getDocs(
-      query(collection(db, 'users', uid, 'conversations', convId, 'messages'), orderBy('timestamp', 'asc'), limit(100))
+      query(collection(db, 'users', uid, 'conversations', convId, 'messages'), limit(200))
     );
-    return snap.docs.map((d) => {
+    const messages = snap.docs.map((d) => {
       const data = d.data();
+      const rawRole = String(data.role || '').toLowerCase();
+      const role: 'user' | 'model' | 'participant' =
+        rawRole === 'user'
+          ? 'user'
+          : rawRole === 'participant'
+          ? 'participant'
+          : 'model';
       return {
         id: data.id || d.id,
-        role: data.role === 'user' ? 'user' : data.role === 'participant' ? 'participant' : 'model',
+        role,
         senderName: data.senderName,
         senderAvatarUrl: data.senderAvatarUrl,
         content: data.content || '',
@@ -1770,6 +1802,8 @@ export async function fetchAdminConversationMessages(
         timestamp: data.timestamp ? new Date(data.timestamp).getTime() : Date.now(),
       };
     });
+    messages.sort((a, b) => a.timestamp - b.timestamp);
+    return messages;
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
   }

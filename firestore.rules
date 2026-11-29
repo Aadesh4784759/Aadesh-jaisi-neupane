@@ -537,7 +537,8 @@ service cloud.firestore {
             && isOwner(userId)
             && isValidMessageDoc(incoming(), userId, conversationId, messageId)
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'content', 'editedAt', 'translation', 'translationLanguage', 'feedback', 'reactions', 'userReactions', 'isPinned', 'pinnedAt'
+              'content', 'editedAt', 'translation', 'translationLanguage', 'feedback', 'reactions', 'userReactions', 'isPinned', 'pinnedAt',
+              'provider', 'modelUsed', 'timestamp', 'senderName', 'senderAvatarUrl', 'attachmentName', 'imageUrl', 'videoUrl', 'isVoice'
             ]);
           allow delete: if isValidId(userId) && isValidId(conversationId) && isValidId(messageId)
             && (isOwner(userId) || isAdmin());

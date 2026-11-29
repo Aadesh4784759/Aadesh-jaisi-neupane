@@ -22,6 +22,7 @@ import {
   resolveSafeModelForProvider,
 } from '../utils/aiProviders';
 import { AppSettings } from '../types';
+import { auth } from '../utils/firebase';
 
 interface AIProviderSelectorProps {
   settings: AppSettings;
@@ -95,6 +96,7 @@ export const AIProviderSelector: React.FC<AIProviderSelectorProps> = ({
   onTestProvider,
 }) => {
   const activeProvider: AIProviderId = normalizeAIProviderId(settings.aiProvider);
+  const isOwner = auth?.currentUser?.email?.toLowerCase() === 'aadeshjaisi6@gmail.com';
   const [cardTestFeedbacks, setCardTestFeedbacks] = useState<
     Partial<Record<AIProviderId, { ok: boolean; message: string }>>
   >({});
@@ -549,9 +551,11 @@ export const AIProviderSelector: React.FC<AIProviderSelectorProps> = ({
                 )}
 
                 {pid === 'cloudflare' ? (
-                  <div className="w-full py-2 px-3 rounded-xl border border-amber-500/35 bg-amber-500/10 text-[11px] font-semibold text-amber-800 dark:text-amber-200 text-center">
-                    Owner-only diagnostic test available in Admin Dashboard → Overview
-                  </div>
+                  isOwner ? (
+                    <div className="w-full py-2 px-3 rounded-xl border border-amber-500/35 bg-amber-500/10 text-[11px] font-semibold text-amber-800 dark:text-amber-200 text-center">
+                      Owner-only diagnostic test available in Admin Dashboard → Overview
+                    </div>
+                  ) : null
                 ) : (
                   onTestProvider && (
                     <button

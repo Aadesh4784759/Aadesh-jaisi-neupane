@@ -934,15 +934,23 @@ export async function inspectUserConversationMessagesAudit(params: {
     .collection('conversations')
     .doc(convId)
     .collection('messages')
-    .orderBy('timestamp', 'asc')
-    .limit(150)
+    .limit(200)
     .get();
 
   const messages = msgSnap.docs.map((d) => {
     const data = d.data();
+    const rawRole = String(data.role || '').toLowerCase();
+    const role =
+      rawRole === 'user'
+        ? 'user'
+        : rawRole === 'participant'
+        ? 'participant'
+        : rawRole === 'system'
+        ? 'system'
+        : 'model';
     return {
       id: String(data.id || d.id),
-      role: data.role === 'user' ? 'user' : data.role === 'participant' ? 'participant' : 'model',
+      role,
       senderName: typeof data.senderName === 'string' ? data.senderName : undefined,
       content: String(data.content || ''),
       translation: typeof data.translation === 'string' ? data.translation : undefined,
@@ -958,6 +966,12 @@ export async function inspectUserConversationMessagesAudit(params: {
       latencyMs: typeof data.latencyMs === 'number' ? data.latencyMs : undefined,
       timestamp: safeIso(data.timestamp, new Date().toISOString()),
     };
+  });
+
+  messages.sort((a, b) => {
+    const timeA = Date.parse(a.timestamp) || Number(a.timestamp) || 0;
+    const timeB = Date.parse(b.timestamp) || Number(b.timestamp) || 0;
+    return timeA - timeB;
   });
 
   const auditLog = await writeOwnerAuditLog(db, {

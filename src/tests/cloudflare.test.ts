@@ -23,6 +23,8 @@ import {
   fetchCloudflareCatalogCached,
   getCloudflareConfig,
   getCloudflareDailyUsage,
+  getLatestCloudflarePerformance,
+  injectCloudflarePerformanceHeaders,
   isCloudflareConfiguredAndEnabled,
   resetCloudflareAdapterStateForTests,
   resolveAndCheckCloudflareModel,
@@ -586,3 +588,128 @@ test('CF10: Owner-only HTTP route enforcement on server.ts and non-breaking 4-pr
   assert.match(serverSrc, /OWNER_ONLY_TEST/);
   assert.equal(getCloudflareConfig(makeEnv()).accountIdConfigured, true);
 });
+
+test('CF11: 24-hour model catalog caching, performance header injection, and latency breakdown in /api/health', async () => {
+  resetCloudflareAdapterStateForTests();
+  const env = makeEnv();
+
+  let searchCalls = 0;
+  const mockFetch = async (url: string, init?: RequestInit) => {
+    if (String(url).includes('/ai/models/search')) {
+      searchCalls++;
+      return makeJsonResponse(200, sampleSearchPayload([SAMPLE_FREE_TEXT_MODEL]));
+    }
+    if (String(url).includes('/ai/run/')) {
+      return makeJsonResponse(200, {
+        success: true,
+        result: { response: 'OK' },
+      });
+    }
+    return makeJsonResponse(404, { success: false, errors: [{ message: 'Not found' }] });
+  };
+
+  // 1. First catalog call hits network and populates cache
+  const firstCat = await fetchCloudflareCatalogCached({
+    fetchImpl: mockFetch,
+    env,
+  });
+  assert.equal(firstCat.ok, true);
+  assert.equal(searchCalls, 1);
+  assert.equal(firstCat.fromCache, false);
+
+  // 2. Second catalog call uses 24-hour cache without making an API call
+  const secondCat = await fetchCloudflareCatalogCached({
+    fetchImpl: mockFetch,
+    env,
+  });
+  assert.equal(secondCat.ok, true);
+  assert.equal(searchCalls, 1); // Zero additional network calls!
+  assert.equal(secondCat.fromCache, true);
+
+  // 3. Chat completion measures latency and injects performance headers
+  const mockHeaders: Record<string, string> = {};
+  const mockRes = {
+    setHeader: (k: string, v: string) => {
+      mockHeaders[k] = v;
+    },
+  };
+
+  const chatRes = await callCloudflareChatCompletion({
+    requestedModel: SAMPLE_FREE_TEXT_MODEL.name,
+    messages: [{ role: 'user', content: 'Ping' }],
+    fetchImpl: mockFetch,
+    env,
+    res: mockRes,
+  });
+
+  assert.equal(chatRes.text, 'OK');
+  assert.equal(searchCalls, 1); // Catalog remained cached
+  assert.ok(chatRes.performance);
+  assert.equal(chatRes.performance.catalogCacheHit, true);
+  assert.ok(chatRes.performance.inferenceMs >= 0);
+  assert.ok(chatRes.performance.totalMs >= 0);
+
+  // Verify performance headers
+  assert.equal(typeof mockHeaders['X-Cloudflare-Catalog-Latency-Ms'], 'string');
+  assert.equal(typeof mockHeaders['X-Cloudflare-Inference-Latency-Ms'], 'string');
+  assert.equal(typeof mockHeaders['X-Cloudflare-Total-Latency-Ms'], 'string');
+  assert.equal(mockHeaders['X-Cloudflare-Catalog-Cache-Hit'], 'true');
+  assert.match(mockHeaders['Server-Timing'], /cf_catalog;dur=/);
+  assert.match(mockHeaders['Server-Timing'], /cf_inference;dur=/);
+
+  // 4. Verify latest performance is tracked globally
+  const latest = getLatestCloudflarePerformance();
+  assert.ok(latest);
+  assert.equal(latest.modelUsed, SAMPLE_FREE_TEXT_MODEL.name);
+  assert.equal(latest.source, 'chat');
+
+  // 5. Test injectCloudflarePerformanceHeaders helper with standalone mock
+  const directHeaders: Record<string, string> = {};
+  injectCloudflarePerformanceHeaders(directHeaders, {
+    catalogDiscoveryMs: 12,
+    catalogCacheHit: true,
+    inferenceMs: 450,
+    totalMs: 462,
+  });
+  assert.equal(directHeaders['X-Cloudflare-Catalog-Latency-Ms'], '12');
+  assert.equal(directHeaders['X-Cloudflare-Inference-Latency-Ms'], '450');
+  assert.equal(directHeaders['X-Cloudflare-Total-Latency-Ms'], '462');
+  assert.equal(directHeaders['X-Cloudflare-Catalog-Cache-Hit'], 'true');
+  assert.equal(directHeaders['Server-Timing'], 'cf_catalog;dur=12, cf_inference;dur=450, cf_total;dur=462');
+
+  // 6. Verify /api/health returns cloudflarePerformance and performance headers when latest metrics exist
+  process.env.AADESH_SKIP_SERVER_LISTEN = '1';
+  const serverMod = await import('../../server');
+  const srv = serverMod.app.listen(0, '127.0.0.1');
+  await new Promise<void>((resolve) => srv.once('listening', resolve));
+  const address = srv.address();
+  const port = typeof address === 'object' && address && address.port ? address.port : 0;
+  assert.ok(port > 0);
+  try {
+    const healthRes = await fetch(`http://127.0.0.1:${port}/api/health`);
+    assert.equal(healthRes.status, 200);
+    assert.ok(healthRes.headers.get('x-cloudflare-inference-latency-ms'));
+    assert.ok(healthRes.headers.get('server-timing'));
+    const healthJson = await healthRes.json();
+    assert.ok(healthJson.cloudflarePerformance);
+    assert.equal(healthJson.cloudflarePerformance.modelUsed, SAMPLE_FREE_TEXT_MODEL.name);
+    assert.ok(healthJson.providers.cloudflare.latencyBreakdown);
+  } finally {
+    await new Promise<void>((resolve) => srv.close(() => resolve()));
+  }
+
+  // 7. Static checks for 24-hour TTL and owner-only notice restriction
+  const cfAdapterSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'server/cloudflareWorkersAi.ts'),
+    'utf8'
+  );
+  assert.match(cfAdapterSrc, /24\s*\*\s*60\s*\*\s*60\s*\*\s*1000/);
+
+  const selectorSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/AIProviderSelector.tsx'),
+    'utf8'
+  );
+  assert.match(selectorSrc, /isOwner\s*=\s*auth\?\.currentUser\?\.email\?\.toLowerCase\(\)\s*===\s*'aadeshjaisi6@gmail\.com'/);
+  assert.match(selectorSrc, /isOwner\s*\?\s*\(/);
+});
+

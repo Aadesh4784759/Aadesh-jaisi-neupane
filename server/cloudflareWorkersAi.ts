@@ -42,12 +42,23 @@ export interface CloudflareCatalogResult {
   errorCode?: string;
   httpStatus?: number;
   source: 'live' | 'catalog';
+  fromCache?: boolean;
 }
 
 export interface CloudflareCapabilityPreflightResult {
   model: CloudflareCatalogModel;
   modelPath: string;
   dailyUsage: CloudflareDailyUsageSummary;
+}
+
+export interface CloudflarePerformanceMetrics {
+  catalogDiscoveryMs: number;
+  catalogCacheHit: boolean;
+  inferenceMs: number;
+  totalMs: number;
+  lastMeasuredAt: string;
+  source: 'chat' | 'stream' | 'image' | 'diagnostic';
+  modelUsed?: string;
 }
 
 export interface CloudflareOwnerDiagnosticResult {
@@ -68,6 +79,7 @@ export interface CloudflareOwnerDiagnosticResult {
   totalCatalogCount: number;
   dailyUsage: CloudflareDailyUsageSummary;
   latencyMs: number;
+  latencyBreakdown?: CloudflarePerformanceMetrics;
   replyPreview?: string;
   checks: Array<{
     step: 'credentials' | 'auth_and_catalog' | 'model_capability' | 'text_generation';
@@ -81,7 +93,8 @@ export interface CloudflareOwnerDiagnosticResult {
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
-const CATALOG_SUCCESS_TTL_MS = 10 * 60 * 1000;
+// 24-hour expiration for model catalog caching as requested
+const CATALOG_SUCCESS_TTL_MS = 24 * 60 * 60 * 1000;
 const CATALOG_ERROR_TTL_MS = 30 * 1000;
 const DEFAULT_DAILY_CEILING = 100;
 const MAX_CF_TOKENS_CEILING = 1024;
@@ -97,6 +110,56 @@ let cloudflareMediaCatalogCache: {
   result: FetchCloudflareModelCatalogResult;
   envFingerprint: string;
 } | null = null;
+
+let inFlightCatalogPromise: Promise<CloudflareCatalogResult> | null = null;
+let inFlightMediaCatalogPromise: Promise<FetchCloudflareModelCatalogResult> | null = null;
+let latestCloudflarePerformance: CloudflarePerformanceMetrics | null = null;
+
+export function getLatestCloudflarePerformance(): CloudflarePerformanceMetrics | null {
+  return latestCloudflarePerformance ? { ...latestCloudflarePerformance } : null;
+}
+
+export function recordCloudflarePerformance(metrics: CloudflarePerformanceMetrics): void {
+  latestCloudflarePerformance = { ...metrics };
+  console.log(
+    `[Cloudflare Workers AI Latency] Model: ${metrics.modelUsed || 'unknown'} | Total: ${metrics.totalMs}ms | Catalog: ${metrics.catalogDiscoveryMs}ms (${metrics.catalogCacheHit ? 'CACHE_HIT (24h)' : 'LIVE_FETCH'}) | Inference: ${metrics.inferenceMs}ms | Source: ${metrics.source}`
+  );
+}
+
+export function injectCloudflarePerformanceHeaders(
+  target: any,
+  metrics: {
+    catalogDiscoveryMs: number;
+    catalogCacheHit?: boolean;
+    inferenceMs: number;
+    totalMs: number;
+  }
+): void {
+  if (!target) return;
+  const setHeaderFn =
+    typeof target.setHeader === 'function'
+      ? (k: string, v: string) => target.setHeader(k, v)
+      : typeof target.set === 'function'
+      ? (k: string, v: string) => target.set(k, v)
+      : typeof target === 'object'
+      ? (k: string, v: string) => { target[k] = v; }
+      : null;
+
+  if (!setHeaderFn) return;
+
+  try {
+    setHeaderFn('X-Cloudflare-Catalog-Latency-Ms', String(Math.round(metrics.catalogDiscoveryMs)));
+    setHeaderFn('X-Cloudflare-Inference-Latency-Ms', String(Math.round(metrics.inferenceMs)));
+    setHeaderFn('X-Cloudflare-Total-Latency-Ms', String(Math.round(metrics.totalMs)));
+    setHeaderFn('X-Cloudflare-Catalog-Cache-Hit', String(Boolean(metrics.catalogCacheHit)));
+    setHeaderFn(
+      'Server-Timing',
+      `cf_catalog;dur=${Math.round(metrics.catalogDiscoveryMs)}, cf_inference;dur=${Math.round(metrics.inferenceMs)}, cf_total;dur=${Math.round(metrics.totalMs)}`
+    );
+  } catch {
+    // Ignore header setting errors if headers already sent
+  }
+}
 
 let lastKnownDailyUsageSnapshot: {
   dateUtc: string;
@@ -229,6 +292,9 @@ async function consumeCloudflareDailySlotAsync(
 export function resetCloudflareAdapterStateForTests(): void {
   cloudflareCatalogCache = null;
   cloudflareMediaCatalogCache = null;
+  inFlightCatalogPromise = null;
+  inFlightMediaCatalogPromise = null;
+  latestCloudflarePerformance = null;
   setQuotaStoreForTests(createInMemoryTransactionalQuotaStore());
   lastKnownDailyUsageSnapshot = {
     dateUtc: getUtcDateKey(),
@@ -336,122 +402,140 @@ export async function fetchCloudflareCatalogCached(options?: {
     now - cloudflareCatalogCache.checkedAtMs <
       (cloudflareCatalogCache.result.ok ? CATALOG_SUCCESS_TTL_MS : CATALOG_ERROR_TTL_MS)
   ) {
-    return cloudflareCatalogCache.result;
+    return {
+      ...cloudflareCatalogCache.result,
+      fromCache: true,
+      latencyMs: 0,
+    };
   }
 
-  const startMs = Date.now();
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), options?.timeoutMs ?? 6000);
+  if (!options?.forceRefresh && inFlightCatalogPromise) {
+    return inFlightCatalogPromise;
+  }
 
-  try {
-    const rawItems: any[] = [];
-    const maxPages = 5;
+  const fetchPromise = (async (): Promise<CloudflareCatalogResult> => {
+    const startMs = Date.now();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), options?.timeoutMs ?? 6000);
 
-    for (let page = 1; page <= maxPages; page++) {
-      const res = await fetchFn(buildCloudflareSearchUrl(cfg.accountId, page), {
-        method: 'GET',
-        headers: {
-          Authorization: `Bearer ${cfg.apiToken}`,
-          Accept: 'application/json',
-        },
-        signal: controller.signal,
+    try {
+      const rawItems: any[] = [];
+      const maxPages = 5;
+
+      for (let page = 1; page <= maxPages; page++) {
+        const res = await fetchFn(buildCloudflareSearchUrl(cfg.accountId, page), {
+          method: 'GET',
+          headers: {
+            Authorization: `Bearer ${cfg.apiToken}`,
+            Accept: 'application/json',
+          },
+          signal: controller.signal,
+        });
+
+        const bodyJson = await res.json().catch(() => null);
+        if (!res.ok || bodyJson?.success === false) {
+          const classified = extractCloudflareApiError(res.status || 502, bodyJson, env);
+          const failResult: CloudflareCatalogResult = {
+            ok: false,
+            models: [],
+            compatibleModelsCount: 0,
+            paidModelsCount: 0,
+            latencyMs: Date.now() - startMs,
+            error: classified.message,
+            errorCode: classified.code,
+            httpStatus: classified.httpStatus,
+            source: 'catalog',
+            fromCache: false,
+          };
+          cloudflareCatalogCache = {
+            checkedAtMs: Date.now(),
+            result: failResult,
+            envFingerprint: fingerprint,
+          };
+          return failResult;
+        }
+
+        const pageResults = Array.isArray(bodyJson?.result) ? bodyJson.result : [];
+        rawItems.push(...pageResults);
+
+        const totalCount = Number(bodyJson?.result_info?.total_count || 0);
+        const perPage = Number(bodyJson?.result_info?.per_page || 100);
+        if (pageResults.length === 0 || pageResults.length < perPage || (totalCount > 0 && rawItems.length >= totalCount)) {
+          break;
+        }
+      }
+
+      const classifiedList: CloudflareCatalogModel[] = [];
+      const seenIds = new Set<string>();
+      for (const raw of rawItems) {
+        const model = classifyCloudflareModel(raw);
+        if (!model || seenIds.has(model.id)) continue;
+        seenIds.add(model.id);
+        // Keep Text Generation models for UI/capability selection, filtering out non-text tasks unless needed cleanly
+        if (model.isTextGeneration && !model.isDeprecated && !model.isLoRA) {
+          classifiedList.push(model);
+        }
+      }
+
+      // Sort free/unpriced eligible models ahead of paid models, deterministic alphabetical fallback
+      classifiedList.sort((a, b) => {
+        if (a.isFree !== b.isFree) return a.isFree ? -1 : 1;
+        return a.id.localeCompare(b.id);
       });
 
-      const bodyJson = await res.json().catch(() => null);
-      if (!res.ok || bodyJson?.success === false) {
-        const classified = extractCloudflareApiError(res.status || 502, bodyJson, env);
-        const failResult: CloudflareCatalogResult = {
-          ok: false,
-          models: [],
-          compatibleModelsCount: 0,
-          paidModelsCount: 0,
-          latencyMs: Date.now() - startMs,
-          error: classified.message,
-          errorCode: classified.code,
-          httpStatus: classified.httpStatus,
-          source: 'catalog',
-        };
-        cloudflareCatalogCache = {
-          checkedAtMs: Date.now(),
-          result: failResult,
-          envFingerprint: fingerprint,
-        };
-        return failResult;
-      }
+      const compatibleModelsCount = classifiedList.filter(
+        (m) => checkCloudflareModelCapability(m, { allowPaid: cfg.allowPaid }).compatible
+      ).length;
+      const paidModelsCount = classifiedList.filter((m) => !m.isFree).length;
 
-      const pageResults = Array.isArray(bodyJson?.result) ? bodyJson.result : [];
-      rawItems.push(...pageResults);
-
-      const totalCount = Number(bodyJson?.result_info?.total_count || 0);
-      const perPage = Number(bodyJson?.result_info?.per_page || 100);
-      if (pageResults.length === 0 || pageResults.length < perPage || (totalCount > 0 && rawItems.length >= totalCount)) {
-        break;
-      }
+      const okResult: CloudflareCatalogResult = {
+        ok: true,
+        models: classifiedList,
+        compatibleModelsCount,
+        paidModelsCount,
+        latencyMs: Date.now() - startMs,
+        source: 'live',
+        fromCache: false,
+      };
+      cloudflareCatalogCache = {
+        checkedAtMs: Date.now(),
+        result: okResult,
+        envFingerprint: fingerprint,
+      };
+      return okResult;
+    } catch (err: any) {
+      const latencyMs = Date.now() - startMs;
+      const isTimeout = err?.name === 'AbortError';
+      const message = isTimeout
+        ? 'Cloudflare Workers AI catalog lookup timed out.'
+        : sanitizeCloudflareText(err?.message || 'Unable to reach Cloudflare Workers AI catalog.', env);
+      const failResult: CloudflareCatalogResult = {
+        ok: false,
+        models: [],
+        compatibleModelsCount: 0,
+        paidModelsCount: 0,
+        latencyMs,
+        error: message,
+        errorCode: isTimeout ? 'PROVIDER_TIMEOUT' : 'PROVIDER_ERROR',
+        httpStatus: isTimeout ? 504 : 502,
+        source: 'catalog',
+        fromCache: false,
+      };
+      cloudflareCatalogCache = {
+        checkedAtMs: Date.now(),
+        result: failResult,
+        envFingerprint: fingerprint,
+      };
+      return failResult;
+    } finally {
+      clearTimeout(timer);
     }
+  })();
 
-    const classifiedList: CloudflareCatalogModel[] = [];
-    const seenIds = new Set<string>();
-    for (const raw of rawItems) {
-      const model = classifyCloudflareModel(raw);
-      if (!model || seenIds.has(model.id)) continue;
-      seenIds.add(model.id);
-      // Keep Text Generation models for UI/capability selection, filtering out non-text tasks unless needed cleanly
-      if (model.isTextGeneration && !model.isDeprecated && !model.isLoRA) {
-        classifiedList.push(model);
-      }
-    }
-
-    // Sort free/unpriced eligible models ahead of paid models, deterministic alphabetical fallback
-    classifiedList.sort((a, b) => {
-      if (a.isFree !== b.isFree) return a.isFree ? -1 : 1;
-      return a.id.localeCompare(b.id);
-    });
-
-    const compatibleModelsCount = classifiedList.filter(
-      (m) => checkCloudflareModelCapability(m, { allowPaid: cfg.allowPaid }).compatible
-    ).length;
-    const paidModelsCount = classifiedList.filter((m) => !m.isFree).length;
-
-    const okResult: CloudflareCatalogResult = {
-      ok: true,
-      models: classifiedList,
-      compatibleModelsCount,
-      paidModelsCount,
-      latencyMs: Date.now() - startMs,
-      source: 'live',
-    };
-    cloudflareCatalogCache = {
-      checkedAtMs: Date.now(),
-      result: okResult,
-      envFingerprint: fingerprint,
-    };
-    return okResult;
-  } catch (err: any) {
-    const latencyMs = Date.now() - startMs;
-    const isTimeout = err?.name === 'AbortError';
-    const message = isTimeout
-      ? 'Cloudflare Workers AI catalog lookup timed out.'
-      : sanitizeCloudflareText(err?.message || 'Unable to reach Cloudflare Workers AI catalog.', env);
-    const failResult: CloudflareCatalogResult = {
-      ok: false,
-      models: [],
-      compatibleModelsCount: 0,
-      paidModelsCount: 0,
-      latencyMs,
-      error: message,
-      errorCode: isTimeout ? 'PROVIDER_TIMEOUT' : 'PROVIDER_ERROR',
-      httpStatus: isTimeout ? 504 : 502,
-      source: 'catalog',
-    };
-    cloudflareCatalogCache = {
-      checkedAtMs: Date.now(),
-      result: failResult,
-      envFingerprint: fingerprint,
-    };
-    return failResult;
-  } finally {
-    clearTimeout(timer);
-  }
+  inFlightCatalogPromise = fetchPromise.finally(() => {
+    inFlightCatalogPromise = null;
+  });
+  return inFlightCatalogPromise;
 }
 
 export async function resolveAndCheckCloudflareModel(params?: {
@@ -567,12 +651,20 @@ export async function callCloudflareChatCompletion(params: {
   forceCatalogRefresh?: boolean;
   fetchImpl?: FetchLike;
   env?: Record<string, string | undefined>;
-}): Promise<{ text: string; modelUsed: string; dailyUsage: CloudflareDailyUsageSummary }> {
+  res?: any;
+}): Promise<{
+  text: string;
+  modelUsed: string;
+  dailyUsage: CloudflareDailyUsageSummary;
+  performance: CloudflarePerformanceMetrics;
+}> {
+  const startTotalMs = Date.now();
   const env = params.env || process.env;
   const fetchFn: FetchLike = params.fetchImpl || fetch;
   const cfg = getCloudflareConfig(env);
 
   // Mandatory live capability & daily ceiling verification BEFORE generation
+  const startCatalogMs = Date.now();
   const preflight = await resolveAndCheckCloudflareModel({
     requestedModel: params.requestedModel,
     requiresVision: params.requiresVision,
@@ -580,12 +672,15 @@ export async function callCloudflareChatCompletion(params: {
     fetchImpl: fetchFn,
     env,
   });
+  const catalogDiscoveryMs = Date.now() - startCatalogMs;
+  const catalogCacheHit = catalogDiscoveryMs < 30;
 
   const dailyUsage = await consumeCloudflareDailySlotAsync(env);
   const runUrl = buildCloudflareRunUrl(cfg.accountId, preflight.model.id);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), params.timeoutMs ?? 24000);
 
+  const startInferenceMs = Date.now();
   try {
     const safeMaxTokens = Math.max(1, Math.min(MAX_CF_TOKENS_CEILING, Math.floor(params.maxTokens ?? 768)));
     const res = await fetchFn(runUrl, {
@@ -603,6 +698,23 @@ export async function callCloudflareChatCompletion(params: {
       }),
       signal: controller.signal,
     });
+
+    const inferenceMs = Date.now() - startInferenceMs;
+    const totalMs = Date.now() - startTotalMs;
+
+    const performance: CloudflarePerformanceMetrics = {
+      catalogDiscoveryMs,
+      catalogCacheHit,
+      inferenceMs,
+      totalMs,
+      lastMeasuredAt: new Date().toISOString(),
+      source: 'chat',
+      modelUsed: preflight.model.id,
+    };
+    recordCloudflarePerformance(performance);
+    if (params.res) {
+      injectCloudflarePerformanceHeaders(params.res, performance);
+    }
 
     const bodyJson = await res.json().catch(() => null);
     if (!res.ok || bodyJson?.success === false) {
@@ -631,8 +743,25 @@ export async function callCloudflareChatCompletion(params: {
       text,
       modelUsed: preflight.model.id,
       dailyUsage,
+      performance,
     };
   } catch (err: any) {
+    const inferenceMs = Date.now() - startInferenceMs;
+    const totalMs = Date.now() - startTotalMs;
+    const performance: CloudflarePerformanceMetrics = {
+      catalogDiscoveryMs,
+      catalogCacheHit,
+      inferenceMs,
+      totalMs,
+      lastMeasuredAt: new Date().toISOString(),
+      source: 'chat',
+      modelUsed: preflight.model.id,
+    };
+    recordCloudflarePerformance(performance);
+    if (params.res) {
+      injectCloudflarePerformanceHeaders(params.res, performance);
+    }
+
     if (err?.name === 'AbortError') {
       const timeoutErr: any = new Error('Cloudflare Workers AI request timed out. Please retry.');
       timeoutErr.status = 504;
@@ -656,23 +785,34 @@ export async function streamCloudflareChatCompletion(params: {
   isAborted: () => boolean;
   fetchImpl?: FetchLike;
   env?: Record<string, string | undefined>;
-}): Promise<{ modelUsed: string; totalChars: number; dailyUsage: CloudflareDailyUsageSummary }> {
+  res?: any;
+}): Promise<{
+  modelUsed: string;
+  totalChars: number;
+  dailyUsage: CloudflareDailyUsageSummary;
+  performance: CloudflarePerformanceMetrics;
+}> {
+  const startTotalMs = Date.now();
   const env = params.env || process.env;
   const fetchFn: FetchLike = params.fetchImpl || fetch;
   const cfg = getCloudflareConfig(env);
 
+  const startCatalogMs = Date.now();
   const preflight = await resolveAndCheckCloudflareModel({
     requestedModel: params.requestedModel,
     requiresVision: params.requiresVision,
     fetchImpl: fetchFn,
     env,
   });
+  const catalogDiscoveryMs = Date.now() - startCatalogMs;
+  const catalogCacheHit = catalogDiscoveryMs < 30;
 
   const dailyUsage = await consumeCloudflareDailySlotAsync(env);
   const runUrl = buildCloudflareRunUrl(cfg.accountId, preflight.model.id);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), params.timeoutMs ?? 45000);
 
+  const startInferenceMs = Date.now();
   try {
     const safeMaxTokens = Math.max(1, Math.min(MAX_CF_TOKENS_CEILING, Math.floor(params.maxTokens ?? 768)));
     const res = await fetchFn(runUrl, {
@@ -690,6 +830,22 @@ export async function streamCloudflareChatCompletion(params: {
       }),
       signal: controller.signal,
     });
+
+    const inferenceMs = Date.now() - startInferenceMs;
+    const totalMs = Date.now() - startTotalMs;
+    const performance: CloudflarePerformanceMetrics = {
+      catalogDiscoveryMs,
+      catalogCacheHit,
+      inferenceMs,
+      totalMs,
+      lastMeasuredAt: new Date().toISOString(),
+      source: 'stream',
+      modelUsed: preflight.model.id,
+    };
+    recordCloudflarePerformance(performance);
+    if (params.res) {
+      injectCloudflarePerformanceHeaders(params.res, performance);
+    }
 
     if (!res.ok) {
       const bodyJson = await res.json().catch(() => null);
@@ -725,7 +881,7 @@ export async function streamCloudflareChatCompletion(params: {
       if (!params.isAborted()) {
         params.onChunk(singleText);
       }
-      return { modelUsed: preflight.model.id, totalChars: singleText.length, dailyUsage };
+      return { modelUsed: preflight.model.id, totalChars: singleText.length, dailyUsage, performance };
     }
 
     const reader = res.body.getReader();
@@ -776,7 +932,7 @@ export async function streamCloudflareChatCompletion(params: {
       for (const line of lines) {
         const finished = processLine(line);
         if (finished) {
-          return { modelUsed: preflight.model.id, totalChars, dailyUsage };
+          return { modelUsed: preflight.model.id, totalChars, dailyUsage, performance };
         }
       }
     }
@@ -787,8 +943,24 @@ export async function streamCloudflareChatCompletion(params: {
       }
     }
 
-    return { modelUsed: preflight.model.id, totalChars, dailyUsage };
+    return { modelUsed: preflight.model.id, totalChars, dailyUsage, performance };
   } catch (err: any) {
+    const inferenceMs = Date.now() - startInferenceMs;
+    const totalMs = Date.now() - startTotalMs;
+    const performance: CloudflarePerformanceMetrics = {
+      catalogDiscoveryMs,
+      catalogCacheHit,
+      inferenceMs,
+      totalMs,
+      lastMeasuredAt: new Date().toISOString(),
+      source: 'stream',
+      modelUsed: preflight.model.id,
+    };
+    recordCloudflarePerformance(performance);
+    if (params.res) {
+      injectCloudflarePerformanceHeaders(params.res, performance);
+    }
+
     if (err?.name === 'AbortError') {
       const timeoutErr: any = new Error('Cloudflare Workers AI stream timed out. Please retry.');
       timeoutErr.status = 504;
@@ -803,8 +975,10 @@ export async function streamCloudflareChatCompletion(params: {
 
 export async function runOwnerCloudflareDiagnosticTest(options?: {
   requestedModel?: string;
+  forceRefresh?: boolean;
   fetchImpl?: FetchLike;
   env?: Record<string, string | undefined>;
+  res?: any;
 }): Promise<CloudflareOwnerDiagnosticResult> {
   const startMs = Date.now();
   const env = options?.env || process.env;
@@ -851,11 +1025,14 @@ export async function runOwnerCloudflareDiagnosticTest(options?: {
     detail: 'Server-side CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN are present.',
   });
 
+  const startCatalogMs = Date.now();
   const catalog = await fetchCloudflareCatalogCached({
-    forceRefresh: true,
+    forceRefresh: options?.forceRefresh ?? false,
     fetchImpl: fetchFn,
     env,
   });
+  const catalogDiscoveryMs = Date.now() - startCatalogMs;
+  const catalogCacheHit = catalogDiscoveryMs < 30;
 
   if (!catalog.ok) {
     const detail = sanitizeCloudflareText(catalog.error || 'Authentication or model catalog check failed.', env);
@@ -873,6 +1050,14 @@ export async function runOwnerCloudflareDiagnosticTest(options?: {
       totalCatalogCount: 0,
       dailyUsage,
       latencyMs: Date.now() - startMs,
+      latencyBreakdown: {
+        catalogDiscoveryMs,
+        catalogCacheHit,
+        inferenceMs: 0,
+        totalMs: Date.now() - startMs,
+        lastMeasuredAt: new Date().toISOString(),
+        source: 'diagnostic',
+      },
       checks,
       code: catalog.errorCode || 'PROVIDER_ERROR',
       error: detail,
@@ -883,7 +1068,7 @@ export async function runOwnerCloudflareDiagnosticTest(options?: {
   checks.push({
     step: 'auth_and_catalog',
     ok: true,
-    detail: `Authenticated cleanly and found ${catalog.compatibleModelsCount} compatible Text Generation model(s) in live catalog.`,
+    detail: `Authenticated cleanly and found ${catalog.compatibleModelsCount} compatible Text Generation model(s) in catalog (${catalogDiscoveryMs} ms, ${catalogCacheHit ? '24h cache' : 'live fetch'}).`,
   });
 
   let preflight: CloudflareCapabilityPreflightResult;
@@ -911,6 +1096,14 @@ export async function runOwnerCloudflareDiagnosticTest(options?: {
       totalCatalogCount: catalog.models.length,
       dailyUsage,
       latencyMs: Date.now() - startMs,
+      latencyBreakdown: {
+        catalogDiscoveryMs,
+        catalogCacheHit,
+        inferenceMs: 0,
+        totalMs: Date.now() - startMs,
+        lastMeasuredAt: new Date().toISOString(),
+        source: 'diagnostic',
+      },
       checks,
       code: capErr?.code || 'MODEL_INCOMPATIBLE',
       error: detail,
@@ -924,6 +1117,7 @@ export async function runOwnerCloudflareDiagnosticTest(options?: {
     detail: `Model ${preflight.model.id} verified compatible (${preflight.model.taskName || 'Text Generation'}, ${preflight.model.pricingLabel}).`,
   });
 
+  const startInferenceMs = Date.now();
   try {
     const gen = await callCloudflareChatCompletion({
       requestedModel: preflight.model.id,
@@ -938,12 +1132,28 @@ export async function runOwnerCloudflareDiagnosticTest(options?: {
       env,
     });
 
+    const inferenceMs = Date.now() - startInferenceMs;
     const latencyMs = Date.now() - startMs;
     const replyPreview = gen.text.trim().slice(0, 80);
+
+    const performance: CloudflarePerformanceMetrics = {
+      catalogDiscoveryMs,
+      catalogCacheHit,
+      inferenceMs,
+      totalMs: latencyMs,
+      lastMeasuredAt: new Date().toISOString(),
+      source: 'diagnostic',
+      modelUsed: gen.modelUsed,
+    };
+    recordCloudflarePerformance(performance);
+    if (options?.res) {
+      injectCloudflarePerformanceHeaders(options.res, performance);
+    }
+
     checks.push({
       step: 'text_generation',
       ok: true,
-      detail: `Lightweight generation succeeded in ${latencyMs} ms.`,
+      detail: `Lightweight generation succeeded in ${inferenceMs} ms (total: ${latencyMs} ms).`,
     });
 
     return {
@@ -959,13 +1169,31 @@ export async function runOwnerCloudflareDiagnosticTest(options?: {
       totalCatalogCount: catalog.models.length,
       dailyUsage: gen.dailyUsage,
       latencyMs,
+      latencyBreakdown: performance,
       replyPreview,
       checks,
-      message: `Cloudflare Workers AI verified on ${gen.modelUsed} (${latencyMs} ms).`,
+      message: `Cloudflare Workers AI verified on ${gen.modelUsed} (${latencyMs} ms, inference: ${inferenceMs} ms, catalog: ${catalogDiscoveryMs} ms).`,
     };
   } catch (genErr: any) {
+    const inferenceMs = Date.now() - startInferenceMs;
+    const latencyMs = Date.now() - startMs;
     const detail = sanitizeCloudflareText(genErr?.message || 'Cloudflare generation test failed.', env);
     checks.push({ step: 'text_generation', ok: false, detail });
+
+    const performance: CloudflarePerformanceMetrics = {
+      catalogDiscoveryMs,
+      catalogCacheHit,
+      inferenceMs,
+      totalMs: latencyMs,
+      lastMeasuredAt: new Date().toISOString(),
+      source: 'diagnostic',
+      modelUsed: preflight.model.id,
+    };
+    recordCloudflarePerformance(performance);
+    if (options?.res) {
+      injectCloudflarePerformanceHeaders(options.res, performance);
+    }
+
     return {
       ok: false,
       provider: 'cloudflare',
@@ -978,7 +1206,8 @@ export async function runOwnerCloudflareDiagnosticTest(options?: {
       compatibleModelsCount: catalog.compatibleModelsCount,
       totalCatalogCount: catalog.models.length,
       dailyUsage: await getCloudflareDailyUsageAsync(env),
-      latencyMs: Date.now() - startMs,
+      latencyMs,
+      latencyBreakdown: performance,
       checks,
       code: genErr?.code || genErr?.providerCode || 'PROVIDER_ERROR',
       error: detail,
@@ -1037,19 +1266,30 @@ export async function fetchCloudflareImageCatalogCached(options?: {
     return cloudflareMediaCatalogCache.result;
   }
 
-  const result = await fetchCloudflareModelCatalog({
-    accountId: cfg.accountId,
-    apiToken: cfg.apiToken,
-    allowPaid: cfg.allowPaid,
-    fetchImpl: options?.fetchImpl,
-  });
+  if (!options?.forceRefresh && inFlightMediaCatalogPromise) {
+    return inFlightMediaCatalogPromise;
+  }
 
-  cloudflareMediaCatalogCache = {
-    checkedAtMs: Date.now(),
-    result,
-    envFingerprint: fingerprint,
-  };
-  return result;
+  const mediaFetchPromise = (async () => {
+    const result = await fetchCloudflareModelCatalog({
+      accountId: cfg.accountId,
+      apiToken: cfg.apiToken,
+      allowPaid: cfg.allowPaid,
+      fetchImpl: options?.fetchImpl,
+    });
+
+    cloudflareMediaCatalogCache = {
+      checkedAtMs: Date.now(),
+      result,
+      envFingerprint: fingerprint,
+    };
+    return result;
+  })();
+
+  inFlightMediaCatalogPromise = mediaFetchPromise.finally(() => {
+    inFlightMediaCatalogPromise = null;
+  });
+  return inFlightMediaCatalogPromise;
 }
 
 const CLOUDFLARE_ASPECT_DIMENSIONS: Record<string, { width: number; height: number }> = {
@@ -1070,6 +1310,7 @@ export async function callCloudflareImageGeneration(params: {
   fetchImpl?: FetchLike;
   env?: Record<string, string | undefined>;
   timeoutMs?: number;
+  res?: any;
 }): Promise<{
   ok: true;
   imageDataUrl: string;
@@ -1077,7 +1318,9 @@ export async function callCloudflareImageGeneration(params: {
   modelUsed: string;
   aspectRatio: string;
   dailyUsage: CloudflareDailyUsageSummary;
+  performance?: CloudflarePerformanceMetrics;
 }> {
+  const startTotalMs = Date.now();
   const env = params.env || process.env;
   const fetchFn: FetchLike = params.fetchImpl || fetch;
   const cfg = getCloudflareConfig(env);
@@ -1100,7 +1343,10 @@ export async function callCloudflareImageGeneration(params: {
   const mode = params.mode === 'edit' ? 'edit' : 'generate';
   const requiredCap = mode === 'edit' ? 'image-to-image' : 'text-to-image';
 
+  const startCatalogMs = Date.now();
   const mediaCatalog = await fetchCloudflareImageCatalogCached({ fetchImpl: fetchFn, env });
+  const catalogDiscoveryMs = Date.now() - startCatalogMs;
+  const catalogCacheHit = catalogDiscoveryMs < 30;
   if (!mediaCatalog.ok) {
     throw createTerminalCloudflareError({
       message: mediaCatalog.error || 'Unable to verify Cloudflare image models in live catalog.',
@@ -1148,14 +1394,18 @@ export async function callCloudflareImageGeneration(params: {
   const dims = CLOUDFLARE_ASPECT_DIMENSIONS[safeAspect];
   const runUrl = buildCloudflareRunUrl(cfg.accountId, chosen.id);
 
+  const modelIdLower = chosen.id.toLowerCase();
+  const isFlux = modelIdLower.includes('flux');
+  const isStableDiffusion = modelIdLower.includes('stable-diffusion') || modelIdLower.includes('sdxl');
+
   const payload: Record<string, unknown> = {
     prompt: String(params.prompt || '').trim().slice(0, 1500),
   };
-  if (chosen.supportsDimensions) {
+  if (chosen.supportsDimensions && isStableDiffusion && !isFlux) {
     payload.width = dims.width;
     payload.height = dims.height;
   }
-  if (chosen.supportsNegativePrompt && params.negativePrompt?.trim()) {
+  if (chosen.supportsNegativePrompt && params.negativePrompt?.trim() && !isFlux) {
     payload.negative_prompt = params.negativePrompt.trim().slice(0, 500);
   }
   if (mode === 'edit') {
@@ -1247,6 +1497,22 @@ export async function callCloudflareImageGeneration(params: {
     }
   );
 
+  const totalMs = Date.now() - startTotalMs;
+  const inferenceMs = Math.max(0, totalMs - catalogDiscoveryMs);
+  const performance: CloudflarePerformanceMetrics = {
+    catalogDiscoveryMs,
+    catalogCacheHit,
+    inferenceMs,
+    totalMs,
+    lastMeasuredAt: new Date().toISOString(),
+    source: 'image',
+    modelUsed: chosen.id,
+  };
+  recordCloudflarePerformance(performance);
+  if (params.res) {
+    injectCloudflarePerformanceHeaders(params.res, performance);
+  }
+
   return {
     ok: true,
     imageDataUrl: execRes.result.imageDataUrl,
@@ -1259,5 +1525,6 @@ export async function callCloudflareImageGeneration(params: {
       limit: execRes.usage.limit,
       remaining: execRes.usage.remaining,
     },
+    performance,
   };
 }

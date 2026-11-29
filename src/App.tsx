@@ -3021,6 +3021,9 @@ export default function App() {
         saveStoredSessions(nextSessions, user.id);
         return nextSessions;
       });
+      if (user.isLoggedIn) {
+        saveConversationAndMessagesToFirestore(user.id, finalSession).catch(() => {});
+      }
       throw err;
     } finally {
       activeChatAbortRef.current = null;

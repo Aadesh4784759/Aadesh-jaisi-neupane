@@ -55,6 +55,8 @@ import {
   getCloudflareDailyUsageAsync,
   isCloudflareConfiguredAndEnabled,
   resolveAndCheckCloudflareModel,
+  getLatestCloudflarePerformance,
+  injectCloudflarePerformanceHeaders,
   runOwnerCloudflareDiagnosticTest,
   sanitizeCloudflareText,
   streamCloudflareChatCompletion,
@@ -424,7 +426,7 @@ app.use('/api', (req: Request, res: Response, next: NextFunction): void => {
       );
       res.setHeader(
         'Access-Control-Expose-Headers',
-        'X-RateLimit-Limit, X-RateLimit-Remaining, Retry-After'
+        'X-RateLimit-Limit, X-RateLimit-Remaining, Retry-After, X-Cloudflare-Catalog-Latency-Ms, X-Cloudflare-Inference-Latency-Ms, X-Cloudflare-Total-Latency-Ms, X-Cloudflare-Catalog-Cache-Hit, Server-Timing'
       );
       res.setHeader('Access-Control-Max-Age', '86400');
       if (req.method === 'OPTIONS') {
@@ -2251,8 +2253,14 @@ app.get('/api/health', async (req: Request, res: Response): Promise<void> => {
         enabled: providers.cloudflare.enabled,
         allowPaidModels: providers.cloudflare.allowPaidModels,
         dailyUsage: providers.cloudflare.dailyUsage,
+        latencyBreakdown: getLatestCloudflarePerformance() || undefined,
       },
     };
+
+    const cfPerf = getLatestCloudflarePerformance();
+    if (cfPerf) {
+      injectCloudflarePerformanceHeaders(res, cfPerf);
+    }
 
     res.json({
       status: 'ok',
@@ -2267,6 +2275,7 @@ app.get('/api/health', async (req: Request, res: Response): Promise<void> => {
       model: activeInfo.activeModel,
       fallbackModels: requestedProvider === 'gemini' ? getCandidateModels().filter((m) => m !== activeInfo.activeModel) : [],
       providers: providerSummary,
+      cloudflarePerformance: cfPerf,
       connectionHistory: connectionHistory.slice(0, 30),
       checkedAt: activeInfo.checkedAt || checkedAtIso,
       lastConnectedAt:
@@ -2848,6 +2857,7 @@ Return valid JSON matching this schema:
             maxTokens: 768,
             requiresVision: Boolean(imageData),
             timeoutMs: 24000,
+            res,
           });
           attemptedModel = cfResult.modelUsed;
           const latencyMs = Date.now() - startTime;
@@ -3546,6 +3556,7 @@ Tone: ${personaInstruction}${memoryBlock}`;
             requestedModel: activeProviderToTry === requestedProvider ? requestedModel : undefined,
             messages: cfMessages,
             requiresVision: Boolean(imageData),
+            res,
             onChunk: (chunk) => {
               if (clientAborted) return;
               ensureSseHeaders();
@@ -4240,6 +4251,7 @@ ${trimmedReply.slice(0, 1600)}
         ],
         maxTokens: 256,
         timeoutMs: 9000,
+        res,
       });
       let parsedReplies: string[] = [];
       try {
@@ -4457,6 +4469,7 @@ ${String(text).slice(0, 18000)}
         ],
         maxTokens: 768,
         timeoutMs: 18000,
+        res,
       });
       try {
         const parsed = extractJsonText(cfOut.text);
@@ -4665,6 +4678,7 @@ ${clippedText}
         ],
         maxTokens: 512,
         timeoutMs: 18000,
+        res,
       });
       let summary = cfOut.text;
       let keyPoints: string[] = [];
@@ -4952,7 +4966,7 @@ app.get('/api/admin/failover-events', requireAadeshAdmin, async (_req: Request, 
 app.post('/api/admin/owner/cloudflare/test', requireAadeshAdmin, async (req: Request, res: Response): Promise<void> => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
   const requestedModel = typeof req.body?.model === 'string' ? req.body.model.trim() : '';
-  const diagnostic = await runOwnerCloudflareDiagnosticTest({ requestedModel });
+  const diagnostic = await runOwnerCloudflareDiagnosticTest({ requestedModel, res });
   recordProviderGenerationResult('cloudflare', {
     verified: diagnostic.generationVerified,
     model: diagnostic.modelUsed || requestedModel || 'cloudflare-catalog',
@@ -5846,6 +5860,7 @@ app.post('/api/images/generate', requireAuthenticatedUser, async (req: Request, 
                 mode,
                 referenceImageData,
                 requestedModel: requestedModel || undefined,
+                res,
               });
               return {
                 ok: true as const,
