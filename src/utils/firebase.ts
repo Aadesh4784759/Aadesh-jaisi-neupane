@@ -425,6 +425,16 @@ export async function syncUserProfileToFirestore(
       ...(profile.translationLanguage
         ? { translationLanguage: String(profile.translationLanguage).slice(0, 20) }
         : {}),
+      ...(profile.voiceProvider && ['auto', 'gemini', 'browser'].includes(profile.voiceProvider)
+        ? { voiceProvider: profile.voiceProvider }
+        : {}),
+      ...(profile.voiceName ? { voiceName: String(profile.voiceName).slice(0, 48) } : {}),
+      ...(typeof profile.smartSuggestionsEnabled === 'boolean'
+        ? { smartSuggestionsEnabled: profile.smartSuggestionsEnabled }
+        : {}),
+      ...(profile.astrologySystem && ['vedic', 'western'].includes(profile.astrologySystem)
+        ? { astrologySystem: profile.astrologySystem }
+        : {}),
       ...(profile.nickname ? { nickname: String(profile.nickname).slice(0, 64) } : {}),
       ...(typeof profile.age === 'number' && Number.isFinite(profile.age) && profile.age > 0 && profile.age <= 130
         ? { age: Math.floor(profile.age) }
@@ -539,6 +549,10 @@ export type FirestoreUserProfileRecord = Partial<UserProfile> & {
   autoDetectInputLanguage?: boolean;
   translationEnabled?: boolean;
   translationLanguage?: string;
+  voiceProvider?: 'auto' | 'gemini' | 'browser';
+  voiceName?: string;
+  smartSuggestionsEnabled?: boolean;
+  astrologySystem?: 'vedic' | 'western';
 };
 
 export type FirestoreErrorKind = 'permission_denied' | 'unavailable' | 'other';
@@ -654,6 +668,17 @@ export async function loadUserProfileFromFirestoreWithStatus(
           typeof data.translationEnabled === 'boolean' ? data.translationEnabled : undefined,
         translationLanguage:
           typeof data.translationLanguage === 'string' ? data.translationLanguage.slice(0, 20) : undefined,
+        voiceProvider:
+          data.voiceProvider === 'auto' || data.voiceProvider === 'gemini' || data.voiceProvider === 'browser'
+            ? data.voiceProvider
+            : undefined,
+        voiceName: typeof data.voiceName === 'string' ? (data.voiceName.slice(0, 48) as any) : undefined,
+        smartSuggestionsEnabled:
+          typeof data.smartSuggestionsEnabled === 'boolean' ? data.smartSuggestionsEnabled : undefined,
+        astrologySystem:
+          data.astrologySystem === 'vedic' || data.astrologySystem === 'western'
+            ? data.astrologySystem
+            : undefined,
         streakDays:
           typeof data.currentStreak === 'number'
             ? data.currentStreak
@@ -1324,7 +1349,7 @@ export async function loadConversationsFromFirestore(userId: string): Promise<Ch
             query(
               collection(firestore, 'users', uid, 'conversations', convId, 'messages'),
               orderBy('timestamp', 'asc'),
-              limit(80)
+              limit(200)
             )
           );
           messages = msgSnap.docs.map((mDoc) => {
@@ -1347,7 +1372,22 @@ export async function loadConversationsFromFirestore(userId: string): Promise<Ch
               videoUrl: m.videoUrl,
               provider: m.provider,
               modelUsed: m.modelUsed,
+              capability: typeof m.capability === 'string' ? (m.capability as any) : undefined,
+              generatedAt: typeof m.generatedAt === 'string' ? m.generatedAt : undefined,
+              extractedText: typeof m.extractedText === 'string' ? m.extractedText : undefined,
+              analysisMode: typeof m.analysisMode === 'string' ? (m.analysisMode as any) : undefined,
+              isGeneratedImage: typeof m.isGeneratedImage === 'boolean' ? m.isGeneratedImage : undefined,
+              imagePrompt: typeof m.imagePrompt === 'string' ? m.imagePrompt : undefined,
+              imageAspectRatio: typeof m.imageAspectRatio === 'string' ? m.imageAspectRatio : undefined,
+              imageStyle: typeof m.imageStyle === 'string' ? m.imageStyle : undefined,
               isVoiceInput: Boolean(m.isVoice),
+              isError: Boolean(m.isError),
+              errorMessage: typeof m.errorMessage === 'string' ? m.errorMessage : undefined,
+              status: m.status,
+              latencyMs: typeof m.latencyMs === 'number' ? m.latencyMs : undefined,
+              failoverOccurred:
+                typeof m.failoverOccurred === 'boolean' ? m.failoverOccurred : undefined,
+              fallbackFromProvider: m.fallbackFromProvider,
               editedAt: m.editedAt ? new Date(m.editedAt).getTime() : undefined,
               timestamp: m.timestamp ? new Date(m.timestamp).getTime() : Date.now(),
             };
@@ -1365,6 +1405,23 @@ export async function loadConversationsFromFirestore(userId: string): Promise<Ch
           updatedAt: data.updatedAt ? new Date(data.updatedAt).getTime() : Date.now(),
           targetLanguage: data.language || 'ne',
           category: data.category || 'General',
+          ...(data.supportConsent && typeof data.supportConsent === 'object'
+            ? {
+                supportConsent: {
+                  granted: Boolean(data.supportConsent.granted),
+                  grantedAt: String(data.supportConsent.grantedAt || new Date().toISOString()),
+                  ...(data.supportConsent.grantedByUid
+                    ? { grantedByUid: String(data.supportConsent.grantedByUid) }
+                    : {}),
+                  ...(data.supportConsent.reason
+                    ? { reason: String(data.supportConsent.reason) }
+                    : {}),
+                  ...(data.supportConsent.scope
+                    ? { scope: String(data.supportConsent.scope) }
+                    : {}),
+                },
+              }
+            : {}),
           messages,
         };
         return session;
@@ -1383,8 +1440,10 @@ export async function loadConversationsFromFirestore(userId: string): Promise<Ch
 export async function saveConversationAndMessagesToFirestore(
   userId: string,
   session: ChatSession
-): Promise<void> {
-  if (!db || !auth?.currentUser || auth.currentUser.uid !== userId) return;
+): Promise<{ ok: boolean; syncedMessagesCount: number; error?: string }> {
+  if (!db || !auth?.currentUser || auth.currentUser.uid !== userId) {
+    return { ok: false, syncedMessagesCount: 0, error: 'Authenticated Firebase user required' };
+  }
   const uid = safeDocId(userId);
   const convId = safeDocId(session.id);
   const convPath = `users/${uid}/conversations/${convId}`;
@@ -1394,6 +1453,22 @@ export async function saveConversationAndMessagesToFirestore(
     const existingConv = await getDoc(convRef);
     const createdIso = new Date(session.createdAt || Date.now()).toISOString();
     const updatedIso = new Date(session.updatedAt || Date.now()).toISOString();
+    const consentPayload =
+      session.supportConsent && typeof session.supportConsent === 'object'
+        ? {
+            granted: Boolean(session.supportConsent.granted),
+            grantedAt: String(session.supportConsent.grantedAt || updatedIso).slice(0, 50),
+            ...(session.supportConsent.grantedByUid
+              ? { grantedByUid: String(session.supportConsent.grantedByUid).slice(0, 128) }
+              : {}),
+            ...(session.supportConsent.reason
+              ? { reason: String(session.supportConsent.reason).slice(0, 200) }
+              : {}),
+            ...(session.supportConsent.scope
+              ? { scope: String(session.supportConsent.scope).slice(0, 64) }
+              : {}),
+          }
+        : undefined;
 
     if (!existingConv.exists()) {
       await setDoc(convRef, {
@@ -1405,6 +1480,7 @@ export async function saveConversationAndMessagesToFirestore(
         messageCount: session.messages.length,
         createdAt: createdIso,
         updatedAt: updatedIso,
+        ...(consentPayload ? { supportConsent: consentPayload } : {}),
       });
     } else {
       await updateDoc(convRef, {
@@ -1413,17 +1489,44 @@ export async function saveConversationAndMessagesToFirestore(
         category: (session.category || 'General').slice(0, 48),
         messageCount: session.messages.length,
         updatedAt: updatedIso,
+        ...(consentPayload ? { supportConsent: consentPayload } : {}),
       });
     }
 
-    // Persist up to the most recent 50 messages concurrently
-    const recentMsgs = session.messages.slice(-50);
-    await Promise.all(recentMsgs.map((msg) => saveSingleMessageToFirestore(uid, convId, msg)));
-  } catch (err) {
+    // Deduplicate by message ID while preserving chronological order across the whole conversation
+    const dedupedMessages: ChatMessage[] = [];
+    const seenIds = new Set<string>();
+    for (const msg of session.messages) {
+      const mId = safeDocId(msg.id);
+      if (!seenIds.has(mId)) {
+        seenIds.add(mId);
+        dedupedMessages.push(msg);
+      }
+    }
+
+    let syncedMessagesCount = 0;
+    const CHUNK_SIZE = 15;
+    for (let i = 0; i < dedupedMessages.length; i += CHUNK_SIZE) {
+      const chunk = dedupedMessages.slice(i, i + CHUNK_SIZE);
+      const results = await Promise.all(
+        chunk.map((msg) => saveSingleMessageToFirestore(uid, convId, msg))
+      );
+      for (const r of results) {
+        if (r.ok) syncedMessagesCount += 1;
+      }
+    }
+
+    return { ok: true, syncedMessagesCount };
+  } catch (err: any) {
     console.warn('Firestore conversation sync warning:', err);
     if (err instanceof Error && err.message.toLowerCase().includes('permission')) {
       handleFirestoreError(err, OperationType.WRITE, convPath);
     }
+    return {
+      ok: false,
+      syncedMessagesCount: 0,
+      error: err?.message || 'Firestore conversation sync failed',
+    };
   }
 }
 
@@ -1431,8 +1534,10 @@ export async function saveSingleMessageToFirestore(
   userId: string,
   conversationId: string,
   msg: ChatMessage
-): Promise<void> {
-  if (!db || !auth?.currentUser || auth.currentUser.uid !== userId) return;
+): Promise<{ ok: boolean; error?: string }> {
+  if (!db || !auth?.currentUser || auth.currentUser.uid !== userId) {
+    return { ok: false, error: 'Authenticated Firebase user required' };
+  }
   const uid = safeDocId(userId);
   const convId = safeDocId(conversationId);
   const msgId = safeDocId(msg.id);
@@ -1466,6 +1571,26 @@ export async function saveSingleMessageToFirestore(
     if (msg.imageUrl && msg.imageUrl.length <= 200000) payload.imageUrl = msg.imageUrl;
     if (msg.videoUrl && msg.videoUrl.length <= 200000) payload.videoUrl = msg.videoUrl;
     if (typeof msg.isVoiceInput === 'boolean') payload.isVoice = msg.isVoiceInput;
+    if (typeof msg.isError === 'boolean') payload.isError = msg.isError;
+    if (msg.errorMessage) payload.errorMessage = String(msg.errorMessage).slice(0, 1000);
+    if (
+      msg.status &&
+      ['pending', 'streaming', 'completed', 'failed', 'stopped'].includes(msg.status)
+    ) {
+      payload.status = msg.status;
+    }
+    if (typeof msg.latencyMs === 'number' && Number.isFinite(msg.latencyMs) && msg.latencyMs >= 0) {
+      payload.latencyMs = Math.min(600000, Math.round(msg.latencyMs));
+    }
+    if (typeof msg.failoverOccurred === 'boolean') {
+      payload.failoverOccurred = msg.failoverOccurred;
+    }
+    if (msg.fallbackFromProvider) {
+      const normFrom = normalizeAIProviderId(msg.fallbackFromProvider);
+      if (['gemini', 'groq', 'openrouter', 'cloudflare'].includes(normFrom)) {
+        payload.fallbackFromProvider = normFrom;
+      }
+    }
     if (msg.provider) {
       const normP = normalizeAIProviderId(msg.provider);
       if (['gemini', 'groq', 'openrouter', 'cloudflare'].includes(normP)) {
@@ -1473,6 +1598,14 @@ export async function saveSingleMessageToFirestore(
       }
     }
     if (msg.modelUsed) payload.modelUsed = String(msg.modelUsed).slice(0, 120);
+    if (msg.capability) payload.capability = String(msg.capability).slice(0, 48);
+    if (msg.generatedAt) payload.generatedAt = String(msg.generatedAt).slice(0, 50);
+    if (msg.extractedText) payload.extractedText = String(msg.extractedText).slice(0, 20000);
+    if (msg.analysisMode) payload.analysisMode = String(msg.analysisMode).slice(0, 48);
+    if (typeof msg.isGeneratedImage === 'boolean') payload.isGeneratedImage = msg.isGeneratedImage;
+    if (msg.imagePrompt) payload.imagePrompt = String(msg.imagePrompt).slice(0, 1500);
+    if (msg.imageAspectRatio) payload.imageAspectRatio = String(msg.imageAspectRatio).slice(0, 16);
+    if (msg.imageStyle) payload.imageStyle = String(msg.imageStyle).slice(0, 64);
     if (msg.editedAt) payload.editedAt = new Date(msg.editedAt).toISOString();
 
     if (!snap.exists()) {
@@ -1495,16 +1628,34 @@ export async function saveSingleMessageToFirestore(
       if (payload.imageUrl !== undefined) updateData.imageUrl = payload.imageUrl;
       if (payload.videoUrl !== undefined) updateData.videoUrl = payload.videoUrl;
       if (payload.isVoice !== undefined) updateData.isVoice = payload.isVoice;
+      if (payload.isError !== undefined) updateData.isError = payload.isError;
+      if (payload.errorMessage !== undefined) updateData.errorMessage = payload.errorMessage;
+      if (payload.status !== undefined) updateData.status = payload.status;
+      if (payload.latencyMs !== undefined) updateData.latencyMs = payload.latencyMs;
+      if (payload.failoverOccurred !== undefined) updateData.failoverOccurred = payload.failoverOccurred;
+      if (payload.fallbackFromProvider !== undefined) {
+        updateData.fallbackFromProvider = payload.fallbackFromProvider;
+      }
       if (payload.provider !== undefined) updateData.provider = payload.provider;
       if (payload.modelUsed !== undefined) updateData.modelUsed = payload.modelUsed;
+      if (payload.capability !== undefined) updateData.capability = payload.capability;
+      if (payload.generatedAt !== undefined) updateData.generatedAt = payload.generatedAt;
+      if (payload.extractedText !== undefined) updateData.extractedText = payload.extractedText;
+      if (payload.analysisMode !== undefined) updateData.analysisMode = payload.analysisMode;
+      if (payload.isGeneratedImage !== undefined) updateData.isGeneratedImage = payload.isGeneratedImage;
+      if (payload.imagePrompt !== undefined) updateData.imagePrompt = payload.imagePrompt;
+      if (payload.imageAspectRatio !== undefined) updateData.imageAspectRatio = payload.imageAspectRatio;
+      if (payload.imageStyle !== undefined) updateData.imageStyle = payload.imageStyle;
       if (payload.editedAt !== undefined) updateData.editedAt = payload.editedAt;
       await updateDoc(msgRef, updateData);
     }
-  } catch (err) {
+    return { ok: true };
+  } catch (err: any) {
     console.warn('Firestore message sync warning:', err);
     if (err instanceof Error && err.message.toLowerCase().includes('permission')) {
       handleFirestoreError(err, OperationType.WRITE, msgPath);
     }
+    return { ok: false, error: err?.message || 'Firestore message sync failed' };
   }
 }
 

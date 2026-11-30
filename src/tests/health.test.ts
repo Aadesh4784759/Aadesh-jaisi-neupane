@@ -4,15 +4,18 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { app } from '../../server.ts';
-import {
+
+process.env.AADESH_SKIP_SERVER_LISTEN = '1';
+
+const { app } = await import('../../server.ts');
+const {
   classifyFirebaseAdminError,
   isFirebaseAdminInitialized,
   isValidPemPrivateKey,
   resolveAdminCredentialsFromEnv,
   sanitizeAdminErrorMessage,
-} from '../../server/firebaseAdmin.ts';
-import handler, { extractSafeStackLocation, sanitizeLogText } from '../../api/index.ts';
+} = await import('../../server/firebaseAdmin.ts');
+const { default: handler, extractSafeStackLocation, sanitizeLogText } = await import('../../api/index.ts');
 
 const SYNTHETIC_PEM_KEY = [
   '-----BEGIN PRIVATE KEY-----',

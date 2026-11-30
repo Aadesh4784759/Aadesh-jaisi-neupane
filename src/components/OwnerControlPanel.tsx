@@ -64,6 +64,11 @@ interface OwnerConversationMessage {
   timestamp: string;
   isVoice?: boolean;
   latencyMs?: number;
+  isError?: boolean;
+  errorMessage?: string;
+  status?: 'pending' | 'streaming' | 'completed' | 'failed' | 'stopped';
+  failoverOccurred?: boolean;
+  fallbackFromProvider?: AIProviderId;
   attachmentName?: string;
   imageUrl?: string;
   videoUrl?: string;
@@ -174,7 +179,11 @@ export const OwnerControlPanel: React.FC<OwnerControlPanelProps> = ({
   const [inspectConfirmed, setInspectConfirmed] = useState(false);
   const [inspectedConvId, setInspectedConvId] = useState<string | null>(null);
   const [inspectedMessages, setInspectedMessages] = useState<OwnerConversationMessage[]>([]);
+  const [messagesNextCursor, setMessagesNextCursor] = useState<string | null>(null);
+  const [messagesHasMore, setMessagesHasMore] = useState(false);
+  const [messagesTotalCount, setMessagesTotalCount] = useState(0);
   const [loadingMessages, setLoadingMessages] = useState(false);
+  const [loadingMoreMessages, setLoadingMoreMessages] = useState(false);
   const [messagesError, setMessagesError] = useState<string | null>(null);
 
   // Timeline filter state
@@ -216,6 +225,9 @@ export const OwnerControlPanel: React.FC<OwnerControlPanelProps> = ({
     setDetailError(null);
     setInspectedConvId(null);
     setInspectedMessages([]);
+    setMessagesNextCursor(null);
+    setMessagesHasMore(false);
+    setMessagesTotalCount(0);
     try {
       const token = await getCurrentIdToken();
       if (!token) throw new Error('Owner session token unavailable.');
@@ -445,18 +457,30 @@ export const OwnerControlPanel: React.FC<OwnerControlPanelProps> = ({
     });
   };
 
-  const handleInspectConversation = async (convId: string) => {
+  const handleInspectConversation = async (convId: string, cursor?: string) => {
     if (!selectedUser || !inspectConfirmed) return;
-    setLoadingMessages(true);
+    if (cursor) {
+      setLoadingMoreMessages(true);
+    } else {
+      setLoadingMessages(true);
+    }
     setMessagesError(null);
     setInspectedConvId(convId);
     try {
       const token = await getCurrentIdToken();
       if (!token) throw new Error('Owner token unavailable.');
+      const params = new URLSearchParams({
+        reason: inspectReason.trim() || 'Support review',
+        consentConfirmed: 'true',
+        limit: '100',
+      });
+      if (cursor) {
+        params.set('cursor', cursor);
+      }
       const url = buildApiUrl(
         `/api/admin/owner/users/${encodeURIComponent(selectedUser.uid)}/conversations/${encodeURIComponent(
           convId
-        )}/messages?reason=${encodeURIComponent(inspectReason.trim() || 'Support review')}`
+        )}/messages?${params.toString()}`
       );
       const res = await fetch(url, {
         headers: { Authorization: `Bearer ${token}` },
@@ -465,7 +489,21 @@ export const OwnerControlPanel: React.FC<OwnerControlPanelProps> = ({
       if (!res.ok || !data.ok) {
         throw new Error(data.error || 'Failed to load conversation messages.');
       }
-      setInspectedMessages(Array.isArray(data.messages) ? data.messages : []);
+      const incoming: OwnerConversationMessage[] = Array.isArray(data.messages) ? data.messages : [];
+      setInspectedMessages((prev) => {
+        if (!cursor) return incoming;
+        const merged = new Map<string, OwnerConversationMessage>();
+        for (const m of prev) merged.set(m.id, m);
+        for (const m of incoming) merged.set(m.id, m);
+        return Array.from(merged.values()).sort(
+          (a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
+        );
+      });
+      setMessagesHasMore(Boolean(data.hasMore));
+      setMessagesNextCursor(typeof data.nextCursor === 'string' ? data.nextCursor : null);
+      setMessagesTotalCount(
+        typeof data.totalCount === 'number' ? data.totalCount : incoming.length
+      );
       if (data.auditLog) {
         onAuditLogAdded(data.auditLog);
       }
@@ -473,6 +511,7 @@ export const OwnerControlPanel: React.FC<OwnerControlPanelProps> = ({
       setMessagesError(err?.message || 'Unable to inspect conversation.');
     } finally {
       setLoadingMessages(false);
+      setLoadingMoreMessages(false);
     }
   };
 
@@ -1523,7 +1562,10 @@ export const OwnerControlPanel: React.FC<OwnerControlPanelProps> = ({
             <div className="font-bold text-white border-b border-white/10 pb-2 flex items-center justify-between">
               <span className="flex items-center gap-1.5">
                 <Eye className="w-4 h-4 text-sky-400" />
-                <span>Inspected Messages ({inspectedMessages.length})</span>
+                <span>
+                  Inspected Messages ({inspectedMessages.length}
+                  {messagesTotalCount > inspectedMessages.length ? ` of ${messagesTotalCount}` : ''})
+                </span>
               </span>
               <div className="flex items-center gap-2">
                 {inspectedConvId && (
@@ -1537,6 +1579,9 @@ export const OwnerControlPanel: React.FC<OwnerControlPanelProps> = ({
                     onClick={() => {
                       setInspectedConvId('');
                       setInspectedMessages([]);
+                      setMessagesNextCursor(null);
+                      setMessagesHasMore(false);
+                      setMessagesTotalCount(0);
                     }}
                     className="px-2 py-0.5 rounded-lg bg-rose-950/70 border border-rose-500/40 text-rose-200 text-[10px] hover:bg-rose-900/80 cursor-pointer"
                   >
@@ -1560,23 +1605,50 @@ export const OwnerControlPanel: React.FC<OwnerControlPanelProps> = ({
               </div>
             ) : (
               <div className="space-y-3 max-h-[420px] overflow-y-auto pr-1">
+                {inspectedMessages.some((m) => m.role === 'user') &&
+                  !inspectedMessages.some(
+                    (m) => m.role === 'model' && !m.isError && m.status !== 'failed' && m.content.trim().length > 0
+                  ) && (
+                    <div className="p-2.5 rounded-xl bg-amber-950/40 border border-amber-500/40 text-[11px] text-amber-200">
+                      User message(s) persisted, but no completed AI reply was recorded for this conversation yet.
+                    </div>
+                  )}
                 {inspectedMessages.map((msg) => {
                   const ts = formatOwnerTimestamps(msg.timestamp, activeUser?.timezone);
+                  const isFailed = Boolean(msg.isError || msg.status === 'failed');
                   return (
                     <div
                       key={msg.id}
-                      className="p-3.5 rounded-2xl v2-neu-inset border border-white/10 space-y-2"
+                      className={`p-3.5 rounded-2xl v2-neu-inset border space-y-2 ${
+                        isFailed ? 'border-rose-500/40 bg-rose-950/20' : 'border-white/10'
+                      }`}
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2 text-[10px]">
                         <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="font-bold uppercase px-2 py-0.5 rounded bg-sky-950/80 border border-sky-400/30 text-sky-200">
+                          <span
+                            className={`font-bold uppercase px-2 py-0.5 rounded border ${
+                              isFailed
+                                ? 'bg-rose-950/80 border-rose-400/40 text-rose-200'
+                                : 'bg-sky-950/80 border-sky-400/30 text-sky-200'
+                            }`}
+                          >
                             {msg.role}
                             {msg.isVoice ? ' (Voice)' : ''}
                           </span>
+                          {msg.status && msg.status !== 'completed' && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-950/80 border border-amber-400/40 text-amber-200 uppercase font-semibold">
+                              {msg.status}
+                            </span>
+                          )}
                           {msg.provider && (
                             <span className="px-1.5 py-0.5 rounded bg-purple-950/80 border border-purple-400/30 text-purple-200 font-semibold">
                               {msg.provider}
                               {msg.modelUsed ? ` · ${msg.modelUsed}` : ''}
+                            </span>
+                          )}
+                          {msg.failoverOccurred && msg.fallbackFromProvider && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-950/70 border border-amber-500/30 text-amber-200">
+                              Failover from {msg.fallbackFromProvider}
                             </span>
                           )}
                           {typeof msg.latencyMs === 'number' && msg.latencyMs > 0 && (
@@ -1588,7 +1660,12 @@ export const OwnerControlPanel: React.FC<OwnerControlPanelProps> = ({
                         </span>
                       </div>
 
-                      <p className="text-gray-100 whitespace-pre-wrap break-words">{msg.content}</p>
+                      <p className="text-gray-100 whitespace-pre-wrap break-words">
+                        {msg.content || (isFailed ? msg.errorMessage || 'AI generation failed before producing output.' : '')}
+                      </p>
+                      {isFailed && msg.errorMessage && msg.content && (
+                        <div className="text-[11px] text-rose-300">Error: {msg.errorMessage}</div>
+                      )}
 
                       {msg.attachmentName && (
                         <div className="text-[11px] text-sky-300 flex items-center gap-1 pt-1">
@@ -1618,6 +1695,16 @@ export const OwnerControlPanel: React.FC<OwnerControlPanelProps> = ({
                     </div>
                   );
                 })}
+                {messagesHasMore && messagesNextCursor && inspectedConvId && (
+                  <button
+                    type="button"
+                    disabled={loadingMoreMessages}
+                    onClick={() => void handleInspectConversation(inspectedConvId, messagesNextCursor)}
+                    className="w-full py-2 rounded-xl v2-neu-inset border border-sky-500/30 text-sky-200 text-xs font-semibold hover:border-sky-400 cursor-pointer disabled:opacity-50"
+                  >
+                    {loadingMoreMessages ? 'Loading more messages...' : 'Load More Messages'}
+                  </button>
+                )}
               </div>
             )}
           </div>

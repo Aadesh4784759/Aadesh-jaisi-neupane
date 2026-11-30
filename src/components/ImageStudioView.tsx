@@ -66,9 +66,13 @@ interface ImageModelOption {
   aspectRatios: ImageAspectRatio[];
   resolutions: ImageQualitySize[];
   supportsResolution: boolean;
+  supportsDimensions?: boolean;
   supportsGeneration: boolean;
   supportsEditing: boolean;
   supportsNegativePrompt?: boolean;
+  inputEncoding?: 'json' | 'multipart';
+  allowedProperties?: string[];
+  schemaSupported?: boolean;
   requiresPaidAuth?: boolean;
   available?: boolean;
 }
@@ -250,6 +254,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
   const [referenceImageData, setReferenceImageData] = useState<string | null>(null);
   const [referenceImageMimeType, setReferenceImageMimeType] = useState<string>('image/jpeg');
   const [referenceImageName, setReferenceImageName] = useState<string>('');
+  const [allowGeminiFallback, setAllowGeminiFallback] = useState<boolean>(false);
 
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
   const [elapsedSeconds, setElapsedSeconds] = useState<number>(0);
@@ -549,6 +554,9 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
       }
       if (activeModelMeta.supportsResolution) {
         payload.resolution = resolution;
+      }
+      if (selectedProvider === 'cloudflare' && allowGeminiFallback) {
+        payload.allowGeminiFallback = true;
       }
       if (mode === 'edit' && referenceImageData) {
         payload.referenceImageData = referenceImageData;
@@ -1057,10 +1065,34 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
             </div>
           </div>
 
+          {/* Explicit Gemini Fallback Opt-In (when Cloudflare is selected and Gemini is available) */}
+          {selectedProvider === 'cloudflare' &&
+            providers.some((p) => p.id === 'gemini' && p.available) && (
+              <label className="flex items-start gap-2.5 p-3 rounded-2xl bg-[#090a0f]/90 border border-[#232738] text-xs text-gray-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={allowGeminiFallback}
+                  onChange={(e) => setAllowGeminiFallback(e.target.checked)}
+                  className="mt-0.5 accent-purple-500 cursor-pointer"
+                />
+                <span className="leading-snug">
+                  <strong className="text-white block">Allow Gemini fallback if Cloudflare fails</strong>
+                  <span className="text-[11px] text-gray-400">
+                    Disabled by default. Enable only if you want Gemini Nano Banana to retry automatically when Cloudflare fails.
+                  </span>
+                </span>
+              </label>
+            )}
+
           {/* Aspect Ratio */}
           <div className="space-y-2">
-            <div className="text-xs font-bold uppercase tracking-wider text-purple-300">
-              Aspect Ratio
+            <div className="flex items-center justify-between gap-2 text-xs font-bold uppercase tracking-wider text-purple-300">
+              <span>Aspect Ratio</span>
+              {activeModelMeta.supportsDimensions === false && (
+                <span className="text-[10px] font-normal normal-case text-amber-300">
+                  Fixed model output size (dimensions omitted per schema)
+                </span>
+              )}
             </div>
             <div className="grid grid-cols-4 gap-2">
               {activeModelMeta.aspectRatios.map((ratio) => {

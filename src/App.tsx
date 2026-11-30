@@ -183,7 +183,7 @@ import {
   retrieveRelevantMemories,
 } from './utils/powerMemory';
 
-type AppTab = BottomNavTab | 'admin';
+type AppTab = BottomNavTab | 'admin' | 'transfer';
 
 function playSoftNotificationChime() {
   try {
@@ -2037,6 +2037,10 @@ export default function App() {
     setSessions(updatedSessions);
     saveStoredSessions(updatedSessions, user.id);
 
+    if (user.isLoggedIn) {
+      void saveConversationAndMessagesToFirestore(user.id, updatedSession).catch(() => {});
+    }
+
     if (params.isVoice && params.text) {
       addVoiceHistoryEntry(
         {
@@ -2050,7 +2054,7 @@ export default function App() {
 
     setIsLoading(true);
     const startTime = Date.now();
-    const modelMsgId = `mod-${Date.now()}`;
+    const modelMsgId = `mod-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     let reply = '';
     const activeProviderId: AIProviderId = normalizeAIProviderId(settingsRef.current.aiProvider);
     const activeRequestedModel =
@@ -2076,6 +2080,7 @@ export default function App() {
         timestamp: Date.now(),
         provider: activeProviderId,
         modelUsed: 'power-memory',
+        status: 'completed',
         isOffline: !isOnline,
         latencyMs: Math.max(10, Date.now() - startTime),
       };
@@ -2181,17 +2186,18 @@ export default function App() {
           }).formattedContext
         : [];
 
+    let modelUsed: string | undefined = activeRequestedModel;
+    let actualProviderUsed: AIProviderId = activeProviderId;
+    let failoverOccurred = false;
+    let fallbackFromProvider: AIProviderId | undefined = undefined;
+
     try {
       let translation = '';
       let detectedLanguage = 'en';
       let sentiment: 'positive' | 'curious' | 'inquiry' | 'urgent' | 'neutral' = 'positive';
       let suggestedQuestions: string[] = [];
       let geotagInsights: string | undefined = undefined;
-      let modelUsed: string | undefined = activeRequestedModel;
       let latencyMs = 280;
-      let actualProviderUsed: AIProviderId = activeProviderId;
-      let failoverOccurred = false;
-      let fallbackFromProvider: AIProviderId | undefined = undefined;
 
       const shouldStream =
         isOnline &&
@@ -2616,6 +2622,7 @@ export default function App() {
         provider: actualProviderUsed,
         modelUsed,
         ...(failoverOccurred ? { failoverOccurred: true, fallbackFromProvider } : {}),
+        status: 'completed',
         timestamp: Date.now(),
         isOffline: !isOnline,
         isStreaming: false,
@@ -2948,6 +2955,10 @@ export default function App() {
             role: 'model',
             senderName: 'Aadesh AI',
             content: `${reply.trim()}\n\n*(Response stopped)*`,
+            provider: actualProviderUsed,
+            modelUsed: modelUsed || activeRequestedModel,
+            ...(failoverOccurred ? { failoverOccurred: true, fallbackFromProvider } : {}),
+            status: 'stopped',
             timestamp: Date.now(),
             isStreaming: false,
             latencyMs: Date.now() - startTime,
@@ -3002,18 +3013,24 @@ export default function App() {
         error: errMsg,
       }));
       const modelErrorMsg: ChatMessage = {
-        id: `mod-err-${Date.now()}`,
+        id: `mod-err-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         role: 'model',
+        senderName: 'Aadesh AI',
         content: err?.message || 'Unable to reach this AI provider right now. Check provider status or switch models.',
-        provider: activeProviderId,
-        modelUsed: activeRequestedModel,
+        provider: actualProviderUsed || activeProviderId,
+        modelUsed: modelUsed || activeRequestedModel,
+        ...(failoverOccurred ? { failoverOccurred: true, fallbackFromProvider } : {}),
         timestamp: Date.now(),
         sentiment: 'urgent',
         isError: true,
+        errorMessage: errMsg.slice(0, 950),
+        status: 'failed',
+        latencyMs: Date.now() - startTime,
         isStreaming: false,
       };
       const finalSession: ChatSession = {
         ...updatedSession,
+        updatedAt: Date.now(),
         messages: [...updatedMessages, modelErrorMsg],
       };
       setSessions((prev) => {
@@ -3746,6 +3763,23 @@ export default function App() {
         isNetworkOnline={isOnline}
         testingProviderId={testingProviderId}
         aiResponseLanguage={settings.aiResponseLanguage || settings.defaultTargetLanguage || 'en'}
+        secondaryLanguage={settings.translationLanguage || 'ne'}
+        onToggleLanguage={() => {
+          const current = (settings.aiResponseLanguage || settings.defaultTargetLanguage || 'en').toLowerCase();
+          const next = current === 'en' ? (settings.translationLanguage || 'ne') : 'en';
+          handleUpdateSettings({
+            aiResponseLanguage: next,
+            defaultTargetLanguage: next,
+            uiLanguage: next,
+          });
+        }}
+        onSelectLanguage={(code) => {
+          handleUpdateSettings({
+            aiResponseLanguage: code,
+            defaultTargetLanguage: code,
+            uiLanguage: code,
+          });
+        }}
         onRetryHealth={() => {
           void checkAIHealth(true);
           void fetchProvidersStatus(true);
@@ -4109,7 +4143,6 @@ export default function App() {
         }}
         onLogoClick={() => setActiveTab('chat')}
         isKeyboardOpen={isKeyboardOpen}
-        isOwner={isOwner}
       />
 
       {/* FULL ADVANCED SETTINGS & EXPORT BACKUP MODAL */}

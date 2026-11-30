@@ -66,6 +66,28 @@ import {
   checkAndRecordIdempotency,
   getDailyQuotaStatus,
 } from './server/aiQuotaService';
+import {
+  assessServerVoiceCapabilities,
+  discoverGeminiAudioModels,
+  generateGeminiVoiceAudio,
+} from './server/voiceService';
+import {
+  extractGroundingSources,
+  resolveChatCapabilityConfig,
+} from './server/chatCapabilities';
+import {
+  analyzeImagesStructured,
+  validateUploadedImages,
+} from './server/imageAnalysisService';
+import {
+  generateAstrologyReading,
+  generateStructuredRecommendation,
+} from './server/advisoryService';
+import {
+  getAllDiagnosticsSummary,
+  isValidDiagnosticServiceId,
+  runOwnerServiceDiagnosticTest,
+} from './server/diagnosticsService';
 
 dotenv.config();
 
@@ -1763,6 +1785,7 @@ async function getCloudflareProviderStatus(
     status = 'configured';
   }
 
+  const cfPerf = getLatestCloudflarePerformance();
   return {
     id: 'cloudflare',
     name: meta.name,
@@ -1780,6 +1803,7 @@ async function getCloudflareProviderStatus(
     freeModelsCount: catalog.models.filter((m) => m.isFree).length,
     paidModelsCount: catalog.paidModelsCount,
     latencyMs: verification?.latencyMs ?? catalog.latencyMs,
+    ...(cfPerf ? { latencyBreakdown: cfPerf } : {}),
     checkedAt: checkedAtIso,
     ...(errorMsg ? { error: errorMsg } : {}),
     errorLog: [...providerErrorLogs.cloudflare],
@@ -2173,6 +2197,7 @@ app.get('/api/health', async (req: Request, res: Response): Promise<void> => {
         | 'enabled'
         | 'allowPaidModels'
         | 'dailyUsage'
+        | 'latencyBreakdown'
       >
     > = {
       gemini: {
@@ -2710,6 +2735,8 @@ app.post('/api/chat', requireAuthenticatedUser, async (req: Request, res: Respon
       userLanguage = 'en',
       voicePersona = 'friendly',
       responseMode = 'balanced',
+      capability = 'normal',
+      astrologySystem = 'vedic',
       location,
       memoryContext,
     } = req.body;
@@ -2731,6 +2758,13 @@ app.post('/api/chat', requireAuthenticatedUser, async (req: Request, res: Respon
     const personaInstruction = PERSONA_TONES[voicePersona] || PERSONA_TONES.friendly;
     const memoryBlock = buildMemoryBlock(memoryContext);
     const isVoiceRequest = Boolean(req.body.isVoice);
+    const capabilityConfig = resolveChatCapabilityConfig({
+      capability,
+      requestedModel,
+      astrologySystem,
+      targetLangName,
+      locationName: location?.name,
+    });
     const modeDirective =
       isVoiceRequest
         ? 'RESPONSE MODE (VOICE ASSISTANT FAST): Provide a concise, clear, natural spoken response (1 to 3 short sentences max) that can be read aloud fast within 1-2 seconds. Do not use code blocks, large tables, or long lists.'
@@ -2748,7 +2782,7 @@ app.post('/api/chat', requireAuthenticatedUser, async (req: Request, res: Respon
 Provide accurate, natural, helpful answers including step-by-step explanations, programming assistance with clean markdown code blocks, study guidance, multilingual help, and image analysis.
 ${strictLanguageInstruction}
 ${modeDirective}
-
+${capabilityConfig.capabilityInstruction ? `\n${capabilityConfig.capabilityInstruction}\n` : ''}
 SUGGESTION RULE: For "suggestedQuestions", provide 3 short, context-aware follow-up action buttons tailored to this conversation (e.g., "Explain in more detail", "Give an example", "Summarize", or a specific follow-up).
 
 User UI language: ${userLangName} (${userLanguage}).
@@ -2903,6 +2937,9 @@ Return valid JSON matching this schema:
             isLiveAI: true,
             provider: 'cloudflare',
             modelUsed: cfResult.modelUsed,
+            capability: capabilityConfig.capability,
+            generatedAt: new Date().toISOString(),
+            status: 'completed',
             ...(isFailover
               ? {
                   failoverOccurred: true,
@@ -3054,6 +3091,9 @@ Return valid JSON matching this schema:
             isLiveAI: true,
             provider: activeProviderToTry,
             modelUsed,
+            capability: capabilityConfig.capability,
+            generatedAt: new Date().toISOString(),
+            status: 'completed',
             ...(isFailover
               ? {
                   failoverOccurred: true,
@@ -3153,17 +3193,21 @@ Return valid JSON matching this schema:
         const chatThinkingLevel =
           isVoiceRequest || responseMode === 'fast'
             ? ThinkingLevel.MINIMAL
+            : capabilityConfig.capability === 'think_deeper'
+            ? ThinkingLevel.HIGH
             : responseMode === 'detailed'
             ? ThinkingLevel.MEDIUM
-            : ThinkingLevel.MINIMAL;
+            : capabilityConfig.preferredThinkingLevel;
 
         const targetGeminiModel =
           activeProviderToTry === requestedProvider && requestedModel
             ? requestedModel
-            : process.env.GEMINI_MODEL || GEMINI_RELIABLE_OVERLOAD_MODEL;
+            : capabilityConfig.preferredGeminiModel ||
+              process.env.GEMINI_MODEL ||
+              GEMINI_RELIABLE_OVERLOAD_MODEL;
         const configuredModel = sanitizeModelName(targetGeminiModel);
         const chatController = new AbortController();
-        const chatTimer = setTimeout(() => chatController.abort(), 20000);
+        const chatTimer = setTimeout(() => chatController.abort(), 24000);
         req.on('close', () => chatController.abort());
 
         const schemaProperties: Record<string, any> = {
@@ -3198,21 +3242,29 @@ Return valid JSON matching this schema:
           requiredFields.push('translation');
         }
 
+        // CRITICAL GEMINI SDK RULE: Never combine tools: [{ googleSearch: {} }] with responseMimeType/responseSchema
         const executeChatWithModel = (targetModel: string) =>
           ai.models.generateContent({
             model: targetModel,
             contents,
-            config: {
-              systemInstruction,
-              ...getGeminiThinkingConfig(targetModel, chatThinkingLevel),
-              abortSignal: chatController.signal,
-              responseMimeType: 'application/json',
-              responseSchema: {
-                type: Type.OBJECT,
-                properties: schemaProperties,
-                required: requiredFields,
-              },
-            },
+            config: capabilityConfig.useGoogleSearch
+              ? {
+                  systemInstruction,
+                  ...getGeminiThinkingConfig(targetModel, chatThinkingLevel),
+                  tools: [{ googleSearch: {} }],
+                  abortSignal: chatController.signal,
+                }
+              : {
+                  systemInstruction,
+                  ...getGeminiThinkingConfig(targetModel, chatThinkingLevel),
+                  abortSignal: chatController.signal,
+                  responseMimeType: 'application/json',
+                  responseSchema: {
+                    type: Type.OBJECT,
+                    properties: schemaProperties,
+                    required: requiredFields,
+                  },
+                },
           });
 
         let modelUsed = configuredModel;
@@ -3258,6 +3310,9 @@ Return valid JSON matching this schema:
 
         const latencyMs = Date.now() - startTime;
         const rawText = response.text || '';
+        const groundingSources = capabilityConfig.useGoogleSearch
+          ? extractGroundingSources(response)
+          : [];
         recordProviderGenerationResult('gemini', {
           verified: true,
           model: modelUsed,
@@ -3282,9 +3337,11 @@ Return valid JSON matching this schema:
         }
 
         let parsed: Record<string, any> = {};
-        try {
-          parsed = extractJsonText(rawText);
-        } catch {}
+        if (!capabilityConfig.useGoogleSearch) {
+          try {
+            parsed = extractJsonText(rawText);
+          } catch {}
+        }
 
         res.json({
           reply: parsed.reply || rawText,
@@ -3296,10 +3353,14 @@ Return valid JSON matching this schema:
               ? parsed.suggestedQuestions
               : ['Explain in more detail', 'Give a practical example', 'Summarize the key points'],
           geotagInsights: parsed.geotagInsights || undefined,
+          ...(groundingSources.length > 0 ? { sources: groundingSources } : {}),
           latencyMs,
           isLiveAI: true,
           provider: 'gemini',
           modelUsed,
+          capability: capabilityConfig.capability,
+          generatedAt: new Date().toISOString(),
+          status: 'completed',
           ...(isFailover
             ? {
                 failoverOccurred: true,
@@ -3427,6 +3488,8 @@ app.post('/api/chat/stream', requireAuthenticatedUser, async (req: Request, res:
       userLanguage = 'en',
       voicePersona = 'friendly',
       responseMode = 'balanced',
+      capability = 'normal',
+      astrologySystem = 'vedic',
       location,
       memoryContext,
     } = req.body;
@@ -3441,6 +3504,13 @@ app.post('/api/chat/stream', requireAuthenticatedUser, async (req: Request, res:
     const personaInstruction = PERSONA_TONES[voicePersona] || PERSONA_TONES.friendly;
     const memoryBlock = buildMemoryBlock(memoryContext);
     const isVoiceRequest = Boolean(req.body.isVoice);
+    const streamCapabilityConfig = resolveChatCapabilityConfig({
+      capability,
+      requestedModel,
+      astrologySystem,
+      targetLangName,
+      locationName: location?.name,
+    });
     const modeDirective =
       isVoiceRequest
         ? 'Mode: VOICE ASSISTANT FAST. Provide a short, direct spoken answer (1-3 sentences max) ready for instant speech synthesis. Avoid code blocks and markdown tables.'
@@ -3458,6 +3528,7 @@ app.post('/api/chat/stream', requireAuthenticatedUser, async (req: Request, res:
 Answer naturally and clearly in clean Markdown.
 ${strictLanguageInstruction}
 ${modeDirective}
+${streamCapabilityConfig.capabilityInstruction ? `\n${streamCapabilityConfig.capabilityInstruction}\n` : ''}
 User UI language: ${userLangName} (${userLanguage}).
 Primary AI response language: ${targetLangName} (${effectiveResponseLang}).
 ${location?.name ? `Location context: ${location.name}.` : ''}
@@ -3616,6 +3687,9 @@ Tone: ${personaInstruction}${memoryBlock}`;
               done: true,
               modelUsed,
               provider: 'cloudflare',
+              capability: streamCapabilityConfig.capability,
+              generatedAt: new Date().toISOString(),
+              status: 'completed',
               ...(isFailover
                 ? {
                     failoverOccurred: true,
@@ -3772,6 +3846,9 @@ Tone: ${personaInstruction}${memoryBlock}`;
               done: true,
               modelUsed,
               provider: activeProviderToTry,
+              capability: streamCapabilityConfig.capability,
+              generatedAt: new Date().toISOString(),
+              status: 'completed',
               ...(isFailover
                 ? {
                     failoverOccurred: true,
@@ -3863,7 +3940,9 @@ Tone: ${personaInstruction}${memoryBlock}`;
       }
 
       const streamThinkingLevel =
-        isVoiceRequest || responseMode === 'fast'
+        streamCapabilityConfig.preferredThinkingLevel
+          ? streamCapabilityConfig.preferredThinkingLevel
+          : isVoiceRequest || responseMode === 'fast'
           ? ThinkingLevel.MINIMAL
           : responseMode === 'detailed'
           ? ThinkingLevel.MEDIUM
@@ -3871,7 +3950,9 @@ Tone: ${personaInstruction}${memoryBlock}`;
       const targetGemModel =
         activeProviderToTry === requestedProvider && requestedModel
           ? requestedModel
-          : process.env.GEMINI_MODEL || GEMINI_RELIABLE_OVERLOAD_MODEL;
+          : streamCapabilityConfig.preferredGeminiModel ||
+            process.env.GEMINI_MODEL ||
+            GEMINI_RELIABLE_OVERLOAD_MODEL;
       const configuredModel = sanitizeModelName(targetGemModel);
       const streamAbortController = new AbortController();
       const streamTimer = setTimeout(() => streamAbortController.abort(), 25000);
@@ -3886,19 +3967,34 @@ Tone: ${personaInstruction}${memoryBlock}`;
       let fallbackFromModel: string | undefined = undefined;
       let fallbackReason: 'quota' | 'overload' | undefined = undefined;
       let sentFailoverNoticeInStream = false;
+      let streamGroundingSources: Array<{ title: string; url: string }> = [];
 
       const runStreamWithModel = async (targetModel: string) => {
+        const streamConfig: Record<string, any> = {
+          systemInstruction,
+          ...getGeminiThinkingConfig(targetModel, streamThinkingLevel),
+          abortSignal: streamAbortController.signal,
+        };
+        if (streamCapabilityConfig.useGoogleSearch) {
+          streamConfig.tools = [{ googleSearch: {} }];
+        }
         const stream = await ai.models.generateContentStream({
           model: targetModel,
           contents,
-          config: {
-            systemInstruction,
-            ...getGeminiThinkingConfig(targetModel, streamThinkingLevel),
-            abortSignal: streamAbortController.signal,
-          },
+          config: streamConfig,
         });
         for await (const chunk of stream) {
           if (clientAborted) break;
+          const chunkSources = extractGroundingSources(chunk);
+          if (chunkSources.length > 0) {
+            const seen = new Set(streamGroundingSources.map((s) => s.url));
+            for (const src of chunkSources) {
+              if (!seen.has(src.uri)) {
+                seen.add(src.uri);
+                streamGroundingSources.push({ title: src.title, url: src.uri });
+              }
+            }
+          }
           const text = chunk.text || '';
           if (text) {
             ensureSseHeaders();
@@ -4004,6 +4100,10 @@ Tone: ${personaInstruction}${memoryBlock}`;
             done: true,
             modelUsed: usedModel,
             provider: 'gemini',
+            capability: streamCapabilityConfig.capability,
+            generatedAt: new Date().toISOString(),
+            status: 'completed',
+            ...(streamGroundingSources.length > 0 ? { sources: streamGroundingSources } : {}),
             ...(isFailover
               ? {
                   failoverOccurred: true,
@@ -4996,6 +5096,72 @@ app.post('/api/admin/owner/cloudflare/test', requireAadeshAdmin, async (req: Req
   });
 });
 
+// Phase 5: Owner-only live service diagnostics summary (never auto-runs generation)
+app.get('/api/admin/diagnostics', requireAadeshAdmin, (_req: Request, res: Response): void => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  const candidates = getCandidateModels();
+  const summary = getAllDiagnosticsSummary({
+    chatModel: candidates[0],
+    imageModel: 'gemini-3.1-flash-lite-image',
+  });
+  res.json({
+    ok: true,
+    authorized: true,
+    ...summary,
+  });
+});
+
+// Phase 5: Owner-only on-demand test trigger for each diagnostic service card
+app.post(
+  '/api/admin/owner/diagnostics/:service/test',
+  requireAadeshAdmin,
+  async (req: Request, res: Response): Promise<void> => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    const serviceParam = String(req.params.service || '').trim();
+    if (!isValidDiagnosticServiceId(serviceParam)) {
+      res.status(400).json({
+        ok: false,
+        code: 'INVALID_DIAGNOSTIC_SERVICE',
+        error: `Unsupported diagnostic service "${serviceParam}".`,
+      });
+      return;
+    }
+
+    const ai = getGeminiClient();
+    const candidates = getCandidateModels();
+    const card = await runOwnerServiceDiagnosticTest(serviceParam, {
+      ai,
+      chatModel: candidates[0],
+      getThinkingConfig: (m) => getGeminiThinkingConfig(m, ThinkingLevel.MINIMAL),
+      verifyRasterImageFn: async (gemAi) => {
+        const resImg = await generateRasterImageWithGemini({
+          ai: gemAi,
+          prompt: 'Minimal clean purple circle emblem on dark background',
+          style: 'Digital Art',
+          aspectRatio: '1:1',
+          model: 'gemini-3.1-flash-lite-image',
+          mode: 'generate',
+          allowVectorFallback: false,
+        });
+        return {
+          ok: resImg.ok,
+          modelUsed: resImg.ok ? resImg.modelUsed : 'gemini-3.1-flash-lite-image',
+          imageDataUrl: resImg.ok ? resImg.imageDataUrl : undefined,
+          error: resImg.ok ? undefined : resImg.error,
+          latencyMs: resImg.latencyMs,
+        };
+      },
+    });
+
+    res.status(card.status === 'connected' ? 200 : 502).json({
+      ok: card.status === 'connected',
+      authorized: true,
+      card,
+      summary: getAllDiagnosticsSummary({ chatModel: candidates[0] }),
+    });
+  }
+);
+
 app.get('/api/admin/backup', async (req: Request, res: Response): Promise<void> => {
   const result = await verifyOwnerFromRequest(req);
   if (!result.ok) {
@@ -5177,20 +5343,42 @@ app.get(
     const authUser = (req as Request & { authUser?: AuthenticatedFirebaseUser }).authUser!;
     try {
       const reason = typeof req.query.reason === 'string' ? req.query.reason : undefined;
+      const limitParam = req.query.limit !== undefined ? Number(req.query.limit) : undefined;
+      const cursorParam = typeof req.query.cursor === 'string' ? req.query.cursor : undefined;
+      const consentConfirmed =
+        req.query.consentConfirmed === 'true' || req.query.consentConfirmed === '1';
+
       const result = await inspectUserConversationMessagesAudit({
         rawUid: String(req.params.uid || ''),
         rawConversationId: String(req.params.convId || ''),
         actor: { uid: authUser.uid, email: authUser.email },
         reason,
+        limit: limitParam,
+        cursor: cursorParam,
+        consentConfirmed,
       });
       res.json({
         ok: true,
         authorized: true,
         messages: result.messages,
+        totalCount: result.totalCount,
+        returnedCount: result.returnedCount,
+        hasMore: result.hasMore,
+        nextCursor: result.nextCursor,
+        consentVerified: result.consentVerified,
+        supportConsent: result.supportConsent,
         auditLog: result.auditLog,
         timestamp: new Date().toISOString(),
       });
     } catch (err: any) {
+      if (err?.statusCode === 403) {
+        res.status(403).json({
+          ok: false,
+          code: err?.code || 'SUPPORT_CONSENT_REQUIRED',
+          error: err.message,
+        });
+        return;
+      }
       if (err?.statusCode === 400 || err?.message?.includes('Invalid Firebase UID')) {
         res.status(400).json({ ok: false, code: 'VALIDATION_ERROR', error: err.message });
         return;
@@ -5690,30 +5878,59 @@ app.get('/api/images/models', requireAuthenticatedUser, async (req: Request, res
   const uid = (req as Request & { authUser?: AuthenticatedFirebaseUser }).authUser?.uid || 'anonymous';
   const hasGeminiKey = Boolean(getGeminiClient());
   const allowPaidPro = process.env.GEMINI_ALLOW_PAID_IMAGE === 'true';
+  const cfCredsAndEnabled = isCloudflareConfiguredAndEnabled();
 
-  const [cfCatalog, quotas] = await Promise.all([
-    fetchCloudflareImageCatalogCached().catch(() => ({
-      ok: false as const,
-      models: [],
-      textToImageModels: [],
-      imageToImageModels: [],
-      videoModels: [],
-      totalScanned: 0,
-      rateLimited: false,
-      latencyMs: 0,
-      code: 'PROVIDER_ERROR',
-      error: 'Unable to check Cloudflare image catalog.',
-    })),
+  const [cfCatalog, cfDailyUsage, quotas] = await Promise.all([
+    cfCredsAndEnabled
+      ? fetchCloudflareImageCatalogCached().catch(() => ({
+          ok: false as const,
+          models: [],
+          textToImageModels: [],
+          imageToImageModels: [],
+          videoModels: [],
+          totalScanned: 0,
+          rateLimited: false,
+          latencyMs: 0,
+          code: 'PROVIDER_ERROR',
+          error: 'Unable to check Cloudflare image catalog.',
+        }))
+      : Promise.resolve({
+          ok: false as const,
+          models: [],
+          textToImageModels: [],
+          imageToImageModels: [],
+          videoModels: [],
+          totalScanned: 0,
+          rateLimited: false,
+          latencyMs: 0,
+          code: getCloudflareConfig().enabled ? 'MISSING_CREDENTIALS' : 'PROVIDER_DISABLED',
+          error: getCloudflareConfig().enabled
+            ? 'Cloudflare credentials (CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_API_TOKEN) are not configured on the server.'
+            : 'Cloudflare Workers AI is disabled via CLOUDFLARE_ENABLED=false.',
+        }),
+    cfCredsAndEnabled ? getCloudflareDailyUsageAsync().catch(() => getCloudflareDailyUsage()) : Promise.resolve(getCloudflareDailyUsage()),
     fetchUserImageQuotas(uid),
   ]);
 
-  const cfGenAvailable = cfCatalog.ok && cfCatalog.textToImageModels.length > 0;
-  const cfEditAvailable = cfCatalog.ok && cfCatalog.imageToImageModels.length > 0;
+  const compatibleCfGenModels = cfCatalog.ok
+    ? cfCatalog.textToImageModels.filter((m) => m.schemaSupported !== false)
+    : [];
+  const compatibleCfEditModels = cfCatalog.ok
+    ? cfCatalog.imageToImageModels.filter((m) => m.schemaSupported !== false)
+    : [];
 
-  const cfUnavailableReason = !cfCatalog.ok
+  const cfQuotaAvailable = cfDailyUsage.remaining > 0;
+  const cfGenAvailable = cfCredsAndEnabled && cfCatalog.ok && cfQuotaAvailable && compatibleCfGenModels.length > 0;
+  const cfEditAvailable = cfCredsAndEnabled && cfCatalog.ok && cfQuotaAvailable && compatibleCfEditModels.length > 0;
+
+  const cfUnavailableReason = !cfCredsAndEnabled
     ? cfCatalog.error
-    : cfCatalog.textToImageModels.length === 0
-    ? 'No free/verified text-to-image model found in Cloudflare live catalog.'
+    : !cfCatalog.ok
+    ? cfCatalog.error
+    : !cfQuotaAvailable
+    ? `Cloudflare daily request quota reached (${cfDailyUsage.used}/${cfDailyUsage.limit}).`
+    : compatibleCfGenModels.length === 0
+    ? 'No schema-compatible text-to-image model found in Cloudflare live catalog.'
     : undefined;
 
   const providers = [
@@ -5724,6 +5941,7 @@ app.get('/api/images/models', requireAuthenticatedUser, async (req: Request, res
       supportsGeneration: cfGenAvailable,
       supportsEditing: cfEditAvailable,
       requiresPaidAuth: false,
+      dailyUsage: cfDailyUsage,
       unavailableReason: cfUnavailableReason,
     },
     {
@@ -5750,7 +5968,7 @@ app.get('/api/images/models', requireAuthenticatedUser, async (req: Request, res
     },
   ];
 
-  const cfModels = (cfCatalog.ok ? [...cfCatalog.textToImageModels, ...cfCatalog.imageToImageModels] : [])
+  const cfModels = (cfCatalog.ok ? [...compatibleCfGenModels, ...compatibleCfEditModels] : [])
     .filter((m, idx, arr) => arr.findIndex((x) => x.id === m.id) === idx)
     .map((m) => ({
       id: m.id,
@@ -5760,15 +5978,22 @@ app.get('/api/images/models', requireAuthenticatedUser, async (req: Request, res
       aspectRatios: m.aspectRatios,
       resolutions: [] as string[],
       supportsResolution: false,
+      supportsDimensions: m.supportsDimensions,
       supportsGeneration: m.capabilities.includes('text-to-image'),
       supportsEditing: m.capabilities.includes('image-to-image'),
       supportsNegativePrompt: m.supportsNegativePrompt,
+      inputEncoding: m.inputEncoding,
+      allowedProperties: m.allowedProperties,
+      schemaSupported: m.schemaSupported,
       requiresPaidAuth: m.isPaidBlockedByDefault,
-      available: true,
+      available: cfCredsAndEnabled && cfQuotaAvailable && m.schemaSupported !== false,
     }));
 
   const geminiModels = Object.values(IMAGE_MODEL_CAPABILITIES).map((m) => ({
     ...m,
+    supportsDimensions: true,
+    inputEncoding: 'json' as const,
+    schemaSupported: true,
     available:
       m.provider === 'gemini-pro'
         ? hasGeminiKey && allowPaidPro
@@ -5778,7 +6003,7 @@ app.get('/api/images/models', requireAuthenticatedUser, async (req: Request, res
   const allModels = [...cfModels, ...geminiModels];
   const defaultProvider = cfGenAvailable ? 'cloudflare' : 'gemini';
   const defaultModel = cfGenAvailable
-    ? cfCatalog.textToImageModels[0].id
+    ? compatibleCfGenModels[0].id
     : 'gemini-3.1-flash-lite-image';
 
   res.json({
@@ -5803,6 +6028,10 @@ app.post('/api/images/generate', requireAuthenticatedUser, async (req: Request, 
   const requestedProvider = typeof req.body?.provider === 'string' ? req.body.provider.trim() : '';
   const referenceImageData = typeof req.body?.referenceImageData === 'string' ? req.body.referenceImageData : undefined;
   const referenceImageMimeType = typeof req.body?.referenceImageMimeType === 'string' ? req.body.referenceImageMimeType : 'image/jpeg';
+  const allowGeminiFallback = req.body?.allowGeminiFallback === true;
+  const steps = typeof req.body?.steps === 'number' && Number.isFinite(req.body.steps) ? req.body.steps : undefined;
+  const seed = typeof req.body?.seed === 'number' && Number.isFinite(req.body.seed) ? req.body.seed : undefined;
+  const guidance = typeof req.body?.guidance === 'number' && Number.isFinite(req.body.guidance) ? req.body.guidance : undefined;
   const idempotencyKey = typeof req.body?.idempotencyKey === 'string' ? req.body.idempotencyKey.trim() : undefined;
 
   if (!prompt) {
@@ -5853,27 +6082,58 @@ app.post('/api/images/generate', requireAuthenticatedUser, async (req: Request, 
           { scope: quotaScope, limit: quotaLimit, releaseOnFailure: true },
           async () => {
             if (inferredProvider === 'cloudflare') {
-              const cfRes = await callCloudflareImageGeneration({
-                prompt,
-                negativePrompt,
-                aspectRatio,
-                mode,
-                referenceImageData,
-                requestedModel: requestedModel || undefined,
-                res,
-              });
-              return {
-                ok: true as const,
-                status: 200,
-                imageDataUrl: cfRes.imageDataUrl,
-                mimeType: cfRes.mimeType,
-                providerUsed: 'cloudflare',
-                modelUsed: cfRes.modelUsed,
-                mode,
-                aspectRatio: cfRes.aspectRatio,
-                style: style || 'Realistic',
-                latencyMs: Date.now() - startTime,
-              };
+              try {
+                const cfRes = await callCloudflareImageGeneration({
+                  prompt,
+                  negativePrompt,
+                  aspectRatio,
+                  mode,
+                  referenceImageData,
+                  referenceImageMimeType,
+                  steps,
+                  seed,
+                  guidance,
+                  requestedModel: requestedModel || undefined,
+                  res,
+                });
+                return {
+                  ok: true as const,
+                  status: 200,
+                  imageDataUrl: cfRes.imageDataUrl,
+                  mimeType: cfRes.mimeType,
+                  providerUsed: 'cloudflare',
+                  modelUsed: cfRes.modelUsed,
+                  mode,
+                  aspectRatio: cfRes.aspectRatio,
+                  style: style || 'Realistic',
+                  encodingUsed: cfRes.encodingUsed,
+                  usedProperties: cfRes.usedProperties,
+                  latencyMs: Date.now() - startTime,
+                };
+              } catch (cfErr: any) {
+                const ai = allowGeminiFallback ? getGeminiClient() : null;
+                if (allowGeminiFallback && ai) {
+                  const gemFallback = await generateRasterImageWithGemini({
+                    ai,
+                    prompt,
+                    style,
+                    aspectRatio,
+                    resolution,
+                    model: 'gemini-3.1-flash-lite-image',
+                    mode,
+                    referenceImageData,
+                    referenceImageMimeType,
+                    allowVectorFallback: false,
+                  });
+                  if (gemFallback.ok) {
+                    return {
+                      ...gemFallback,
+                      fallbackNotice: `Cloudflare image request failed (${sanitizeErrorMessage(cfErr?.message || 'Unavailable')}). Used explicitly permitted Gemini fallback.`,
+                    };
+                  }
+                }
+                throw cfErr;
+              }
             }
 
             const ai = getGeminiClient();
@@ -5908,6 +6168,8 @@ app.post('/api/images/generate', requireAuthenticatedUser, async (req: Request, 
         const quotas = await fetchUserImageQuotas(uid);
         return {
           ...reserved.result,
+          generatedAt: new Date().toISOString(),
+          status: 'completed',
           quotas,
         };
       }
@@ -6673,8 +6935,19 @@ app.post('/api/voice/transcribe', requireAuthenticatedUser, async (req: Request,
   }
 });
 
-// 11C. GEMINI NEURAL TEXT-TO-SPEECH & AI VOICE GENERATOR ENDPOINT
-const ALLOWED_GEMINI_VOICES = new Set(['Kore', 'Puck', 'Charon', 'Fenrir', 'Zephyr']);
+// 11C. VOICE CAPABILITIES & GEMINI NEURAL TEXT-TO-SPEECH ENDPOINT (Phases 1 & 2)
+app.get('/api/voice/capabilities', requireAuthenticatedUser, async (_req: Request, res: Response): Promise<void> => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  const ai = getGeminiClient();
+  const discoveredModels = ai ? await discoverGeminiAudioModels(ai).catch(() => []) : [];
+  res.json({
+    ok: true,
+    ...assessServerVoiceCapabilities({
+      hasGeminiKey: Boolean(ai),
+      discoveredModels,
+    }),
+  });
+});
 
 app.post('/api/voice/tts', requireAuthenticatedUser, async (req: Request, res: Response): Promise<void> => {
   const startTime = Date.now();
@@ -6683,88 +6956,181 @@ app.post('/api/voice/tts', requireAuthenticatedUser, async (req: Request, res: R
       text = '',
       voiceName = 'Kore',
       style = '',
-      model = 'gemini-3.8-flash-lite-tts',
+      model = '',
+      languageCode = 'en',
       languageName = '',
-    } = req.body;
+      speed = 1.0,
+    } = req.body || {};
 
     const cleanText = String(text || '').trim();
     if (!cleanText) {
-      res.status(400).json({ error: 'Please enter text to generate AI voice audio.' });
+      res.status(400).json({
+        ok: false,
+        error: 'Please enter text to generate AI voice audio.',
+        fallbackAvailable: true,
+      });
       return;
     }
 
     const ai = getGeminiClient();
     if (!ai) {
       res.status(400).json({
+        ok: false,
+        code: 'MISSING_API_KEY',
         error: 'Gemini API key is not configured for AI Voice Generation.',
         fallbackAvailable: true,
-      });
-      return;
-    }
-
-    const selectedVoice = ALLOWED_GEMINI_VOICES.has(voiceName) ? voiceName : 'Kore';
-    const ttsModel =
-      model === 'gemini-3.8-flash-tts' ? 'gemini-3.8-flash-tts' : 'gemini-3.8-flash-lite-tts';
-    const cleanStyle = String(style || '').trim().slice(0, 180);
-    const effectiveStyle = [
-      cleanStyle,
-      languageName ? `Natural pronunciation in ${String(languageName).slice(0, 40)}` : '',
-    ]
-      .filter(Boolean)
-      .join('. ');
-
-    const partPayload: Record<string, any> = {
-      text: cleanText.slice(0, 3500),
-    };
-    if (effectiveStyle) {
-      partPayload.speechMetadata = { style: effectiveStyle };
-    }
-
-    const response = await withTimeout(
-      ai.models.generateContent({
-        model: ttsModel,
-        contents: [
-          {
-            role: 'user',
-            parts: [partPayload],
-          },
-        ],
-        config: {
-          responseModalities: ['AUDIO'],
-          speechConfig: {
-            voiceConfig: {
-              prebuiltVoiceConfig: { voiceName: selectedVoice },
-            },
-          },
-        },
-      }),
-      22000
-    );
-
-    const inlineAudio = response.candidates?.[0]?.content?.parts?.find(
-      (p: any) => p?.inlineData?.data
-    )?.inlineData;
-
-    if (!inlineAudio?.data) {
-      res.status(502).json({
-        error: 'Gemini TTS did not return audio data for this request. Browser Text-to-Speech fallback is available.',
-        fallbackAvailable: true,
+        nativeNepaliSupported: false,
         latencyMs: Date.now() - startTime,
       });
       return;
     }
 
-    res.json({
-      audioBase64: inlineAudio.data,
-      mimeType: inlineAudio.mimeType || 'audio/wav',
-      voiceName: selectedVoice,
-      modelUsed: ttsModel,
-      latencyMs: Date.now() - startTime,
+    const resolvedLangName =
+      String(languageName || '').trim() || LANGUAGE_NAMES[String(languageCode)] || 'English';
+
+    const ttsOut = await generateGeminiVoiceAudio({
+      ai,
+      text: cleanText,
+      voiceName: String(voiceName || 'Kore'),
+      style: String(style || ''),
+      languageCode: String(languageCode || 'en'),
+      languageName: resolvedLangName,
+      speed: Number(speed) || 1.0,
+      requestedModel: String(model || ''),
     });
+
+    if (!ttsOut.ok) {
+      res.status(ttsOut.httpStatus).json(ttsOut);
+      return;
+    }
+
+    res.json(ttsOut);
   } catch (err: any) {
     res.status(isAuthFailure(err) ? 401 : 502).json({
+      ok: false,
       error: sanitizeErrorMessage(err),
       fallbackAvailable: true,
+      nativeNepaliSupported: false,
+      latencyMs: Date.now() - startTime,
+    });
+  }
+});
+
+// 11D. MULTIMODAL IMAGE READER & 8-MODE STRUCTURED ANALYSIS ENDPOINT (Phases 9 & 10)
+app.post('/api/images/analyze', requireAuthenticatedUser, async (req: Request, res: Response): Promise<void> => {
+  const startTime = Date.now();
+  try {
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(400).json({ ok: false, error: 'Gemini API key is not configured.' });
+      return;
+    }
+
+    const rawImages = Array.isArray(req.body?.images)
+      ? req.body.images
+      : req.body?.imageData
+      ? [{ dataUrl: req.body.imageData, mimeType: req.body.imageMimeType }]
+      : [];
+
+    const validated = validateUploadedImages(rawImages);
+    if (!validated.ok) {
+      res.status(400).json({ ok: false, code: 'INVALID_IMAGE_INPUT', error: validated.error });
+      return;
+    }
+
+    const targetLanguage = String(req.body?.targetLanguage || 'en');
+    const result = await analyzeImagesStructured({
+      ai,
+      images: validated.images,
+      mode: req.body?.mode || 'general',
+      question: typeof req.body?.question === 'string' ? req.body.question : '',
+      attachmentText: typeof req.body?.attachmentText === 'string' ? req.body.attachmentText : '',
+      targetLanguageName: LANGUAGE_NAMES[targetLanguage] || targetLanguage || 'English',
+      history: Array.isArray(req.body?.history) ? req.body.history : [],
+      candidateModels: getCandidateModels(),
+      getThinkingConfig: (m) => getGeminiThinkingConfig(m, ThinkingLevel.LOW),
+    });
+
+    res.json(result);
+  } catch (err: any) {
+    res.status(isAuthFailure(err) ? 401 : 502).json({
+      ok: false,
+      error: sanitizeErrorMessage(err),
+      latencyMs: Date.now() - startTime,
+    });
+  }
+});
+
+// 11E. STRUCTURED RECOMMENDATIONS ENDPOINT (Phase 11 — 7 Categories)
+app.post('/api/recommendations', requireAuthenticatedUser, async (req: Request, res: Response): Promise<void> => {
+  const startTime = Date.now();
+  try {
+    const query = String(req.body?.query || '').trim();
+    if (!query) {
+      res.status(400).json({ ok: false, error: 'Please describe what you want recommendations for.' });
+      return;
+    }
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(400).json({ ok: false, error: 'Gemini API key is not configured.' });
+      return;
+    }
+    const targetLanguage = String(req.body?.targetLanguage || 'en');
+    const result = await generateStructuredRecommendation({
+      ai,
+      category: req.body?.category || 'technology',
+      query,
+      context: typeof req.body?.context === 'string' ? req.body.context : '',
+      targetLanguageName: LANGUAGE_NAMES[targetLanguage] || targetLanguage || 'English',
+      candidateModels: getCandidateModels(),
+      getThinkingConfig: (m) => getGeminiThinkingConfig(m, ThinkingLevel.LOW),
+    });
+    res.json({ ok: true, ...result });
+  } catch (err: any) {
+    res.status(isAuthFailure(err) ? 401 : 502).json({
+      ok: false,
+      error: sanitizeErrorMessage(err),
+      latencyMs: Date.now() - startTime,
+    });
+  }
+});
+
+// 11F. ASTROLOGY ASSISTANT ENDPOINT (Phase 12 — Vedic & Western with Mandatory Disclaimers)
+app.post('/api/astrology', requireAuthenticatedUser, async (req: Request, res: Response): Promise<void> => {
+  const startTime = Date.now();
+  try {
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(400).json({ ok: false, error: 'Gemini API key is not configured.' });
+      return;
+    }
+    const targetLanguage = String(req.body?.targetLanguage || 'en');
+    const result = await generateAstrologyReading({
+      ai,
+      system: req.body?.system || 'vedic',
+      zodiacOrRashi: typeof req.body?.zodiacOrRashi === 'string' ? req.body.zodiacOrRashi : '',
+      timeframe: req.body?.timeframe || 'daily',
+      question: typeof req.body?.question === 'string' ? req.body.question : '',
+      birthDetails:
+        req.body?.birthDetails && typeof req.body.birthDetails === 'object'
+          ? {
+              date: typeof req.body.birthDetails.date === 'string' ? req.body.birthDetails.date : undefined,
+              time: typeof req.body.birthDetails.time === 'string' ? req.body.birthDetails.time : undefined,
+              birthplace:
+                typeof req.body.birthDetails.birthplace === 'string'
+                  ? req.body.birthDetails.birthplace
+                  : undefined,
+            }
+          : undefined,
+      targetLanguageName: LANGUAGE_NAMES[targetLanguage] || targetLanguage || 'English',
+      candidateModels: getCandidateModels(),
+      getThinkingConfig: (m) => getGeminiThinkingConfig(m, ThinkingLevel.LOW),
+    });
+    res.json({ ok: true, ...result });
+  } catch (err: any) {
+    res.status(isAuthFailure(err) ? 401 : 502).json({
+      ok: false,
+      error: sanitizeErrorMessage(err),
       latencyMs: Date.now() - startTime,
     });
   }

@@ -22,7 +22,6 @@ import {
   resolveSafeModelForProvider,
 } from '../utils/aiProviders';
 import { AppSettings } from '../types';
-import { auth } from '../utils/firebase';
 
 interface AIProviderSelectorProps {
   settings: AppSettings;
@@ -96,7 +95,6 @@ export const AIProviderSelector: React.FC<AIProviderSelectorProps> = ({
   onTestProvider,
 }) => {
   const activeProvider: AIProviderId = normalizeAIProviderId(settings.aiProvider);
-  const isOwner = auth?.currentUser?.email?.toLowerCase() === 'aadeshjaisi6@gmail.com';
   const [cardTestFeedbacks, setCardTestFeedbacks] = useState<
     Partial<Record<AIProviderId, { ok: boolean; message: string }>>
   >({});
@@ -265,16 +263,21 @@ export const AIProviderSelector: React.FC<AIProviderSelectorProps> = ({
           const isTestingThis = testingProviderId === pid;
           const feedback = cardTestFeedbacks[pid];
           const keyStatus = info.configured ? 'Configured' : 'Missing';
+          const isSlow = typeof info.latencyMs === 'number' && info.latencyMs >= 2500;
           const apiConnectionStatus =
             info.status === 'connected'
-              ? 'Connected'
+              ? isSlow
+                ? 'Operational (Slow)'
+                : 'Operational'
               : info.status === 'configured'
-              ? 'Connected (Untested)'
+              ? 'Authenticated · Untested'
               : info.status === 'not_configured'
-              ? 'Disconnected'
-              : 'Error';
+              ? 'Unavailable (Missing Key)'
+              : 'Unavailable (Error)';
           const realGenerationStatus = info.generationVerified
-            ? 'Verified'
+            ? isSlow
+              ? 'Verified (Slow)'
+              : 'Verified'
             : info.status === 'error'
             ? 'Failed'
             : 'Untested';
@@ -363,7 +366,17 @@ export const AIProviderSelector: React.FC<AIProviderSelectorProps> = ({
 
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-slate-500 dark:text-slate-400">API Connection</span>
-                  <span className={`font-bold ${info.status === 'connected' || info.status === 'configured' ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
+                  <span
+                    className={`font-bold ${
+                      info.status === 'connected'
+                        ? isSlow
+                          ? 'text-amber-600 dark:text-amber-300'
+                          : 'text-emerald-600 dark:text-emerald-400'
+                        : info.status === 'configured'
+                        ? 'text-sky-600 dark:text-sky-300'
+                        : 'text-rose-600 dark:text-rose-400'
+                    }`}
+                  >
                     {apiConnectionStatus}
                   </span>
                 </div>
@@ -406,10 +419,22 @@ export const AIProviderSelector: React.FC<AIProviderSelectorProps> = ({
 
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-slate-500 dark:text-slate-400">Last Test &amp; Latency</span>
-                  <span className="font-mono text-[11px] text-slate-700 dark:text-slate-300 tabular-nums">
-                    {typeof info.latencyMs === 'number' && info.latencyMs > 0 ? `${info.latencyMs} ms` : 'Not tested'}
+                  <span className="font-mono text-[11px] text-slate-700 dark:text-slate-300 tabular-nums text-right">
+                    {typeof info.latencyMs === 'number' && info.latencyMs > 0
+                      ? `${info.latencyMs} ms · ${healthDisplay.timestampText}`
+                      : 'Not tested'}
                   </span>
                 </div>
+
+                {info.latencyBreakdown && typeof info.latencyBreakdown.inferenceMs === 'number' && (
+                  <div className="flex items-center justify-between gap-2 text-[10.5px] text-slate-500 dark:text-slate-400">
+                    <span>Upstream vs Catalog</span>
+                    <span className="font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                      Inf {info.latencyBreakdown.inferenceMs}ms · Cat {info.latencyBreakdown.catalogDiscoveryMs}ms
+                      {info.latencyBreakdown.catalogCacheHit ? ' (cached)' : ''}
+                    </span>
+                  </div>
+                )}
 
                 {/* Model Selector per Provider */}
                 {(() => {
@@ -550,24 +575,16 @@ export const AIProviderSelector: React.FC<AIProviderSelectorProps> = ({
                   </div>
                 )}
 
-                {pid === 'cloudflare' ? (
-                  isOwner ? (
-                    <div className="w-full py-2 px-3 rounded-xl border border-amber-500/35 bg-amber-500/10 text-[11px] font-semibold text-amber-800 dark:text-amber-200 text-center">
-                      Owner-only diagnostic test available in Admin Dashboard → Overview
-                    </div>
-                  ) : null
-                ) : (
-                  onTestProvider && (
-                    <button
-                      type="button"
-                      onClick={() => void handleTestSpecificProvider(pid)}
-                      disabled={Boolean(testingProviderId)}
-                      className="w-full py-2 px-3 rounded-xl border border-sky-500/40 bg-sky-500/15 hover:bg-sky-500/25 text-xs font-extrabold text-sky-700 dark:text-sky-200 disabled:opacity-50 transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
-                    >
-                      <FlaskConical className={`w-3.5 h-3.5 ${isTestingThis ? 'animate-pulse' : ''}`} />
-                      <span>{isTestingThis ? 'Testing Real Generation...' : 'Test Connection'}</span>
-                    </button>
-                  )
+                {pid !== 'cloudflare' && onTestProvider && (
+                  <button
+                    type="button"
+                    onClick={() => void handleTestSpecificProvider(pid)}
+                    disabled={Boolean(testingProviderId)}
+                    className="w-full py-2 px-3 rounded-xl border border-sky-500/40 bg-sky-500/15 hover:bg-sky-500/25 text-xs font-extrabold text-sky-700 dark:text-sky-200 disabled:opacity-50 transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <FlaskConical className={`w-3.5 h-3.5 ${isTestingThis ? 'animate-pulse' : ''}`} />
+                    <span>{isTestingThis ? 'Testing Real Generation...' : 'Test Connection'}</span>
+                  </button>
                 )}
               </div>
             </div>

@@ -17,7 +17,13 @@ import {
 } from 'lucide-react';
 import { AppSettings } from '../types';
 import { SUPPORTED_LANGUAGES, VOICE_PERSONAS, isRtlLanguage } from '../data/languages';
-import { voiceAssistant, VoicePlaybackState } from '../utils/speech';
+import {
+  DISCRETE_VOICE_SPEEDS,
+  inspectBrowserNepaliVoices,
+  isNepaliLanguageCode,
+  voiceAssistant,
+  VoicePlaybackState,
+} from '../utils/speech';
 
 interface VoiceTurn {
   id: string;
@@ -170,7 +176,12 @@ export const ActiveVoiceView: React.FC<ActiveVoiceViewProps> = ({
         SUPPORTED_LANGUAGES.find((l) => l.code === (transText ? targetLang : voiceLang)) || currentLangObj;
       const textToSpeak = transText || replyText;
 
-      voiceAssistant.speak(textToSpeak, speakLangObj.speechCode, {
+      void voiceAssistant.speakSmart({
+        text: textToSpeak,
+        langCode: speakLangObj.speechCode,
+        voiceProvider: isOnline ? settings.voiceProvider || 'auto' : 'browser',
+        voiceName: settings.voiceName || 'Kore',
+        languageName: speakLangObj.name,
         rate: Math.max(0.5, Math.min(2.0, settings.voiceSpeed ?? 1.0)),
         pitch: Math.max(0.5, Math.min(2.0, settings.voicePitch ?? activePersona.pitch)),
         volume: settings.voiceVolume ?? 1.0,
@@ -324,17 +335,30 @@ export const ActiveVoiceView: React.FC<ActiveVoiceViewProps> = ({
               <span>Voice Engine</span>
             </label>
             <select
-              value={selectedVoiceURI}
-              onChange={(e) => setSelectedVoiceURI(e.target.value)}
-              className="w-full bg-[#090a0f] border border-[#232738] focus:border-purple-500 rounded-xl px-3 py-2 text-xs text-white outline-none"
+              value={settings.voiceProvider || 'auto'}
+              onChange={(e) =>
+                onUpdateSettings({ voiceProvider: e.target.value as 'auto' | 'gemini' | 'browser' })
+              }
+              className="w-full bg-[#090a0f] border border-[#232738] focus:border-purple-500 rounded-xl px-3 py-2 text-xs text-white outline-none mb-1.5"
             >
-              <option value="">Auto Best Match ({currentLangObj.name})</option>
-              {availableVoices.map((v) => (
-                <option key={v.voiceURI} value={v.voiceURI}>
-                  {v.name} ({v.lang})
-                </option>
-              ))}
+              <option value="auto">Auto (AI + Fallback)</option>
+              <option value="gemini">Gemini AI Voice</option>
+              <option value="browser">Browser TTS</option>
             </select>
+            {settings.voiceProvider === 'browser' && (
+              <select
+                value={selectedVoiceURI}
+                onChange={(e) => setSelectedVoiceURI(e.target.value)}
+                className="w-full bg-[#090a0f] border border-[#232738] focus:border-purple-500 rounded-xl px-3 py-2 text-xs text-white outline-none"
+              >
+                <option value="">Auto Best Match ({currentLangObj.name})</option>
+                {availableVoices.map((v) => (
+                  <option key={v.voiceURI} value={v.voiceURI}>
+                    {v.name} ({v.lang})
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
 
           <div className="flex items-end">
@@ -359,31 +383,44 @@ export const ActiveVoiceView: React.FC<ActiveVoiceViewProps> = ({
           </div>
         </div>
 
-        {/* Compact Read Aloud Speed Fine-Tuning Bar */}
+        {(isNepaliLanguageCode(voiceLang) || isNepaliLanguageCode(targetLang)) && (
+          <div className="w-full p-3 rounded-2xl bg-purple-950/50 border border-purple-400/30 text-[11px] text-purple-100 z-10">
+            <span className="font-bold text-white">Nepali Voice Status: </span>
+            {settings.voiceProvider === 'browser'
+              ? inspectBrowserNepaliVoices().message
+              : 'Auto / Gemini AI Voice uses genuine Devanagari Nepali synthesis when online.'}
+          </div>
+        )}
+
+        {/* Discrete Read Aloud Speed Bar */}
         <div className="w-full flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-2xl bg-[#090a0f]/90 border border-[#232738] z-10">
           <div className="flex items-center gap-2 text-xs text-gray-300 font-semibold shrink-0">
             <span>Read Aloud Speed</span>
-            <span className="font-mono text-purple-300 bg-purple-950/70 border border-purple-500/30 px-2 py-0.5 rounded-lg">
+            <span className="font-mono tabular-nums text-purple-300 bg-purple-950/70 border border-purple-500/30 px-2 py-0.5 rounded-lg">
               {(settings.voiceSpeed ?? 1.0).toFixed(2)}x
             </span>
           </div>
-          <div className="flex items-center gap-3 flex-1 max-w-md">
-            <span className="text-[10px] font-mono text-gray-500">0.5x</span>
-            <input
-              type="range"
-              min="0.5"
-              max="2.0"
-              step="0.05"
-              value={Math.max(0.5, Math.min(2.0, settings.voiceSpeed ?? 1.0))}
-              aria-label="Active Voice Read Aloud Speed"
-              onChange={(e) => {
-                const next = Number(parseFloat(e.target.value).toFixed(2));
-                voiceAssistant.setPlaybackSpeed(next);
-                onUpdateSettings({ voiceSpeed: next });
-              }}
-              className="w-full accent-purple-500 cursor-pointer"
-            />
-            <span className="text-[10px] font-mono text-gray-500">2.0x</span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {DISCRETE_VOICE_SPEEDS.map((spd) => {
+              const selected = Math.abs((settings.voiceSpeed ?? 1.0) - spd) < 0.05;
+              return (
+                <button
+                  key={spd}
+                  type="button"
+                  onClick={() => {
+                    voiceAssistant.setPlaybackSpeed(spd);
+                    onUpdateSettings({ voiceSpeed: spd });
+                  }}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-bold tabular-nums cursor-pointer border ${
+                    selected
+                      ? 'bg-purple-600 border-purple-300 text-white'
+                      : 'bg-[#131520] border-[#232738] text-purple-200 hover:border-purple-400/50'
+                  }`}
+                >
+                  {spd}x
+                </button>
+              );
+            })}
           </div>
         </div>
 

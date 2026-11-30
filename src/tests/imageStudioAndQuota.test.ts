@@ -435,3 +435,247 @@ test('IMG5: Image Studio backend endpoints enforce auth, paid-model gate, quota 
   );
   assert.equal(/process\.env/.test(cfModelsSrc), false);
 });
+
+test('IMG6: Model-specific Cloudflare schemas prevent Error 5006 across JSON, multipart/form-data, img2img, live schema lookup, and sanitized error handling', async () => {
+  const {
+    resolveKnownCloudflareImageSchema,
+    parseCloudflareLiveSchemaResponse,
+  } = await import('../utils/cloudflareModels');
+  const { serializeCloudflareImageRequest, fetchCloudflareImageModelSchemaCached } = await import(
+    '../../server/cloudflareWorkersAi'
+  );
+
+  // 1. flux-1-schnell: strict JSON schema omits width, height, negative_prompt, num_steps
+  const flux1Spec = resolveKnownCloudflareImageSchema('@cf/black-forest-labs/flux-1-schnell');
+  assert.equal(flux1Spec.encoding, 'json');
+  assert.equal(flux1Spec.supportsDimensions, false);
+  const flux1Req = serializeCloudflareImageRequest(flux1Spec, {
+    prompt: 'Minimalist mountain sunrise',
+    negativePrompt: 'blurry, text',
+    aspectRatio: '16:9',
+    steps: 6,
+    seed: 42,
+    guidance: 7.5,
+  });
+  assert.equal(flux1Req.encoding, 'json');
+  assert.equal(typeof flux1Req.body, 'string');
+  const flux1Parsed = JSON.parse(String(flux1Req.body));
+  assert.deepEqual(flux1Parsed, { prompt: 'Minimalist mountain sunrise', steps: 6, seed: 42 });
+  assert.equal('width' in flux1Parsed, false);
+  assert.equal('height' in flux1Parsed, false);
+  assert.equal('negative_prompt' in flux1Parsed, false);
+  assert.equal('num_steps' in flux1Parsed, false);
+  assert.equal('guidance' in flux1Parsed, false);
+
+  // 2. flux-2-dev: uses multipart/form-data FormData without manual Content-Type header
+  const flux2Spec = resolveKnownCloudflareImageSchema('@cf/black-forest-labs/flux-2-dev');
+  assert.equal(flux2Spec.encoding, 'multipart');
+  const flux2Req = serializeCloudflareImageRequest(flux2Spec, {
+    prompt: 'Himalayan valley in snow',
+    aspectRatio: '16:9',
+    steps: 20,
+    apiToken: SYNTH_API_TOKEN,
+  });
+  assert.equal(flux2Req.encoding, 'multipart');
+  assert.ok(flux2Req.body instanceof FormData);
+  assert.equal(flux2Req.headers['Content-Type'], undefined);
+  assert.equal(flux2Req.serializedFields.width, 1024);
+  assert.equal(flux2Req.serializedFields.height, 576);
+  assert.equal(flux2Req.serializedFields.steps, 20);
+
+  // 3. lucid-origin: uses JSON with width, height, and num_steps (never steps)
+  const lucidSpec = resolveKnownCloudflareImageSchema('@cf/leonardo/lucid-origin');
+  const lucidReq = serializeCloudflareImageRequest(lucidSpec, {
+    prompt: 'Abstract cosmic artwork',
+    aspectRatio: '9:16',
+    steps: 25,
+    guidance: 5,
+    seed: 123,
+  });
+  assert.equal(lucidReq.encoding, 'json');
+  const lucidParsed = JSON.parse(String(lucidReq.body));
+  assert.equal(lucidParsed.width, 576);
+  assert.equal(lucidParsed.height, 1024);
+  assert.equal(lucidParsed.num_steps, 25);
+  assert.equal('steps' in lucidParsed, false);
+
+  // 4. img2img sends strictly ONE reference image property (image_b64) and NEVER both image and image_b64
+  const img2imgSpec = resolveKnownCloudflareImageSchema('@cf/runwayml/stable-diffusion-v1-5-img2img');
+  const tinyPng = Buffer.alloc(64, 0x89).toString('base64');
+  const img2imgReq = serializeCloudflareImageRequest(img2imgSpec, {
+    prompt: 'Warm golden hour glow',
+    mode: 'edit',
+    referenceImageData: `data:image/png;base64,${tinyPng}`,
+  });
+  const img2imgParsed = JSON.parse(String(img2imgReq.body));
+  assert.equal(img2imgParsed.image_b64, tinyPng);
+  assert.equal('image' in img2imgParsed, false);
+
+  // 5. Live schema parsing overrides defaults when Cloudflare returns /ai/models/schema
+  resetCloudflareAdapterStateForTests();
+  const parsedLive = parseCloudflareLiveSchemaResponse('@cf/custom/vendor-img', {
+    success: true,
+    result: {
+      input: {
+        type: 'object',
+        required: ['prompt'],
+        properties: {
+          prompt: { type: 'string' },
+          seed: { type: 'integer' },
+        },
+        additionalProperties: false,
+      },
+    },
+  });
+  assert.ok(parsedLive);
+  assert.equal(parsedLive.encoding, 'json');
+  assert.equal(parsedLive.supportsDimensions, false);
+  assert.deepEqual(parsedLive.allowedProperties, ['prompt', 'seed']);
+
+  const fetchedSpec = await fetchCloudflareImageModelSchemaCached({
+    modelId: '@cf/black-forest-labs/flux-1-schnell',
+    env: makeEnv(),
+    fetchImpl: async () =>
+      makeJsonResponse(200, {
+        success: true,
+        result: {
+          input: {
+            required: ['prompt'],
+            properties: {
+              prompt: { type: 'string' },
+              steps: { type: 'integer', maximum: 8 },
+              seed: { type: 'integer' },
+            },
+          },
+        },
+      }),
+  });
+  assert.equal(fetchedSpec.source, 'live_schema');
+  assert.equal(fetchedSpec.supportsDimensions, false);
+
+  // 6. Error 5006 handling returns clear sanitized CLOUDFLARE_INPUT_SCHEMA_ERROR without secret leaks
+  resetCloudflareAdapterStateForTests();
+  const store = createInMemoryTransactionalQuotaStore();
+  setQuotaStoreForTests(store);
+  try {
+    await assert.rejects(
+      () =>
+        callCloudflareImageGeneration({
+          prompt: 'Test 5006 error handling',
+          requestedModel: '@cf/black-forest-labs/flux-1-schnell',
+          env: makeEnv(),
+          fetchImpl: async (url) => {
+            const u = String(url);
+            if (u.includes('/ai/models/search')) {
+              return makeJsonResponse(200, {
+                success: true,
+                result: [SAMPLE_CATALOG_MIX[3]], // flux-1-schnell
+                result_info: { page: 1, per_page: 100, total_count: 1 },
+              });
+            }
+            if (u.includes('/ai/models/schema')) {
+              return makeJsonResponse(404, { success: false });
+            }
+            return makeJsonResponse(400, {
+              success: false,
+              errors: [
+                {
+                  code: 5006,
+                  message: `Bad input for ${SYNTH_ACCOUNT_ID} token ${SYNTH_API_TOKEN}: Additional or unevaluated properties are not allowed`,
+                },
+              ],
+            });
+          },
+        }),
+      (err: any) => {
+        assert.equal(err?.status, 400);
+        assert.equal(err?.code, 'CLOUDFLARE_INPUT_SCHEMA_ERROR');
+        assert.equal(String(err?.message).includes(SYNTH_API_TOKEN), false);
+        assert.equal(String(err?.message).includes(SYNTH_ACCOUNT_ID), false);
+        return true;
+      }
+    );
+
+    // Verify failed 5006 run rolled back Cloudflare daily slot (used === 0)
+    const usageAfterRollback = await getDailyQuotaStatus({
+      scope: 'cloudflare_global',
+      limit: 100,
+      store,
+    });
+    assert.equal(usageAfterRollback.used, 0);
+  } finally {
+    setQuotaStoreForTests(null);
+    resetCloudflareAdapterStateForTests();
+  }
+});
+
+test('IMG7: Preview data-URL decoding, download filename/extension resolution, availability gates, and explicit Gemini fallback semantics', async () => {
+  const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf8');
+  assert.match(serverSrc, /allowGeminiFallback\s*=\s*req\.body\?\.allowGeminiFallback\s*===\s*true/);
+  // Verify Cloudflare availability in /api/images/models requires credentials + catalog ok + quota remaining + schemaSupported
+  assert.match(serverSrc, /cfDailyUsage\.remaining\s*>\s*0/);
+  assert.match(serverSrc, /m\.schemaSupported\s*!==\s*false/);
+
+  const studioSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/ImageStudioView.tsx'),
+    'utf8'
+  );
+  assert.match(studioSrc, /allowGeminiFallback/);
+  assert.match(studioSrc, /supportsDimensions === false/);
+
+  // Verify response decoding + preview + download extension mapping on binary PNG output
+  resetCloudflareAdapterStateForTests();
+  const store = createInMemoryTransactionalQuotaStore();
+  setQuotaStoreForTests(store);
+  try {
+    const pngSignatureBytes = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+      ...Array.from({ length: 64 }, (_, i) => i),
+    ]);
+    const res = await callCloudflareImageGeneration({
+      prompt: 'Clean snow peaks at sunrise',
+      requestedModel: '@cf/black-forest-labs/flux-1-schnell',
+      env: makeEnv(),
+      fetchImpl: async (url) => {
+        const u = String(url);
+        if (u.includes('/ai/models/search')) {
+          return makeJsonResponse(200, {
+            success: true,
+            result: [SAMPLE_CATALOG_MIX[3]],
+            result_info: { page: 1, per_page: 100, total_count: 1 },
+          });
+        }
+        if (u.includes('/ai/models/schema')) {
+          return makeJsonResponse(404, { success: false });
+        }
+        return new Response(pngSignatureBytes, {
+          status: 200,
+          headers: { 'Content-Type': 'image/png' },
+        });
+      },
+    });
+
+    assert.equal(res.ok, true);
+    assert.equal(res.encodingUsed, 'json');
+    assert.deepEqual(res.usedProperties, ['prompt']);
+    assert.equal(res.mimeType, 'image/png');
+    assert.ok(res.imageDataUrl.startsWith('data:image/png;base64,'));
+    const decoded = Buffer.from(res.imageDataUrl.split(',')[1], 'base64');
+    assert.equal(decoded[0], 0x89);
+    assert.equal(decoded[1], 0x50);
+    assert.equal(decoded[2], 0x4e);
+    assert.equal(decoded[3], 0x47);
+    const extMap: Record<string, string> = {
+      'image/jpeg': 'jpg',
+      'image/webp': 'webp',
+      'image/png': 'png',
+    };
+    const ext = extMap[res.mimeType] || 'png';
+    assert.equal(`aadesh-ai-image-${Date.now()}.${ext}`.endsWith('.png'), true);
+  } finally {
+    setQuotaStoreForTests(null);
+    resetCloudflareAdapterStateForTests();
+  }
+});
+
+

@@ -895,6 +895,7 @@ export async function listOwnerUserConversations(rawUid: string) {
 
   return snap.docs.map((d) => {
     const data = d.data();
+    const sc = data.supportConsent && typeof data.supportConsent === 'object' ? data.supportConsent : null;
     return {
       id: String(data.id || d.id),
       userId: uid,
@@ -902,9 +903,100 @@ export async function listOwnerUserConversations(rawUid: string) {
       language: String(data.language || 'en'),
       category: typeof data.category === 'string' ? data.category : undefined,
       messageCount: Number(data.messageCount || 0) || 0,
+      ...(sc
+        ? {
+            supportConsent: {
+              granted: Boolean(sc.granted),
+              grantedAt: safeIso(sc.grantedAt) || new Date().toISOString(),
+              ...(typeof sc.reason === 'string' ? { reason: sc.reason } : {}),
+              ...(typeof sc.scope === 'string' ? { scope: sc.scope } : {}),
+            },
+          }
+        : {}),
       createdAt: safeIso(data.createdAt) || undefined,
       updatedAt: safeIso(data.updatedAt) || undefined,
     };
+  });
+}
+
+export interface NormalizedInspectedMessage {
+  id: string;
+  role: 'user' | 'model' | 'participant' | 'system';
+  senderName?: string;
+  content: string;
+  translation?: string;
+  translationLanguage?: string;
+  provider?: ReturnType<typeof normalizeAIProviderId>;
+  modelUsed?: string;
+  imageUrl?: string;
+  videoUrl?: string;
+  attachmentName?: string;
+  isVoice?: boolean;
+  isError?: boolean;
+  errorMessage?: string;
+  status?: 'pending' | 'streaming' | 'completed' | 'failed' | 'stopped';
+  failoverOccurred?: boolean;
+  fallbackFromProvider?: ReturnType<typeof normalizeAIProviderId>;
+  latencyMs?: number;
+  timestamp: string;
+}
+
+export function normalizeAndOrderInspectedMessages(
+  rawDocs: Array<{ id: string; data: Record<string, any> }>
+): NormalizedInspectedMessage[] {
+  const byId = new Map<string, NormalizedInspectedMessage>();
+  for (const docItem of rawDocs) {
+    const data = docItem.data || {};
+    const id = String(data.id || docItem.id);
+    const rawRole = String(data.role || '').toLowerCase();
+    const role: NormalizedInspectedMessage['role'] =
+      rawRole === 'user'
+        ? 'user'
+        : rawRole === 'participant'
+        ? 'participant'
+        : rawRole === 'system'
+        ? 'system'
+        : 'model';
+    const rawStatus = typeof data.status === 'string' ? data.status : undefined;
+    const validStatus =
+      rawStatus && ['pending', 'streaming', 'completed', 'failed', 'stopped'].includes(rawStatus)
+        ? (rawStatus as NormalizedInspectedMessage['status'])
+        : data.isError
+        ? 'failed'
+        : 'completed';
+
+    byId.set(id, {
+      id,
+      role,
+      senderName: typeof data.senderName === 'string' ? data.senderName : undefined,
+      content: String(data.content || ''),
+      translation: typeof data.translation === 'string' ? data.translation : undefined,
+      translationLanguage:
+        typeof data.translationLanguage === 'string' ? data.translationLanguage : undefined,
+      provider: data.provider ? normalizeAIProviderId(data.provider) : undefined,
+      modelUsed: typeof data.modelUsed === 'string' ? data.modelUsed : undefined,
+      imageUrl: typeof data.imageUrl === 'string' ? data.imageUrl : undefined,
+      videoUrl: typeof data.videoUrl === 'string' ? data.videoUrl : undefined,
+      attachmentName: typeof data.attachmentName === 'string' ? data.attachmentName : undefined,
+      isVoice: typeof data.isVoice === 'boolean' ? data.isVoice : undefined,
+      isError: typeof data.isError === 'boolean' ? data.isError : undefined,
+      errorMessage: typeof data.errorMessage === 'string' ? data.errorMessage : undefined,
+      status: validStatus,
+      failoverOccurred:
+        typeof data.failoverOccurred === 'boolean' ? data.failoverOccurred : undefined,
+      fallbackFromProvider: data.fallbackFromProvider
+        ? normalizeAIProviderId(data.fallbackFromProvider)
+        : undefined,
+      latencyMs: typeof data.latencyMs === 'number' ? data.latencyMs : undefined,
+      timestamp: safeIso(data.timestamp, new Date(0).toISOString()),
+    });
+  }
+
+  return Array.from(byId.values()).sort((a, b) => {
+    const timeA = Date.parse(a.timestamp) || 0;
+    const timeB = Date.parse(b.timestamp) || 0;
+    if (timeA !== timeB) return timeA - timeB;
+    return a.id.localeCompare(b.id);
   });
 }
 
@@ -913,6 +1005,9 @@ export async function inspectUserConversationMessagesAudit(params: {
   rawConversationId: string;
   actor: { uid: string; email: string };
   reason?: string;
+  limit?: number;
+  cursor?: string;
+  consentConfirmed?: boolean;
 }) {
   const uid = safeSafeDocId(params.rawUid);
   const convId = safeSafeDocId(params.rawConversationId);
@@ -928,51 +1023,52 @@ export async function inspectUserConversationMessagesAudit(params: {
   }
 
   const db = await getAdminDbService();
-  const msgSnap = await db
-    .collection('users')
-    .doc(uid)
-    .collection('conversations')
-    .doc(convId)
-    .collection('messages')
-    .limit(200)
-    .get();
+  const convRef = db.collection('users').doc(uid).collection('conversations').doc(convId);
+  const convSnap = await convRef.get();
+  const convData = convSnap.exists ? convSnap.data() : undefined;
+  const storedConsent =
+    convData?.supportConsent && typeof convData.supportConsent === 'object'
+      ? convData.supportConsent
+      : null;
+  const hasStoredUserConsent = Boolean(storedConsent?.granted);
 
-  const messages = msgSnap.docs.map((d) => {
-    const data = d.data();
-    const rawRole = String(data.role || '').toLowerCase();
-    const role =
-      rawRole === 'user'
-        ? 'user'
-        : rawRole === 'participant'
-        ? 'participant'
-        : rawRole === 'system'
-        ? 'system'
-        : 'model';
-    return {
-      id: String(data.id || d.id),
-      role,
-      senderName: typeof data.senderName === 'string' ? data.senderName : undefined,
-      content: String(data.content || ''),
-      translation: typeof data.translation === 'string' ? data.translation : undefined,
-      translationLanguage:
-        typeof data.translationLanguage === 'string' ? data.translationLanguage : undefined,
-      provider: data.provider ? normalizeAIProviderId(data.provider) : undefined,
-      modelUsed: typeof data.modelUsed === 'string' ? data.modelUsed : undefined,
-      imageUrl: typeof data.imageUrl === 'string' ? data.imageUrl : undefined,
-      videoUrl: typeof data.videoUrl === 'string' ? data.videoUrl : undefined,
-      attachmentName: typeof data.attachmentName === 'string' ? data.attachmentName : undefined,
-      isVoice: typeof data.isVoice === 'boolean' ? data.isVoice : undefined,
-      failoverOccurred: typeof data.failoverOccurred === 'boolean' ? data.failoverOccurred : undefined,
-      latencyMs: typeof data.latencyMs === 'number' ? data.latencyMs : undefined,
-      timestamp: safeIso(data.timestamp, new Date().toISOString()),
-    };
-  });
+  if (!hasStoredUserConsent && params.consentConfirmed !== true) {
+    const err: any = new Error(
+      'Conversation-specific support consent confirmation is required before inspecting message contents.'
+    );
+    err.statusCode = 403;
+    err.code = 'SUPPORT_CONSENT_REQUIRED';
+    throw err;
+  }
 
-  messages.sort((a, b) => {
-    const timeA = Date.parse(a.timestamp) || Number(a.timestamp) || 0;
-    const timeB = Date.parse(b.timestamp) || Number(b.timestamp) || 0;
-    return timeA - timeB;
-  });
+  const safeLimit = Math.min(200, Math.max(1, Number(params.limit || 100) || 100));
+  const messagesCol = convRef.collection('messages');
+
+  let q = messagesCol.orderBy('timestamp', 'asc');
+  if (params.cursor && params.cursor.trim()) {
+    q = q.startAfter(params.cursor.trim());
+  }
+  const msgSnap = await q.limit(safeLimit + 1).get();
+
+  const hasMore = msgSnap.docs.length > safeLimit;
+  const pageDocs = hasMore ? msgSnap.docs.slice(0, safeLimit) : msgSnap.docs;
+  const messages = normalizeAndOrderInspectedMessages(
+    pageDocs.map((d) => ({ id: d.id, data: d.data() as Record<string, any> }))
+  );
+
+  let totalCount = messages.length;
+  try {
+    const countSnap = await messagesCol.count().get();
+    const counted = Number(countSnap.data()?.count);
+    if (Number.isFinite(counted) && counted >= messages.length) {
+      totalCount = counted;
+    }
+  } catch {
+    totalCount = Math.max(messages.length, Number(convData?.messageCount || 0) || messages.length);
+  }
+
+  const nextCursor =
+    hasMore && messages.length > 0 ? messages[messages.length - 1].timestamp : null;
 
   const auditLog = await writeOwnerAuditLog(db, {
     actorUid: params.actor.uid,
@@ -983,10 +1079,28 @@ export async function inspectUserConversationMessagesAudit(params: {
     beforeSnapshot: {
       conversationId: convId,
       inspectedMessageCount: messages.length,
+      cursor: params.cursor || null,
+      limit: safeLimit,
+      consentMode: hasStoredUserConsent ? 'user_granted' : 'owner_confirmed_support',
     },
   });
 
-  return { messages, auditLog };
+  return {
+    messages,
+    totalCount,
+    returnedCount: messages.length,
+    hasMore,
+    nextCursor,
+    consentVerified: true,
+    supportConsent: storedConsent
+      ? {
+          granted: Boolean(storedConsent.granted),
+          grantedAt: safeIso(storedConsent.grantedAt) || undefined,
+          scope: typeof storedConsent.scope === 'string' ? storedConsent.scope : undefined,
+        }
+      : { granted: true, scope: 'owner_confirmed_support' },
+    auditLog,
+  };
 }
 
 export async function listOwnerAuditLogs(filters?: {

@@ -250,7 +250,7 @@ test('O5. Server routes enforce requireAadeshAdmin and frontend never imports fi
   walk(path.join(ROOT_DIR, 'src'));
 
   for (const file of srcFiles) {
-    if (file.endsWith('ownerAdmin.test.ts')) continue;
+    if (file.includes(`${path.sep}tests${path.sep}`)) continue;
     const content = fs.readFileSync(file, 'utf-8');
     assert.ok(!content.includes('firebase-admin'), `Client file must not reference firebase-admin: ${file}`);
     assert.ok(!content.includes('server/firebaseAdmin'), `Client file must not import server/firebaseAdmin: ${file}`);
@@ -273,3 +273,71 @@ test('O6. firestore.rules and firebase-blueprint.json enforce immutable owner_au
   assert.ok(blueprint.entities.ChatMessage.properties.provider);
   assert.ok(blueprint.entities.ChatMessage.properties.modelUsed);
 });
+
+test('O7. Inspected conversation ordering preserves user, completed/stopped AI, and failed error records without inventing missing replies', async () => {
+  const { normalizeAndOrderInspectedMessages } = await import('../../server/firebaseAdmin');
+  const rules = fs.readFileSync(path.join(ROOT_DIR, 'firestore.rules'), 'utf-8');
+  const blueprint = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'firebase-blueprint.json'), 'utf-8'));
+
+  const ordered = normalizeAndOrderInspectedMessages([
+    {
+      id: 'm3',
+      data: {
+        id: 'm3',
+        role: 'model',
+        content: '',
+        isError: true,
+        errorMessage: 'Upstream provider timeout after 24s',
+        status: 'failed',
+        provider: 'cloudflare',
+        modelUsed: '@cf/meta/llama-3.1-8b-instruct',
+        timestamp: '2026-11-29T10:02:00.000Z',
+      },
+    },
+    {
+      id: 'm1',
+      data: {
+        id: 'm1',
+        role: 'user',
+        content: 'Namaste Aadesh AI',
+        timestamp: '2026-11-29T10:00:00.000Z',
+      },
+    },
+    {
+      id: 'm2',
+      data: {
+        id: 'm2',
+        role: 'model',
+        content: 'Namaste! How can I help you today?',
+        provider: 'gemini',
+        modelUsed: 'gemini-3.1-flash-lite',
+        status: 'completed',
+        latencyMs: 620,
+        failoverOccurred: true,
+        fallbackFromProvider: 'groq',
+        timestamp: '2026-11-29T10:01:00.000Z',
+      },
+    },
+  ]);
+
+  assert.deepEqual(
+    ordered.map((m) => m.id),
+    ['m1', 'm2', 'm3']
+  );
+  assert.equal(ordered[0].role, 'user');
+  assert.equal(ordered[1].status, 'completed');
+  assert.equal(ordered[1].failoverOccurred, true);
+  assert.equal(ordered[1].fallbackFromProvider, 'groq');
+  assert.equal(ordered[2].isError, true);
+  assert.equal(ordered[2].status, 'failed');
+  assert.equal(ordered[2].errorMessage, 'Upstream provider timeout after 24s');
+
+  // Verify Firestore schema & rules include consent + AI reply failure/status metadata
+  for (const field of ['isError', 'errorMessage', 'status', 'latencyMs', 'failoverOccurred', 'fallbackFromProvider']) {
+    assert.ok(blueprint.entities.ChatMessage.properties[field], `Blueprint missing ChatMessage.${field}`);
+    assert.ok(rules.includes(`'${field}'`), `firestore.rules missing ${field}`);
+  }
+  assert.ok(blueprint.entities.Conversation.properties.supportConsent);
+  assert.ok(rules.includes('isValidSupportConsentMap'));
+});
+

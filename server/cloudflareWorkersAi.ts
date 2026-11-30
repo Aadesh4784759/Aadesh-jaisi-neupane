@@ -9,9 +9,12 @@ import {
   sanitizeProviderSecretText,
 } from '../src/utils/aiProviders';
 import {
+  CloudflareImageModelSchemaSpec,
   CloudflareVerifiedMediaModel,
   fetchCloudflareModelCatalog,
   FetchCloudflareModelCatalogResult,
+  parseCloudflareLiveSchemaResponse,
+  resolveKnownCloudflareImageSchema,
 } from '../src/utils/cloudflareModels';
 import {
   atomicReserveAndExecuteQuota,
@@ -49,6 +52,8 @@ export interface CloudflareCapabilityPreflightResult {
   model: CloudflareCatalogModel;
   modelPath: string;
   dailyUsage: CloudflareDailyUsageSummary;
+  catalogLatencyMs: number;
+  catalogFromCache: boolean;
 }
 
 export interface CloudflarePerformanceMetrics {
@@ -110,6 +115,11 @@ let cloudflareMediaCatalogCache: {
   result: FetchCloudflareModelCatalogResult;
   envFingerprint: string;
 } | null = null;
+
+let cloudflareImageSchemaCache = new Map<
+  string,
+  { checkedAtMs: number; spec: CloudflareImageModelSchemaSpec; live: boolean }
+>();
 
 let inFlightCatalogPromise: Promise<CloudflareCatalogResult> | null = null;
 let inFlightMediaCatalogPromise: Promise<FetchCloudflareModelCatalogResult> | null = null;
@@ -292,6 +302,7 @@ async function consumeCloudflareDailySlotAsync(
 export function resetCloudflareAdapterStateForTests(): void {
   cloudflareCatalogCache = null;
   cloudflareMediaCatalogCache = null;
+  cloudflareImageSchemaCache = new Map();
   inFlightCatalogPromise = null;
   inFlightMediaCatalogPromise = null;
   latestCloudflarePerformance = null;
@@ -347,6 +358,16 @@ function extractCloudflareApiError(
   // Cloudflare auth/permission codes: 10000 (Authentication error), 9109 (Unauthorized / invalid token)
   if (firstCode === 10000 || firstCode === 9109) {
     return classifyProviderError('cloudflare', 401, combinedRaw);
+  }
+  // Cloudflare Error 5006: Invalid/additional/unevaluated input properties or encoding mismatch
+  if (firstCode === 5006 || status === 400) {
+    return {
+      httpStatus: 400,
+      code: firstCode === 5006 ? 'CLOUDFLARE_INPUT_SCHEMA_ERROR' : 'BAD_INPUT',
+      message: `Cloudflare Workers AI rejected the request input${
+        firstCode ? ` (code ${firstCode})` : ''
+      }. Verify model schema parameters or pick another model.`,
+    };
   }
   if (status === 402 || /paid|billing|payment required|exceeded.*free/i.test(combinedRaw)) {
     return classifyProviderError('cloudflare', 402, combinedRaw);
@@ -638,6 +659,8 @@ export async function resolveAndCheckCloudflareModel(params?: {
     model: candidate,
     modelPath,
     dailyUsage,
+    catalogLatencyMs: catalog.latencyMs,
+    catalogFromCache: Boolean(catalog.fromCache),
   };
 }
 
@@ -652,6 +675,7 @@ export async function callCloudflareChatCompletion(params: {
   fetchImpl?: FetchLike;
   env?: Record<string, string | undefined>;
   res?: any;
+  preResolvedPreflight?: CloudflareCapabilityPreflightResult;
 }): Promise<{
   text: string;
   modelUsed: string;
@@ -663,17 +687,23 @@ export async function callCloudflareChatCompletion(params: {
   const fetchFn: FetchLike = params.fetchImpl || fetch;
   const cfg = getCloudflareConfig(env);
 
-  // Mandatory live capability & daily ceiling verification BEFORE generation
+  // Reuse preflight when caller already verified catalog & capability (eliminates duplicate catalog lookups)
   const startCatalogMs = Date.now();
-  const preflight = await resolveAndCheckCloudflareModel({
-    requestedModel: params.requestedModel,
-    requiresVision: params.requiresVision,
-    forceCatalogRefresh: params.forceCatalogRefresh,
-    fetchImpl: fetchFn,
-    env,
-  });
-  const catalogDiscoveryMs = Date.now() - startCatalogMs;
-  const catalogCacheHit = catalogDiscoveryMs < 30;
+  const preflight =
+    params.preResolvedPreflight ||
+    (await resolveAndCheckCloudflareModel({
+      requestedModel: params.requestedModel,
+      requiresVision: params.requiresVision,
+      forceCatalogRefresh: params.forceCatalogRefresh,
+      fetchImpl: fetchFn,
+      env,
+    }));
+  const catalogDiscoveryMs = params.preResolvedPreflight
+    ? params.preResolvedPreflight.catalogLatencyMs
+    : preflight.catalogFromCache
+    ? 0
+    : Date.now() - startCatalogMs;
+  const catalogCacheHit = Boolean(preflight.catalogFromCache);
 
   const dailyUsage = await consumeCloudflareDailySlotAsync(env);
   const runUrl = buildCloudflareRunUrl(cfg.accountId, preflight.model.id);
@@ -804,8 +834,8 @@ export async function streamCloudflareChatCompletion(params: {
     fetchImpl: fetchFn,
     env,
   });
-  const catalogDiscoveryMs = Date.now() - startCatalogMs;
-  const catalogCacheHit = catalogDiscoveryMs < 30;
+  const catalogDiscoveryMs = preflight.catalogFromCache ? 0 : Date.now() - startCatalogMs;
+  const catalogCacheHit = Boolean(preflight.catalogFromCache);
 
   const dailyUsage = await consumeCloudflareDailySlotAsync(env);
   const runUrl = buildCloudflareRunUrl(cfg.accountId, preflight.model.id);
@@ -1031,8 +1061,8 @@ export async function runOwnerCloudflareDiagnosticTest(options?: {
     fetchImpl: fetchFn,
     env,
   });
-  const catalogDiscoveryMs = Date.now() - startCatalogMs;
-  const catalogCacheHit = catalogDiscoveryMs < 30;
+  const catalogCacheHit = Boolean(catalog.fromCache);
+  const catalogDiscoveryMs = catalogCacheHit ? 0 : Date.now() - startCatalogMs;
 
   if (!catalog.ok) {
     const detail = sanitizeCloudflareText(catalog.error || 'Authentication or model catalog check failed.', env);
@@ -1071,17 +1101,34 @@ export async function runOwnerCloudflareDiagnosticTest(options?: {
     detail: `Authenticated cleanly and found ${catalog.compatibleModelsCount} compatible Text Generation model(s) in catalog (${catalogDiscoveryMs} ms, ${catalogCacheHit ? '24h cache' : 'live fetch'}).`,
   });
 
+  // Resolve requested/first eligible model directly from already-fetched catalog (avoids duplicate lookup)
   let preflight: CloudflareCapabilityPreflightResult;
-  try {
-    preflight = await resolveAndCheckCloudflareModel({
-      requestedModel: options?.requestedModel,
-      requiresVision: false,
-      forceCatalogRefresh: false,
-      fetchImpl: fetchFn,
-      env,
-    });
-  } catch (capErr: any) {
-    const detail = sanitizeCloudflareText(capErr?.message || 'Capability verification failed.', env);
+  const requested = typeof options?.requestedModel === 'string' ? options.requestedModel.trim() : '';
+  const matchedModel = requested
+    ? catalog.models.find((m) => m.id === requested)
+    : catalog.models.find(
+        (m) =>
+          checkCloudflareModelCapability(m, {
+            requiresVision: false,
+            allowPaid: cfg.allowPaid,
+          }).compatible
+      );
+
+  const capabilityCheck = matchedModel
+    ? checkCloudflareModelCapability(matchedModel, {
+        requiresVision: false,
+        allowPaid: cfg.allowPaid,
+      })
+    : {
+        compatible: false,
+        code: 'MODEL_UNAVAILABLE',
+        reason: requested
+          ? `Requested Cloudflare model "${requested}" was not found in the live catalog.`
+          : 'No eligible Text Generation model is currently available in the live Cloudflare catalog.',
+      };
+
+  if (dailyUsage.remaining <= 0) {
+    const detail = `Cloudflare Workers AI daily limit reached (${dailyUsage.used}/${dailyUsage.limit} UTC requests).`;
     checks.push({ step: 'model_capability', ok: false, detail });
     return {
       ok: false,
@@ -1091,7 +1138,7 @@ export async function runOwnerCloudflareDiagnosticTest(options?: {
       catalogVerified: true,
       capabilityVerified: false,
       generationVerified: false,
-      modelUsed: options?.requestedModel || '',
+      modelUsed: requested,
       compatibleModelsCount: catalog.compatibleModelsCount,
       totalCatalogCount: catalog.models.length,
       dailyUsage,
@@ -1105,11 +1152,53 @@ export async function runOwnerCloudflareDiagnosticTest(options?: {
         source: 'diagnostic',
       },
       checks,
-      code: capErr?.code || 'MODEL_INCOMPATIBLE',
+      code: 'DAILY_CEILING_REACHED',
       error: detail,
       message: detail,
     };
   }
+
+  if (!matchedModel || !capabilityCheck.compatible) {
+    const detail = sanitizeCloudflareText(
+      capabilityCheck.reason || 'Capability verification failed.',
+      env
+    );
+    checks.push({ step: 'model_capability', ok: false, detail });
+    return {
+      ok: false,
+      provider: 'cloudflare',
+      configured: configuredSummary,
+      authVerified: true,
+      catalogVerified: true,
+      capabilityVerified: false,
+      generationVerified: false,
+      modelUsed: requested,
+      compatibleModelsCount: catalog.compatibleModelsCount,
+      totalCatalogCount: catalog.models.length,
+      dailyUsage,
+      latencyMs: Date.now() - startMs,
+      latencyBreakdown: {
+        catalogDiscoveryMs,
+        catalogCacheHit,
+        inferenceMs: 0,
+        totalMs: Date.now() - startMs,
+        lastMeasuredAt: new Date().toISOString(),
+        source: 'diagnostic',
+      },
+      checks,
+      code: capabilityCheck.code || 'MODEL_INCOMPATIBLE',
+      error: detail,
+      message: detail,
+    };
+  }
+
+  preflight = {
+    model: matchedModel,
+    modelPath: buildCloudflareModelPath(matchedModel.id),
+    dailyUsage,
+    catalogLatencyMs: catalogDiscoveryMs,
+    catalogFromCache: catalogCacheHit,
+  };
 
   checks.push({
     step: 'model_capability',
@@ -1121,6 +1210,7 @@ export async function runOwnerCloudflareDiagnosticTest(options?: {
   try {
     const gen = await callCloudflareChatCompletion({
       requestedModel: preflight.model.id,
+      preResolvedPreflight: preflight,
       messages: [
         { role: 'system', content: 'Respond concisely.' },
         { role: 'user', content: 'Reply with only the single word: OK' },
@@ -1132,7 +1222,7 @@ export async function runOwnerCloudflareDiagnosticTest(options?: {
       env,
     });
 
-    const inferenceMs = Date.now() - startInferenceMs;
+    const inferenceMs = gen.performance?.inferenceMs ?? Date.now() - startInferenceMs;
     const latencyMs = Date.now() - startMs;
     const replyPreview = gen.text.trim().slice(0, 80);
 
@@ -1153,7 +1243,7 @@ export async function runOwnerCloudflareDiagnosticTest(options?: {
     checks.push({
       step: 'text_generation',
       ok: true,
-      detail: `Lightweight generation succeeded in ${inferenceMs} ms (total: ${latencyMs} ms).`,
+      detail: `Lightweight generation succeeded in ${inferenceMs} ms (total: ${latencyMs} ms, catalog: ${catalogDiscoveryMs} ms${catalogCacheHit ? ' cached' : ''}).`,
     });
 
     return {
@@ -1172,7 +1262,7 @@ export async function runOwnerCloudflareDiagnosticTest(options?: {
       latencyBreakdown: performance,
       replyPreview,
       checks,
-      message: `Cloudflare Workers AI verified on ${gen.modelUsed} (${latencyMs} ms, inference: ${inferenceMs} ms, catalog: ${catalogDiscoveryMs} ms).`,
+      message: `Cloudflare Workers AI verified on ${gen.modelUsed} (inference: ${inferenceMs} ms, catalog: ${catalogDiscoveryMs} ms, total: ${latencyMs} ms).`,
     };
   } catch (genErr: any) {
     const inferenceMs = Date.now() - startInferenceMs;
@@ -1263,7 +1353,11 @@ export async function fetchCloudflareImageCatalogCached(options?: {
     now - cloudflareMediaCatalogCache.checkedAtMs <
       (cloudflareMediaCatalogCache.result.ok ? CATALOG_SUCCESS_TTL_MS : CATALOG_ERROR_TTL_MS)
   ) {
-    return cloudflareMediaCatalogCache.result;
+    return {
+      ...cloudflareMediaCatalogCache.result,
+      fromCache: true,
+      latencyMs: 0,
+    };
   }
 
   if (!options?.forceRefresh && inFlightMediaCatalogPromise) {
@@ -1277,19 +1371,89 @@ export async function fetchCloudflareImageCatalogCached(options?: {
       allowPaid: cfg.allowPaid,
       fetchImpl: options?.fetchImpl,
     });
+    const annotated: FetchCloudflareModelCatalogResult = {
+      ...result,
+      fromCache: false,
+    };
 
     cloudflareMediaCatalogCache = {
       checkedAtMs: Date.now(),
-      result,
+      result: annotated,
       envFingerprint: fingerprint,
     };
-    return result;
+    return annotated;
   })();
 
   inFlightMediaCatalogPromise = mediaFetchPromise.finally(() => {
     inFlightMediaCatalogPromise = null;
   });
   return inFlightMediaCatalogPromise;
+}
+
+export async function fetchCloudflareImageModelSchemaCached(params: {
+  modelId: string;
+  forceRefresh?: boolean;
+  fetchImpl?: FetchLike;
+  env?: Record<string, string | undefined>;
+  timeoutMs?: number;
+}): Promise<CloudflareImageModelSchemaSpec> {
+  const env = params.env || process.env;
+  const cfg = getCloudflareConfig(env);
+  const fetchFn: FetchLike = params.fetchImpl || fetch;
+  const normalizedId = String(params.modelId || '').trim().toLowerCase();
+  const fingerprint = `${cfg.accountId ? '1' : '0'}:${cfg.apiToken ? cfg.apiToken.slice(-4) : ''}:${normalizedId}`;
+  const now = Date.now();
+
+  const cached = cloudflareImageSchemaCache.get(fingerprint);
+  if (
+    !params.forceRefresh &&
+    cached &&
+    now - cached.checkedAtMs < (cached.live ? CATALOG_SUCCESS_TTL_MS : 5 * 60 * 1000)
+  ) {
+    return cached.spec;
+  }
+
+  if (cfg.accountIdConfigured && cfg.apiTokenConfigured) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), params.timeoutMs ?? 4000);
+    try {
+      const schemaUrl = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(
+        cfg.accountId
+      )}/ai/models/schema?model=${encodeURIComponent(normalizedId)}`;
+      const res = await fetchFn(schemaUrl, {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${cfg.apiToken}`,
+          Accept: 'application/json',
+        },
+        signal: controller.signal,
+      });
+      if (res.ok) {
+        const json = await res.json().catch(() => null);
+        const parsed = parseCloudflareLiveSchemaResponse(normalizedId, json);
+        if (parsed) {
+          cloudflareImageSchemaCache.set(fingerprint, {
+            checkedAtMs: Date.now(),
+            spec: parsed,
+            live: true,
+          });
+          return parsed;
+        }
+      }
+    } catch {
+      // Fall back cleanly to exact official schema registry
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  const fallbackSpec = resolveKnownCloudflareImageSchema(normalizedId);
+  cloudflareImageSchemaCache.set(fingerprint, {
+    checkedAtMs: Date.now(),
+    spec: fallbackSpec,
+    live: false,
+  });
+  return fallbackSpec;
 }
 
 const CLOUDFLARE_ASPECT_DIMENSIONS: Record<string, { width: number; height: number }> = {
@@ -1300,12 +1464,216 @@ const CLOUDFLARE_ASPECT_DIMENSIONS: Record<string, { width: number; height: numb
   '3:4': { width: 768, height: 1024 },
 };
 
+export interface SerializedCloudflareImageRequest {
+  encoding: 'json' | 'multipart';
+  body: string | FormData;
+  headers: Record<string, string>;
+  serializedFields: Record<string, unknown>;
+  usedProperties: string[];
+  strippedProperties: string[];
+}
+
+export function serializeCloudflareImageRequest(
+  schemaSpec: CloudflareImageModelSchemaSpec,
+  params: {
+    prompt: string;
+    negativePrompt?: string;
+    aspectRatio?: string;
+    mode?: 'generate' | 'edit';
+    referenceImageData?: string;
+    referenceImageMimeType?: string;
+    steps?: number;
+    seed?: number;
+    guidance?: number;
+    apiToken?: string;
+  }
+): SerializedCloudflareImageRequest {
+  const mode = params.mode === 'edit' ? 'edit' : 'generate';
+  const cleanPrompt = String(params.prompt || '').trim().slice(0, 1500);
+  if (!cleanPrompt) {
+    throw createTerminalCloudflareError({
+      message: 'A prompt is required for Cloudflare image generation.',
+      httpStatus: 400,
+      code: 'INVALID_REQUEST',
+    });
+  }
+
+  const allowed = new Set(schemaSpec.allowedProperties);
+  const strippedProperties: string[] = [];
+  const fields: Record<string, unknown> = {
+    prompt: cleanPrompt,
+  };
+
+  const safeAspect = CLOUDFLARE_ASPECT_DIMENSIONS[String(params.aspectRatio || '1:1')]
+    ? String(params.aspectRatio || '1:1')
+    : '1:1';
+  const rawDims = CLOUDFLARE_ASPECT_DIMENSIONS[safeAspect];
+  const clampDim = (v: number) => {
+    const minD = schemaSpec.minDimension ?? 256;
+    const maxD = schemaSpec.maxDimension ?? 2048;
+    return Math.max(minD, Math.min(maxD, Math.round(v)));
+  };
+
+  if (schemaSpec.supportsDimensions && allowed.has('width') && allowed.has('height')) {
+    fields.width = clampDim(rawDims.width);
+    fields.height = clampDim(rawDims.height);
+  } else if (params.aspectRatio && params.aspectRatio !== '1:1') {
+    strippedProperties.push('width', 'height');
+  }
+
+  if (params.negativePrompt?.trim()) {
+    if (schemaSpec.supportsNegativePrompt && allowed.has('negative_prompt')) {
+      fields.negative_prompt = params.negativePrompt.trim().slice(0, 500);
+    } else {
+      strippedProperties.push('negative_prompt');
+    }
+  }
+
+  if (typeof params.steps === 'number' && Number.isFinite(params.steps)) {
+    const stepKey = schemaSpec.stepsField;
+    if (schemaSpec.supportsSteps && stepKey && allowed.has(stepKey)) {
+      const maxS = schemaSpec.maxSteps ?? 20;
+      fields[stepKey] = Math.max(1, Math.min(maxS, Math.floor(params.steps)));
+    } else {
+      strippedProperties.push(stepKey || 'steps');
+    }
+  }
+
+  if (typeof params.seed === 'number' && Number.isFinite(params.seed)) {
+    if (schemaSpec.supportsSeed && allowed.has('seed')) {
+      fields.seed = Math.floor(params.seed);
+    } else {
+      strippedProperties.push('seed');
+    }
+  }
+
+  if (typeof params.guidance === 'number' && Number.isFinite(params.guidance)) {
+    if (schemaSpec.supportsGuidance && allowed.has('guidance')) {
+      fields.guidance = Number(params.guidance);
+    } else {
+      strippedProperties.push('guidance');
+    }
+  }
+
+  let binaryRefBuffer: Buffer | null = null;
+  let binaryFieldName: string | null = null;
+  let refMime = params.referenceImageMimeType || 'image/png';
+
+  if (mode === 'edit') {
+    if (!params.referenceImageData) {
+      throw createTerminalCloudflareError({
+        message: 'A reference image is required for image-to-image editing.',
+        httpStatus: 400,
+        code: 'INVALID_REQUEST',
+      });
+    }
+    const mimeMatch = /^data:(image\/[a-zA-Z0-9.+-]+);base64,/.exec(params.referenceImageData);
+    if (mimeMatch?.[1]) {
+      refMime = mimeMatch[1];
+    }
+    const cleanB64 = params.referenceImageData.replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, '');
+
+    if (schemaSpec.encoding === 'multipart') {
+      const fieldName =
+        schemaSpec.imageInputField && allowed.has(schemaSpec.imageInputField)
+          ? schemaSpec.imageInputField
+          : allowed.has('input_image_0')
+          ? 'input_image_0'
+          : allowed.has('image')
+          ? 'image'
+          : null;
+      if (!fieldName) {
+        throw createTerminalCloudflareError({
+          message: `Cloudflare model ${schemaSpec.modelId} does not accept reference image inputs.`,
+          httpStatus: 400,
+          code: 'MODEL_INCOMPATIBLE',
+        });
+      }
+      binaryFieldName = fieldName;
+      binaryRefBuffer = Buffer.from(cleanB64, 'base64');
+    } else {
+      // Pick strictly ONE image property (prefer image_b64, then image) to satisfy unevaluatedProperties: false
+      if (allowed.has('image_b64')) {
+        fields.image_b64 = cleanB64;
+      } else if (allowed.has('image')) {
+        fields.image = Array.from(Buffer.from(cleanB64, 'base64'));
+      } else {
+        throw createTerminalCloudflareError({
+          message: `Cloudflare model ${schemaSpec.modelId} does not accept reference image inputs.`,
+          httpStatus: 400,
+          code: 'MODEL_INCOMPATIBLE',
+        });
+      }
+    }
+  }
+
+  const baseHeaders: Record<string, string> = {
+    ...(params.apiToken ? { Authorization: `Bearer ${params.apiToken}` } : {}),
+    Accept: 'image/png, image/jpeg, image/webp, application/json',
+  };
+
+  if (schemaSpec.encoding === 'multipart') {
+    const formData = new FormData();
+    for (const [k, v] of Object.entries(fields)) {
+      if (v !== undefined && v !== null) {
+        formData.append(k, String(v));
+      }
+    }
+    if (binaryRefBuffer && binaryFieldName) {
+      const blob = new Blob([new Uint8Array(binaryRefBuffer)], { type: refMime });
+      formData.append(binaryFieldName, blob, 'reference-image.png');
+    }
+    const usedProperties = [
+      ...Object.keys(fields),
+      ...(binaryFieldName ? [binaryFieldName] : []),
+    ];
+    return {
+      encoding: 'multipart',
+      body: formData,
+      // IMPORTANT: Never set manual Content-Type for FormData so runtime generates multipart boundary
+      headers: baseHeaders,
+      serializedFields: fields,
+      usedProperties,
+      strippedProperties,
+    };
+  }
+
+  return {
+    encoding: 'json',
+    body: JSON.stringify(fields),
+    headers: {
+      ...baseHeaders,
+      'Content-Type': 'application/json',
+    },
+    serializedFields: fields,
+    usedProperties: Object.keys(fields),
+    strippedProperties,
+  };
+}
+
+function detectImageMimeFromBytes(buf: Buffer): string | null {
+  if (buf.length < 12) return null;
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'image/png';
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
+  if (
+    buf.toString('ascii', 0, 4) === 'RIFF' &&
+    buf.toString('ascii', 8, 12) === 'WEBP'
+  ) {
+    return 'image/webp';
+  }
+  return null;
+}
+
 export async function callCloudflareImageGeneration(params: {
   prompt: string;
   negativePrompt?: string;
   aspectRatio?: string;
   mode?: 'generate' | 'edit';
   referenceImageData?: string;
+  referenceImageMimeType?: string;
+  steps?: number;
+  seed?: number;
+  guidance?: number;
   requestedModel?: string;
   fetchImpl?: FetchLike;
   env?: Record<string, string | undefined>;
@@ -1317,6 +1685,8 @@ export async function callCloudflareImageGeneration(params: {
   mimeType: string;
   modelUsed: string;
   aspectRatio: string;
+  encodingUsed: 'json' | 'multipart';
+  usedProperties: string[];
   dailyUsage: CloudflareDailyUsageSummary;
   performance?: CloudflarePerformanceMetrics;
 }> {
@@ -1345,12 +1715,12 @@ export async function callCloudflareImageGeneration(params: {
 
   const startCatalogMs = Date.now();
   const mediaCatalog = await fetchCloudflareImageCatalogCached({ fetchImpl: fetchFn, env });
-  const catalogDiscoveryMs = Date.now() - startCatalogMs;
-  const catalogCacheHit = catalogDiscoveryMs < 30;
+  const catalogCacheHit = Boolean(mediaCatalog.fromCache);
+  const catalogDiscoveryMs = catalogCacheHit ? 0 : Date.now() - startCatalogMs;
   if (!mediaCatalog.ok) {
     throw createTerminalCloudflareError({
       message: mediaCatalog.error || 'Unable to verify Cloudflare image models in live catalog.',
-      httpStatus: mediaCatalog.rateLimited ? 429 : 503,
+      httpStatus: mediaCatalog.rateLimited ? 429 : mediaCatalog.code === 'INVALID_API_KEY' ? 401 : 503,
       code: mediaCatalog.code || 'PROVIDER_ERROR',
     });
   }
@@ -1391,36 +1761,28 @@ export async function callCloudflareImageGeneration(params: {
   const safeAspect = CLOUDFLARE_ASPECT_DIMENSIONS[String(params.aspectRatio || '1:1')]
     ? String(params.aspectRatio || '1:1')
     : '1:1';
-  const dims = CLOUDFLARE_ASPECT_DIMENSIONS[safeAspect];
+  const schemaSpec = await fetchCloudflareImageModelSchemaCached({
+    modelId: chosen.id,
+    fetchImpl: fetchFn,
+    env,
+  });
+
+  const serialized = serializeCloudflareImageRequest(schemaSpec, {
+    prompt: params.prompt,
+    negativePrompt: params.negativePrompt,
+    aspectRatio: safeAspect,
+    mode,
+    referenceImageData: params.referenceImageData,
+    referenceImageMimeType: params.referenceImageMimeType,
+    steps: params.steps,
+    seed: params.seed,
+    guidance: params.guidance,
+    apiToken: cfg.apiToken,
+  });
+
   const runUrl = buildCloudflareRunUrl(cfg.accountId, chosen.id);
 
-  const modelIdLower = chosen.id.toLowerCase();
-  const isFlux = modelIdLower.includes('flux');
-  const isStableDiffusion = modelIdLower.includes('stable-diffusion') || modelIdLower.includes('sdxl');
-
-  const payload: Record<string, unknown> = {
-    prompt: String(params.prompt || '').trim().slice(0, 1500),
-  };
-  if (chosen.supportsDimensions && isStableDiffusion && !isFlux) {
-    payload.width = dims.width;
-    payload.height = dims.height;
-  }
-  if (chosen.supportsNegativePrompt && params.negativePrompt?.trim() && !isFlux) {
-    payload.negative_prompt = params.negativePrompt.trim().slice(0, 500);
-  }
-  if (mode === 'edit') {
-    if (!params.referenceImageData) {
-      throw createTerminalCloudflareError({
-        message: 'A reference image is required for image-to-image editing.',
-        httpStatus: 400,
-        code: 'INVALID_REQUEST',
-      });
-    }
-    const cleanB64 = params.referenceImageData.replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, '');
-    payload.image_b64 = cleanB64;
-    payload.image = Array.from(Buffer.from(cleanB64, 'base64'));
-  }
-
+  let measuredInferenceMs = 0;
   const execRes = await atomicReserveAndExecuteQuota(
     {
       scope: 'cloudflare_global',
@@ -1430,17 +1792,15 @@ export async function callCloudflareImageGeneration(params: {
     async () => {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), params.timeoutMs ?? 45000);
+      const startInferenceMs = Date.now();
       try {
         const res = await fetchFn(runUrl, {
           method: 'POST',
-          headers: {
-            Authorization: `Bearer ${cfg.apiToken}`,
-            'Content-Type': 'application/json',
-            Accept: 'image/png, image/jpeg, image/webp, application/json',
-          },
-          body: JSON.stringify(payload),
+          headers: serialized.headers,
+          body: serialized.body,
           signal: controller.signal,
         });
+        measuredInferenceMs = Date.now() - startInferenceMs;
 
         const contentType = String(res.headers?.get?.('content-type') || '').toLowerCase();
         if (!res.ok) {
@@ -1454,12 +1814,14 @@ export async function callCloudflareImageGeneration(params: {
           throw err;
         }
 
-        if (contentType.startsWith('image/')) {
+        if (contentType.startsWith('image/') || contentType.includes('application/octet-stream')) {
           const buf = Buffer.from(await res.arrayBuffer());
-          if (buf.length < 64) {
+          if (buf.length < 32) {
             throw new Error('Cloudflare Workers AI returned empty image bytes.');
           }
-          const mimeType = contentType.split(';')[0] || 'image/png';
+          const mimeType = contentType.startsWith('image/')
+            ? contentType.split(';')[0]
+            : detectImageMimeFromBytes(buf) || 'image/png';
           return {
             mimeType,
             imageDataUrl: `data:${mimeType};base64,${buf.toString('base64')}`,
@@ -1475,22 +1837,35 @@ export async function callCloudflareImageGeneration(params: {
           throw err;
         }
 
-        const b64 =
+        const rawImage =
           typeof bodyJson?.result?.image === 'string'
             ? bodyJson.result.image
+            : Array.isArray(bodyJson?.result?.images) && typeof bodyJson.result.images[0] === 'string'
+            ? bodyJson.result.images[0]
+            : typeof bodyJson?.result === 'string'
+            ? bodyJson.result
             : typeof bodyJson?.image === 'string'
             ? bodyJson.image
             : '';
-        if (!b64) {
+        if (!rawImage) {
           throw new Error('Cloudflare Workers AI did not return valid image output.');
         }
-        const imageDataUrl = b64.startsWith('data:image/')
-          ? b64
-          : `data:image/png;base64,${b64}`;
+        const imageDataUrl = rawImage.startsWith('data:image/')
+          ? rawImage
+          : `data:image/png;base64,${rawImage}`;
+        const mimeMatch = /^data:(image\/[a-zA-Z0-9.+-]+);base64,/.exec(imageDataUrl);
         return {
-          mimeType: 'image/png',
+          mimeType: mimeMatch?.[1] || 'image/png',
           imageDataUrl,
         };
+      } catch (err: any) {
+        if (err?.name === 'AbortError') {
+          const timeoutErr: any = new Error('Cloudflare Workers AI image request timed out. Please retry.');
+          timeoutErr.status = 504;
+          timeoutErr.code = 'PROVIDER_TIMEOUT';
+          throw timeoutErr;
+        }
+        throw err;
       } finally {
         clearTimeout(timer);
       }
@@ -1498,11 +1873,10 @@ export async function callCloudflareImageGeneration(params: {
   );
 
   const totalMs = Date.now() - startTotalMs;
-  const inferenceMs = Math.max(0, totalMs - catalogDiscoveryMs);
   const performance: CloudflarePerformanceMetrics = {
     catalogDiscoveryMs,
     catalogCacheHit,
-    inferenceMs,
+    inferenceMs: measuredInferenceMs || Math.max(0, totalMs - catalogDiscoveryMs),
     totalMs,
     lastMeasuredAt: new Date().toISOString(),
     source: 'image',
@@ -1519,6 +1893,8 @@ export async function callCloudflareImageGeneration(params: {
     mimeType: execRes.result.mimeType,
     modelUsed: chosen.id,
     aspectRatio: safeAspect,
+    encodingUsed: serialized.encoding,
+    usedProperties: serialized.usedProperties,
     dailyUsage: {
       dateUtc: execRes.usage.dateUtc,
       used: execRes.usage.used,

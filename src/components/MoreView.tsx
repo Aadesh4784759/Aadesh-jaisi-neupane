@@ -33,6 +33,7 @@ import {
   ExternalLink,
   Edit3,
   X,
+  ArrowLeftRight,
 } from 'lucide-react';
 import {
   AIMemoryItem,
@@ -78,11 +79,16 @@ const CameraScannerModal = lazy(() =>
 const TermsPrivacyModal = lazy(() =>
   import('./TermsPrivacyModal').then((m) => ({ default: m.TermsPrivacyModal }))
 );
+const TransferView = lazy(() =>
+  import('./TransferView').then((m) => ({ default: m.TransferView }))
+);
 
 export type MorePageToolId =
   | 'conversation-log'
   | 'personal-memory'
   | 'profile-shortcut'
+  | 'transfer-hub'
+  | 'owner-admin'
   | 'image-gen'
   | 'gallery'
   | 'world-time'
@@ -130,6 +136,15 @@ interface MoreViewProps {
   onToggleMemoryApproved?: (id: string) => void;
   onDeleteMemory?: (id: string) => void;
   onClearAllMemories?: () => Promise<void> | void;
+  initialTool?: MorePageToolId | null;
+  isOwnerAdmin?: boolean;
+  onOpenAdmin?: () => void;
+  onAttachTransferredFileToChat?: (file: {
+    name: string;
+    mimeType: string;
+    dataUrl?: string;
+    textContent?: string;
+  }) => void;
 }
 
 type ToolCategoryGroup =
@@ -202,6 +217,14 @@ const TOOL_ITEMS: Array<{
     category: 'Creative & Media',
     icon: Video,
     accentClass: 'text-rose-300 bg-rose-500/20 border-rose-400/35',
+  },
+  {
+    id: 'transfer-hub',
+    title: 'Transfer & Quick Share',
+    description: 'Translate phrases, swap languages, or transfer encrypted local files.',
+    category: 'Language & Communication',
+    icon: ArrowLeftRight,
+    accentClass: 'text-sky-300 bg-sky-500/20 border-sky-400/35',
   },
   {
     id: 'translation',
@@ -340,10 +363,20 @@ export const MoreView: React.FC<MoreViewProps> = ({
   onToggleMemoryApproved: propOnToggleMemoryApproved,
   onDeleteMemory: propOnDeleteMemory,
   onClearAllMemories: propOnClearAllMemories,
+  initialTool = null,
+  isOwnerAdmin = false,
+  onOpenAdmin,
+  onAttachTransferredFileToChat,
 }) => {
-  const [selectedTool, setSelectedTool] = useState<MorePageToolId | null>(null);
+  const [selectedTool, setSelectedTool] = useState<MorePageToolId | null>(initialTool);
   const [scannerOpen, setScannerOpen] = useState(false);
   const [isTermsOpen, setIsTermsOpen] = useState(false);
+
+  useEffect(() => {
+    if (initialTool) {
+      setSelectedTool(initialTool);
+    }
+  }, [initialTool]);
 
   // Conversation Log state
   const [logSearch, setLogSearch] = useState('');
@@ -943,7 +976,7 @@ export const MoreView: React.FC<MoreViewProps> = ({
                         ? 'llama-3.3-70b-versatile'
                         : settings.aiProvider === 'openrouter'
                         ? 'openrouter/free'
-                        : 'gemini-2.5-flash')}
+                        : 'gemini-3.1-flash-lite')}
                   </div>
                 </div>
                 <div className="p-4 rounded-2xl v2-neu-inset border border-white/10 space-y-1">
@@ -990,6 +1023,27 @@ export const MoreView: React.FC<MoreViewProps> = ({
                 settings={settings}
                 isOnline={isOnline}
                 onRecordTranslationMetric={onRecordTranslationMetric}
+              />
+            </Suspense>
+          )}
+
+          {selectedTool === 'transfer-hub' && (
+            <Suspense fallback={<div className="p-6 text-xs text-purple-200">Loading Transfer Hub...</div>}>
+              <TransferView
+                userId={user.id}
+                userName={user.name}
+                settings={settings}
+                isOnline={isOnline}
+                onUpdateSettings={onUpdateSettings || (() => {})}
+                onRecordTranslationMetric={onRecordTranslationMetric}
+                onOpenInChat={(text) => onSendToChat(text)}
+                onAttachFileToChat={(file) => {
+                  if (onAttachTransferredFileToChat) {
+                    onAttachTransferredFileToChat(file);
+                  } else if (file.textContent) {
+                    onSendToChat(`Analyze transferred file (${file.name}):\n\n${file.textContent}`);
+                  }
+                }}
               />
             </Suspense>
           )}

@@ -8,6 +8,96 @@ export interface LocationData {
   city?: string;
 }
 
+export type ChatCapabilityId =
+  | 'normal'
+  | 'deep_search'
+  | 'think_deeper'
+  | 'future_planning'
+  | 'astrology'
+  | 'image_understanding'
+  | 'recommendations'
+  | 'creative_writing'
+  | 'translation'
+  | 'learning_education'
+  | 'document_analysis'
+  | 'coding_assistant';
+
+export type ImageAnalysisModeId =
+  | 'general'
+  | 'educational'
+  | 'document_pdf'
+  | 'screenshot'
+  | 'chart_graph'
+  | 'math'
+  | 'comparison'
+  | 'handwriting';
+
+export type RecommendationCategoryId =
+  | 'education'
+  | 'career'
+  | 'technology'
+  | 'products_services'
+  | 'productivity'
+  | 'travel'
+  | 'problem_solving';
+
+export interface StructuredImageAnalysisResult {
+  extractedText?: string;
+  uncertainties?: string[];
+  whatDetected: string;
+  importantObservations: string[];
+  detailedExplanation: string;
+  possibleLimitations: string[];
+  practicalConclusions: string[];
+  recommendedNextSteps: string[];
+  providerUsed?: string;
+  modelUsed?: string;
+  generatedAt?: string;
+  status?: string;
+  latencyMs?: number;
+}
+
+export interface StructuredRecommendationResult {
+  category: RecommendationCategoryId;
+  recommendedOption: string;
+  whyRecommended: string;
+  advantages: string[];
+  disadvantages: string[];
+  alternatives: Array<{ name: string; bestFor: string }>;
+  limitations: string[];
+  clarifyingQuestions?: string[];
+  sources?: GroundingSource[];
+  providerUsed?: string;
+  modelUsed?: string;
+  generatedAt?: string;
+  status?: string;
+  latencyMs?: number;
+}
+
+export interface AstrologyReadingResult {
+  system: 'vedic' | 'western';
+  signOrRashi: string;
+  nakshatraNote?: string;
+  timeframe: 'daily' | 'weekly' | 'monthly';
+  overview: string;
+  insights: {
+    focusAndMindset: string;
+    relationships: string;
+    workAndGrowth: string;
+  };
+  cautionNotes: string[];
+  uncertaintyNotice: string;
+  disclaimer: string;
+  providerUsed?: string;
+  modelUsed?: string;
+  generatedAt?: string;
+  status?: string;
+  latencyMs?: number;
+}
+
+export type BottomNavTab = 'chat' | 'analysis' | 'explore' | 'voice' | 'more' | 'settings';
+export type AppTab = BottomNavTab | 'admin' | 'transfer';
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'model' | 'participant';
@@ -19,7 +109,9 @@ export interface ChatMessage {
   translationLanguage?: string;
   detectedLanguage?: string;
   timestamp: number;
+  generatedAt?: string;
   imageUrl?: string;
+  multiImageUrls?: string[];
   videoUrl?: string;
   attachmentName?: string;
   attachmentText?: string;
@@ -35,6 +127,8 @@ export interface ChatMessage {
   pinnedAt?: number;
   isOffline?: boolean;
   isError?: boolean;
+  errorMessage?: string;
+  status?: 'pending' | 'streaming' | 'completed' | 'failed' | 'stopped';
   isStreaming?: boolean;
   editedAt?: number;
   sources?: GroundingSource[];
@@ -43,11 +137,30 @@ export interface ChatMessage {
   failoverOccurred?: boolean;
   fallbackFromProvider?: AIProviderId;
   latencyMs?: number;
+  capability?: ChatCapabilityId;
+  extractedText?: string;
+  uncertainties?: string[];
+  structuredAnalysis?: StructuredImageAnalysisResult;
+  analysisMode?: ImageAnalysisModeId;
+  recommendation?: StructuredRecommendationResult;
+  astrologyData?: AstrologyReadingResult;
+  isGeneratedImage?: boolean;
+  imagePrompt?: string;
+  imageAspectRatio?: string;
+  imageStyle?: string;
 }
 
 export interface GroundingSource {
   title: string;
   uri: string;
+}
+
+export interface SupportConsentRecord {
+  granted: boolean;
+  grantedAt: string;
+  grantedByUid?: string;
+  reason?: string;
+  scope?: string;
 }
 
 export interface ChatSession {
@@ -59,6 +172,7 @@ export interface ChatSession {
   targetLanguage: string;
   category?: string;
   tags?: string[];
+  supportConsent?: SupportConsentRecord;
 }
 
 export interface GeotaggedMedia {
@@ -199,6 +313,10 @@ export interface UserProfile {
   lastActiveDate: string; // YYYY-MM-DD in user's IANA timezone
   streakHistory: DailyStreakDay[];
   badges: AchievementBadge[];
+  voiceProvider?: 'auto' | 'gemini' | 'browser';
+  voiceName?: 'Kore' | 'Puck' | 'Charon' | 'Fenrir' | 'Zephyr';
+  smartSuggestionsEnabled?: boolean;
+  astrologySystem?: 'vedic' | 'western';
 }
 
 export interface TransferHistoryEntry {
@@ -315,6 +433,10 @@ export interface AppSettings {
   reducedAnimations?: boolean;
   biometricLockEnabled?: boolean;
   analyticsConsent?: boolean;
+  voiceProvider?: 'auto' | 'gemini' | 'browser';
+  voiceName?: 'Kore' | 'Puck' | 'Charon' | 'Fenrir' | 'Zephyr';
+  smartSuggestionsEnabled?: boolean;
+  astrologySystem?: 'vedic' | 'western';
 }
 
 export type MemoryCategory =

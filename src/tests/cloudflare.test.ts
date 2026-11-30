@@ -709,7 +709,16 @@ test('CF11: 24-hour model catalog caching, performance header injection, and lat
     path.resolve(process.cwd(), 'src/components/AIProviderSelector.tsx'),
     'utf8'
   );
-  assert.match(selectorSrc, /isOwner\s*=\s*auth\?\.currentUser\?\.email\?\.toLowerCase\(\)\s*===\s*'aadeshjaisi6@gmail\.com'/);
-  assert.match(selectorSrc, /isOwner\s*\?\s*\(/);
+  assert.equal(/Owner-only diagnostic/i.test(selectorSrc), false);
+  assert.equal(/Admin Dashboard/i.test(selectorSrc), false);
+  assert.equal(/\bisOwner\b/.test(selectorSrc), false);
+
+  const adminSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/AdminDashboardView.tsx'),
+    'utf8'
+  );
+  assert.match(adminSrc, /\/api\/admin\/owner\/cloudflare\/test/);
+  assert.match(adminSrc, /latencyBreakdown/);
 });
+
 

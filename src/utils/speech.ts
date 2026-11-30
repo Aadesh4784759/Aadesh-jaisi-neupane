@@ -1,4 +1,9 @@
 // Speech Recognition & Synthesis utility for hands-free AI voice interaction
+import { buildApiUrl } from './apiConfig';
+import { getAuthHeaders } from './firebase';
+
+export const DISCRETE_VOICE_SPEEDS = [0.75, 1.0, 1.25, 1.5, 2.0] as const;
+export type DiscreteVoiceSpeed = (typeof DISCRETE_VOICE_SPEEDS)[number];
 
 export interface SpeechRecognitionHandlers {
   onStart?: () => void;
@@ -9,6 +14,7 @@ export interface SpeechRecognitionHandlers {
 
 export interface VoicePlaybackState {
   isSpeaking: boolean;
+  isLoading: boolean;
   isPaused: boolean;
   isMuted: boolean;
   currentText: string;
@@ -17,6 +23,9 @@ export interface VoicePlaybackState {
   volume: number;
   intensity: number; // 0.0 to 1.0 real-time audio envelope
   lastError: string | null;
+  sourceEngine: 'gemini' | 'browser' | null;
+  modelUsed?: string;
+  fallbackNotice?: string | null;
 }
 
 export interface SpeakOptions {
@@ -24,9 +33,25 @@ export interface SpeakOptions {
   pitch?: number;
   volume?: number;
   voiceURI?: string;
+  fallbackNotice?: string | null;
   onStart?: () => void;
   onEnd?: () => void;
   onError?: (err: any) => void;
+}
+
+export interface SmartSpeakOptions extends SpeakOptions {
+  text: string;
+  langCode?: string;
+  voiceProvider?: 'auto' | 'gemini' | 'browser';
+  voiceName?: string;
+  style?: string;
+  languageName?: string;
+}
+
+export interface NepaliVoiceSupportStatus {
+  supported: boolean;
+  matchingVoices: string[];
+  message: string;
 }
 
 function mapRecognitionError(errorCode: string): string {
@@ -48,7 +73,7 @@ function mapRecognitionError(errorCode: string): string {
 }
 
 export function cleanTextForSpeech(text: string): string {
-  return text
+  return String(text || '')
     .replace(/```[\s\S]*?```/g, ' Code snippet omitted. ')
     .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
     .replace(/`([^`]+)`/g, '$1')
@@ -56,6 +81,20 @@ export function cleanTextForSpeech(text: string): string {
     .replace(/[•\-\+]\s+/g, '')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+export function normalizeDiscreteVoiceSpeed(rate?: number): number {
+  if (typeof rate !== 'number' || !Number.isFinite(rate)) return 1.0;
+  let closest: number = 1.0;
+  let minDiff = Number.POSITIVE_INFINITY;
+  for (const preset of DISCRETE_VOICE_SPEEDS) {
+    const diff = Math.abs(rate - preset);
+    if (diff < minDiff) {
+      minDiff = diff;
+      closest = preset;
+    }
+  }
+  return minDiff <= 0.12 ? closest : Math.max(0.5, Math.min(2.0, Number(rate.toFixed(2))));
 }
 
 export function splitIntoSpeechChunks(text: string, maxLength: number = 175): string[] {
@@ -76,7 +115,6 @@ export function splitIntoSpeechChunks(text: string, maxLength: number = 175): st
       if (trimmed.length <= maxLength) {
         current = trimmed;
       } else {
-        // Hard-split oversized sentence on word boundaries
         const words = trimmed.split(' ');
         let sub = '';
         for (const word of words) {
@@ -111,7 +149,6 @@ export function resolveSpeechCodeForText(text: string, preferredLangCode?: strin
     if (code === 'de' || code === 'de-de') return 'de-DE';
     if (code.includes('-')) return preferredLangCode;
   }
-  // Detect scripts
   if (/[\u0900-\u097F]/.test(clean)) {
     return 'ne-NP';
   }
@@ -122,6 +159,48 @@ export function resolveSpeechCodeForText(text: string, preferredLangCode?: strin
   return 'en-US';
 }
 
+export function isNepaliLanguageCode(langCode?: string): boolean {
+  const normalized = String(langCode || '').trim().toLowerCase();
+  return normalized === 'ne' || normalized === 'nep' || normalized === 'ne-np' || normalized.startsWith('ne-');
+}
+
+export function inspectBrowserNepaliVoices(voices?: SpeechSynthesisVoice[]): NepaliVoiceSupportStatus {
+  const list =
+    voices ??
+    (typeof window !== 'undefined' && 'speechSynthesis' in window
+      ? window.speechSynthesis.getVoices() || []
+      : []);
+  const matching = list
+    .filter((v) => {
+      const l = String(v.lang || '').toLowerCase();
+      const n = String(v.name || '').toLowerCase();
+      return l === 'ne' || l === 'ne-np' || l.startsWith('ne-') || n.includes('nepali');
+    })
+    .map((v) => `${v.name} (${v.lang})`);
+
+  if (matching.length > 0) {
+    return {
+      supported: true,
+      matchingVoices: matching,
+      message: `Genuine Nepali voice available (${matching[0]}).`,
+    };
+  }
+  return {
+    supported: false,
+    matchingVoices: [],
+    message:
+      'No native Nepali (ne-NP) browser TTS voice is installed on this device. Select Auto / Gemini AI Voice for Nepali audio, or use Browser TTS for supported languages.',
+  };
+}
+
+interface ClientTtsCacheEntry {
+  url: string;
+  modelUsed: string;
+  voiceName: string;
+  mimeType: string;
+}
+
+const MAX_CLIENT_TTS_CACHE = 25;
 
 export class VoiceAssistant {
   private recognition: any = null;
@@ -140,8 +219,13 @@ export class VoiceAssistant {
   private defaultPitch: number = 1.0;
   private defaultVolume: number = 1.0;
 
+  private activeAudioElement: HTMLAudioElement | null = null;
+  private activeFetchAbort: AbortController | null = null;
+  private clientAudioCache = new Map<string, ClientTtsCacheEntry>();
+
   private playbackState: VoicePlaybackState = {
     isSpeaking: false,
+    isLoading: false,
     isPaused: false,
     isMuted: false,
     currentText: '',
@@ -150,6 +234,9 @@ export class VoiceAssistant {
     volume: 1.0,
     intensity: 0,
     lastError: null,
+    sourceEngine: null,
+    modelUsed: undefined,
+    fallbackNotice: null,
   };
 
   private listeners = new Set<(state: VoicePlaybackState) => void>();
@@ -212,6 +299,13 @@ export class VoiceAssistant {
     return voices.filter((v) => v.lang.toLowerCase().startsWith(prefix));
   }
 
+  public inspectNepaliVoiceSupport(): NepaliVoiceSupportStatus {
+    const voices = this.isSpeechSynthesisSupported()
+      ? window.speechSynthesis.getVoices() || this.cachedVoices
+      : [];
+    return inspectBrowserNepaliVoices(voices);
+  }
+
   public getPlaybackState(): VoicePlaybackState {
     return { ...this.playbackState };
   }
@@ -256,6 +350,18 @@ export class VoiceAssistant {
     }
   }
 
+  private cleanupActiveAudioElement(): void {
+    if (this.activeAudioElement) {
+      try {
+        this.activeAudioElement.onended = null;
+        this.activeAudioElement.onerror = null;
+        this.activeAudioElement.pause();
+        this.activeAudioElement.src = '';
+      } catch {}
+      this.activeAudioElement = null;
+    }
+  }
+
   public startListening(
     langCode: string,
     handlers: SpeechRecognitionHandlers
@@ -267,8 +373,7 @@ export class VoiceAssistant {
       return false;
     }
 
-    // Stop AI playback to prevent acoustic feedback / self-listening
-    if (this.playbackState.isSpeaking) {
+    if (this.playbackState.isSpeaking || this.playbackState.isLoading) {
       this.stopSpeaking();
     }
 
@@ -346,14 +451,24 @@ export class VoiceAssistant {
     return this.isListening;
   }
 
-  private resolveVoice(langCode: string, voiceURI?: string): SpeechSynthesisVoice | undefined {
+  /**
+   * Resolves a genuine browser voice matching the exact language.
+   * NEVER silently substitutes Hindi (`hi`) or English (`en`) as a Nepali (`ne`) voice.
+   */
+  public resolveVoice(langCode: string, voiceURI?: string): SpeechSynthesisVoice | undefined {
+    if (!this.isSpeechSynthesisSupported()) return undefined;
     const voices = window.speechSynthesis.getVoices() || this.cachedVoices;
     if (voices.length > 0) this.cachedVoices = voices;
     if (!voices.length) return undefined;
 
     if (voiceURI) {
       const explicit = voices.find((v) => v.voiceURI === voiceURI);
-      if (explicit) return explicit;
+      if (explicit) {
+        if (isNepaliLanguageCode(langCode) && !isNepaliLanguageCode(explicit.lang)) {
+          return undefined;
+        }
+        return explicit;
+      }
     }
 
     const lowerLang = (langCode || 'en-US').toLowerCase();
@@ -365,11 +480,6 @@ export class VoiceAssistant {
     const prefixMatch = voices.find((v) => v.lang.toLowerCase().startsWith(prefix));
     if (prefixMatch) return prefixMatch;
 
-    // Devanagari script compatibility fallback if browser lacks dedicated ne-NP TTS voice
-    if (prefix === 'ne') {
-      return voices.find((v) => v.lang.toLowerCase().startsWith('hi'));
-    }
-
     return undefined;
   }
 
@@ -379,6 +489,7 @@ export class VoiceAssistant {
       this.stopIntensityLoop();
       this.updateState({
         isSpeaking: false,
+        isLoading: false,
         isPaused: false,
         intensity: 0,
       });
@@ -424,6 +535,7 @@ export class VoiceAssistant {
       const friendlyErr = 'Voice synthesis playback was interrupted by the browser.';
       this.updateState({
         isSpeaking: false,
+        isLoading: false,
         isPaused: false,
         intensity: 0,
         lastError: friendlyErr,
@@ -437,20 +549,51 @@ export class VoiceAssistant {
     }
   }
 
-  // Text to Speech (chunked for desktop & Android Chrome reliability)
+  // Browser Text-to-Speech (chunked for desktop & Android Chrome reliability)
   public speak(
     text: string,
     langCode: string = 'en-US',
     options?: SpeakOptions
   ): void {
+    const cleanText = cleanTextForSpeech(text);
+    const effectiveLang = langCode || 'en-US';
+
     if (!this.isSpeechSynthesisSupported()) {
-      const msg = 'Text-to-speech is not supported in this browser.';
-      this.updateState({ lastError: msg });
+      const msg = 'Browser text-to-speech is not supported in this browser.';
+      this.updateState({ isSpeaking: false, isLoading: false, lastError: msg });
+      options?.onError?.(new Error(msg));
       options?.onEnd?.();
       return;
     }
 
+    if (isNepaliLanguageCode(effectiveLang)) {
+      const nepaliSupport = this.inspectNepaliVoiceSupport();
+      if (!nepaliSupport.supported) {
+        const msg =
+          options?.fallbackNotice ||
+          nepaliSupport.message;
+        this.updateState({
+          isSpeaking: false,
+          isLoading: false,
+          isPaused: false,
+          intensity: 0,
+          sourceEngine: null,
+          fallbackNotice: msg,
+          lastError: msg,
+        });
+        options?.onError?.(new Error(msg));
+        options?.onEnd?.();
+        return;
+      }
+    }
+
     try {
+      this.cleanupActiveAudioElement();
+      if (this.activeFetchAbort) {
+        this.activeFetchAbort.abort();
+        this.activeFetchAbort = null;
+      }
+
       this.speechToken += 1;
       const token = this.speechToken;
       if (window.speechSynthesis.speaking || window.speechSynthesis.pending || window.speechSynthesis.paused) {
@@ -460,10 +603,9 @@ export class VoiceAssistant {
         window.speechSynthesis.resume();
       }
 
-      const cleanText = cleanTextForSpeech(text);
       if (!cleanText) {
         this.stopIntensityLoop();
-        this.updateState({ isSpeaking: false, isPaused: false, intensity: 0 });
+        this.updateState({ isSpeaking: false, isLoading: false, isPaused: false, intensity: 0 });
         options?.onEnd?.();
         return;
       }
@@ -476,10 +618,11 @@ export class VoiceAssistant {
       this.activeChunks = splitIntoSpeechChunks(cleanText, 175);
       this.activeChunkIndex = 0;
       this.activeOptions = options;
-      this.activeLangCode = langCode || 'en-US';
+      this.activeLangCode = effectiveLang;
 
       this.updateState({
         isSpeaking: true,
+        isLoading: false,
         isPaused: false,
         currentText: cleanText,
         currentLang: this.activeLangCode,
@@ -487,6 +630,9 @@ export class VoiceAssistant {
         volume: effectiveVolume,
         intensity: this.playbackState.isMuted ? 0 : 0.45 * effectiveVolume,
         lastError: null,
+        sourceEngine: 'browser',
+        modelUsed: 'browser-speech-synthesis',
+        fallbackNotice: options?.fallbackNotice ?? null,
       });
 
       options?.onStart?.();
@@ -495,13 +641,270 @@ export class VoiceAssistant {
     } catch (err) {
       console.error('Speech synthesis failure:', err);
       this.stopIntensityLoop();
-      this.updateState({ isSpeaking: false, isPaused: false, intensity: 0 });
+      this.updateState({ isSpeaking: false, isLoading: false, isPaused: false, intensity: 0 });
       options?.onEnd?.();
     }
   }
 
+  private playCachedOrDecodedAudio(
+    entry: ClientTtsCacheEntry,
+    cleanText: string,
+    effectiveLang: string,
+    effectiveRate: number,
+    effectiveVolume: number,
+    token: number,
+    options?: SmartSpeakOptions
+  ): void {
+    if (token !== this.speechToken) return;
+
+    this.cleanupActiveAudioElement();
+    const audio = new Audio(entry.url);
+    audio.playbackRate = effectiveRate;
+    audio.volume = this.playbackState.isMuted ? 0 : effectiveVolume;
+    this.activeAudioElement = audio;
+    this.activeOptions = options;
+    this.activeLangCode = effectiveLang;
+
+    audio.onended = () => {
+      if (token !== this.speechToken) return;
+      this.cleanupActiveAudioElement();
+      this.stopIntensityLoop();
+      this.updateState({
+        isSpeaking: false,
+        isLoading: false,
+        isPaused: false,
+        intensity: 0,
+      });
+      options?.onEnd?.();
+    };
+
+    audio.onerror = () => {
+      if (token !== this.speechToken) return;
+      this.cleanupActiveAudioElement();
+      this.stopIntensityLoop();
+      this.updateState({
+        isSpeaking: false,
+        isLoading: false,
+        isPaused: false,
+        intensity: 0,
+        lastError: 'Unable to play generated AI audio stream.',
+      });
+      options?.onError?.(new Error('Audio element playback error'));
+    };
+
+    this.updateState({
+      isSpeaking: true,
+      isLoading: false,
+      isPaused: false,
+      currentText: cleanText,
+      currentLang: effectiveLang,
+      rate: effectiveRate,
+      volume: effectiveVolume,
+      intensity: this.playbackState.isMuted ? 0 : 0.5 * effectiveVolume,
+      lastError: null,
+      sourceEngine: 'gemini',
+      modelUsed: entry.modelUsed,
+      fallbackNotice: null,
+    });
+
+    options?.onStart?.();
+    this.startIntensityLoop();
+    audio.play().catch((playErr) => {
+      if (token !== this.speechToken) return;
+      this.cleanupActiveAudioElement();
+      this.stopIntensityLoop();
+      this.updateState({
+        isSpeaking: false,
+        isLoading: false,
+        isPaused: false,
+        intensity: 0,
+        lastError: playErr?.message || 'Browser blocked audio playback. Tap Play again.',
+      });
+      options?.onError?.(playErr);
+    });
+  }
+
+  /**
+   * Unified non-blocking TTS engine:
+   * - Respects client-side LRU cache so repeated audio plays instantaneously
+   * - Uses server Gemini TTS (/api/voice/tts) when voiceProvider is 'auto' or 'gemini'
+   * - Cleanly falls back to Browser TTS (while never faking Nepali when unsupported)
+   */
+  public async speakSmart(options: SmartSpeakOptions): Promise<void> {
+    const cleanText = cleanTextForSpeech(options.text);
+    const effectiveLang = resolveSpeechCodeForText(cleanText, options.langCode);
+    const effectiveRate = normalizeDiscreteVoiceSpeed(options.rate ?? this.defaultRate);
+    const effectiveVolume = Math.max(
+      0,
+      Math.min(1, options.volume ?? this.defaultVolume ?? this.playbackState.volume ?? 1.0)
+    );
+    const providerPref = options.voiceProvider || 'auto';
+    const voiceName = options.voiceName || 'Kore';
+
+    if (!cleanText) {
+      this.stopSpeaking();
+      options.onEnd?.();
+      return;
+    }
+
+    if (providerPref === 'browser') {
+      this.speak(cleanText, effectiveLang, {
+        ...options,
+        rate: effectiveRate,
+        volume: effectiveVolume,
+      });
+      return;
+    }
+
+    this.stopSpeaking();
+    this.speechToken += 1;
+    const token = this.speechToken;
+
+    const cacheKey = `${voiceName}:${effectiveLang}:${cleanText}`;
+    const cached = this.clientAudioCache.get(cacheKey);
+    if (cached) {
+      this.clientAudioCache.delete(cacheKey);
+      this.clientAudioCache.set(cacheKey, cached);
+      this.playCachedOrDecodedAudio(
+        cached,
+        cleanText,
+        effectiveLang,
+        effectiveRate,
+        effectiveVolume,
+        token,
+        options
+      );
+      return;
+    }
+
+    this.updateState({
+      isSpeaking: false,
+      isLoading: true,
+      isPaused: false,
+      currentText: cleanText,
+      currentLang: effectiveLang,
+      rate: effectiveRate,
+      volume: effectiveVolume,
+      intensity: 0,
+      lastError: null,
+      sourceEngine: 'gemini',
+      fallbackNotice: null,
+    });
+
+    const controller = new AbortController();
+    this.activeFetchAbort = controller;
+
+    try {
+      const headers = await getAuthHeaders({
+        'Content-Type': 'application/json',
+      });
+      const response = await fetch(buildApiUrl('/api/voice/tts'), {
+        method: 'POST',
+        headers,
+        signal: controller.signal,
+        body: JSON.stringify({
+          text: cleanText,
+          voiceName,
+          style: options.style,
+          languageCode: effectiveLang,
+          languageName: options.languageName || (isNepaliLanguageCode(effectiveLang) ? 'Nepali' : undefined),
+          speed: effectiveRate,
+        }),
+      });
+
+      if (token !== this.speechToken) return;
+
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data?.audioBase64) {
+        throw new Error(data?.error || `Voice service unavailable (${response.status})`);
+      }
+
+      const binary = atob(data.audioBase64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) {
+        bytes[i] = binary.charCodeAt(i);
+      }
+      const mimeType = String(data.mimeType || 'audio/wav');
+      const blob = new Blob([bytes], { type: mimeType });
+      const objectUrl = URL.createObjectURL(blob);
+
+      if (this.clientAudioCache.size >= MAX_CLIENT_TTS_CACHE) {
+        const oldestKey = this.clientAudioCache.keys().next().value;
+        if (oldestKey) {
+          const oldEntry = this.clientAudioCache.get(oldestKey);
+          if (oldEntry) {
+            try {
+              URL.revokeObjectURL(oldEntry.url);
+            } catch {}
+          }
+          this.clientAudioCache.delete(oldestKey);
+        }
+      }
+
+      const cacheEntry: ClientTtsCacheEntry = {
+        url: objectUrl,
+        modelUsed: String(data.modelUsed || 'gemini-tts'),
+        voiceName: String(data.voiceName || voiceName),
+        mimeType,
+      };
+      this.clientAudioCache.set(cacheKey, cacheEntry);
+
+      this.playCachedOrDecodedAudio(
+        cacheEntry,
+        cleanText,
+        effectiveLang,
+        effectiveRate,
+        effectiveVolume,
+        token,
+        options
+      );
+    } catch (err: any) {
+      if (token !== this.speechToken || err?.name === 'AbortError') {
+        return;
+      }
+
+      const reason = err?.message || 'AI Voice service failed.';
+      if (providerPref === 'gemini') {
+        this.updateState({
+          isSpeaking: false,
+          isLoading: false,
+          isPaused: false,
+          intensity: 0,
+          sourceEngine: null,
+          lastError: reason,
+        });
+        options.onError?.(err);
+        return;
+      }
+
+      // Auto fallback to Browser TTS (never pretending English/Hindi is Nepali)
+      const fallbackMsg = isNepaliLanguageCode(effectiveLang)
+        ? `Gemini voice unavailable (${reason}). Checking native Nepali browser voice...`
+        : `Switched to Browser TTS fallback (${reason})`;
+
+      this.speak(cleanText, effectiveLang, {
+        ...options,
+        rate: effectiveRate,
+        volume: effectiveVolume,
+        fallbackNotice: fallbackMsg,
+      });
+    } finally {
+      if (this.activeFetchAbort === controller) {
+        this.activeFetchAbort = null;
+      }
+    }
+  }
+
   public pauseSpeaking(): void {
-    if (!this.isSpeechSynthesisSupported() || !this.playbackState.isSpeaking) return;
+    if (!this.playbackState.isSpeaking) return;
+    if (this.activeAudioElement) {
+      try {
+        this.activeAudioElement.pause();
+        this.updateState({ isPaused: true, intensity: 0 });
+      } catch {}
+      return;
+    }
+    if (!this.isSpeechSynthesisSupported()) return;
     try {
       window.speechSynthesis.pause();
       this.updateState({ isPaused: true, intensity: 0 });
@@ -509,7 +912,15 @@ export class VoiceAssistant {
   }
 
   public resumeSpeaking(): void {
-    if (!this.isSpeechSynthesisSupported() || !this.playbackState.isSpeaking) return;
+    if (!this.playbackState.isSpeaking) return;
+    if (this.activeAudioElement) {
+      try {
+        void this.activeAudioElement.play();
+        this.updateState({ isPaused: false });
+      } catch {}
+      return;
+    }
+    if (!this.isSpeechSynthesisSupported()) return;
     try {
       window.speechSynthesis.resume();
       this.updateState({ isPaused: false });
@@ -521,7 +932,11 @@ export class VoiceAssistant {
     const isPaused = this.playbackState.isPaused;
     this.updateState({ isMuted: muted, intensity: muted ? 0 : this.playbackState.intensity });
 
-    // Re-apply volume on remaining queued chunks immediately if speaking
+    if (this.activeAudioElement) {
+      this.activeAudioElement.volume = muted ? 0 : this.playbackState.volume;
+      return;
+    }
+
     if (wasSpeaking && !isPaused && this.isSpeechSynthesisSupported()) {
       const remaining = this.activeChunks.slice(this.activeChunkIndex).join(' ');
       if (remaining) {
@@ -556,11 +971,16 @@ export class VoiceAssistant {
       volume: this.defaultVolume,
     });
 
+    if (this.activeAudioElement) {
+      this.activeAudioElement.playbackRate = this.defaultRate;
+      this.activeAudioElement.volume = this.playbackState.isMuted ? 0 : this.defaultVolume;
+      return;
+    }
+
     if (rateChanged && this.activeOptions && typeof this.activeOptions.rate === 'number') {
       this.activeOptions = { ...this.activeOptions, rate: this.defaultRate };
     }
 
-    // Re-apply updated rate on remaining queued chunks immediately if actively speaking
     if (
       rateChanged &&
       this.playbackState.isSpeaking &&
@@ -592,11 +1012,16 @@ export class VoiceAssistant {
   }
 
   public clearError(): void {
-    this.updateState({ lastError: null });
+    this.updateState({ lastError: null, fallbackNotice: null });
   }
 
   public stopSpeaking(): void {
     this.speechToken += 1;
+    if (this.activeFetchAbort) {
+      this.activeFetchAbort.abort();
+      this.activeFetchAbort = null;
+    }
+    this.cleanupActiveAudioElement();
     this.stopIntensityLoop();
     if (this.isSpeechSynthesisSupported()) {
       try {
@@ -605,6 +1030,7 @@ export class VoiceAssistant {
     }
     this.updateState({
       isSpeaking: false,
+      isLoading: false,
       isPaused: false,
       intensity: 0,
     });

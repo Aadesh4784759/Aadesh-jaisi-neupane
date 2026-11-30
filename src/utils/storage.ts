@@ -37,6 +37,7 @@ const STORAGE_KEYS = {
   AUTOMATION_HISTORY: 'aadesh_ai_automation_history_v1',
   AUTOMATION_SCHEDULES: 'aadesh_ai_automation_schedules_v1',
   AUTOMATION_LOGS: 'aadesh_ai_automation_logs_v1',
+  ACTIVE_TAB: 'aadesh_ai_active_tab_v1',
 };
 
 export const DEFAULT_SESSION_CATEGORIES = [
@@ -130,6 +131,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
   reducedAnimations: false,
   biometricLockEnabled: false,
   analyticsConsent: false,
+  voiceProvider: 'auto',
+  voiceName: 'Kore',
+  smartSuggestionsEnabled: true,
+  astrologySystem: 'vedic',
 };
 
 export const INITIAL_METRICS: EngagementMetrics = {
@@ -966,4 +971,22 @@ export const recordLoginActivity = (
   return updated;
 };
 
+const VALID_APP_TABS = new Set<string>(['chat', 'analysis', 'explore', 'voice', 'more', 'settings', 'admin']);
 
+export const getStoredActiveTab = (): import('../types').AppTab => {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.ACTIVE_TAB);
+    if (raw && VALID_APP_TABS.has(raw)) {
+      return raw as import('../types').AppTab;
+    }
+  } catch {}
+  return 'chat';
+};
+
+export const saveStoredActiveTab = (tab: import('../types').AppTab): void => {
+  try {
+    if (VALID_APP_TABS.has(tab)) {
+      localStorage.setItem(STORAGE_KEYS.ACTIVE_TAB, tab);
+    }
+  } catch {}
+};

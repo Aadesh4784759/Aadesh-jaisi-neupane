@@ -6,6 +6,27 @@ export type CloudflareMediaCapability =
   | 'text-to-video'
   | 'image-to-video';
 
+export type CloudflareImageInputEncoding = 'json' | 'multipart';
+
+export interface CloudflareImageModelSchemaSpec {
+  modelId: string;
+  encoding: CloudflareImageInputEncoding;
+  allowedProperties: string[];
+  requiredProperties: string[];
+  supportsDimensions: boolean;
+  supportsNegativePrompt: boolean;
+  supportsSteps: boolean;
+  stepsField?: 'steps' | 'num_steps';
+  maxSteps?: number;
+  supportsSeed: boolean;
+  supportsGuidance: boolean;
+  imageInputField?: 'image_b64' | 'image' | 'input_image_0';
+  minDimension?: number;
+  maxDimension?: number;
+  strictSchema: boolean;
+  source: 'known_spec' | 'live_schema' | 'minimal_fallback';
+}
+
 export interface CloudflareVerifiedMediaModel {
   id: string;
   name: string;
@@ -19,6 +40,9 @@ export interface CloudflareVerifiedMediaModel {
   pricingLabel: string;
   supportsNegativePrompt: boolean;
   supportsDimensions: boolean;
+  inputEncoding: CloudflareImageInputEncoding;
+  allowedProperties: string[];
+  schemaSupported: boolean;
   aspectRatios: string[];
   outputFormat: 'image/png' | 'video/mp4';
   isExperimental: boolean;
@@ -49,8 +73,326 @@ export interface FetchCloudflareModelCatalogResult {
   rateLimited: boolean;
   retryAfterSeconds?: number;
   latencyMs: number;
+  fromCache?: boolean;
   error?: string;
   code?: string;
+}
+
+export const CLOUDFLARE_KNOWN_IMAGE_SCHEMAS: Record<string, CloudflareImageModelSchemaSpec> = {
+  '@cf/black-forest-labs/flux-1-schnell': {
+    modelId: '@cf/black-forest-labs/flux-1-schnell',
+    encoding: 'json',
+    allowedProperties: ['prompt', 'steps', 'seed'],
+    requiredProperties: ['prompt'],
+    supportsDimensions: false,
+    supportsNegativePrompt: false,
+    supportsSteps: true,
+    stepsField: 'steps',
+    maxSteps: 8,
+    supportsSeed: true,
+    supportsGuidance: false,
+    strictSchema: true,
+    source: 'known_spec',
+  },
+  '@cf/black-forest-labs/flux-2-dev': {
+    modelId: '@cf/black-forest-labs/flux-2-dev',
+    encoding: 'multipart',
+    allowedProperties: ['prompt', 'width', 'height', 'steps', 'seed', 'guidance', 'input_image_0', 'image'],
+    requiredProperties: ['prompt'],
+    supportsDimensions: true,
+    supportsNegativePrompt: false,
+    supportsSteps: true,
+    stepsField: 'steps',
+    maxSteps: 28,
+    supportsSeed: true,
+    supportsGuidance: true,
+    imageInputField: 'input_image_0',
+    minDimension: 256,
+    maxDimension: 2048,
+    strictSchema: true,
+    source: 'known_spec',
+  },
+  '@cf/black-forest-labs/flux-2-klein-4b': {
+    modelId: '@cf/black-forest-labs/flux-2-klein-4b',
+    encoding: 'multipart',
+    allowedProperties: ['prompt', 'width', 'height', 'seed', 'input_image_0', 'image'],
+    requiredProperties: ['prompt'],
+    supportsDimensions: true,
+    supportsNegativePrompt: false,
+    supportsSteps: false,
+    supportsSeed: true,
+    supportsGuidance: false,
+    imageInputField: 'input_image_0',
+    minDimension: 256,
+    maxDimension: 2048,
+    strictSchema: true,
+    source: 'known_spec',
+  },
+  '@cf/black-forest-labs/flux-2-klein-9b': {
+    modelId: '@cf/black-forest-labs/flux-2-klein-9b',
+    encoding: 'multipart',
+    allowedProperties: ['prompt', 'width', 'height', 'steps', 'seed', 'guidance', 'input_image_0', 'image'],
+    requiredProperties: ['prompt'],
+    supportsDimensions: true,
+    supportsNegativePrompt: false,
+    supportsSteps: true,
+    stepsField: 'steps',
+    maxSteps: 28,
+    supportsSeed: true,
+    supportsGuidance: true,
+    imageInputField: 'input_image_0',
+    minDimension: 256,
+    maxDimension: 2048,
+    strictSchema: true,
+    source: 'known_spec',
+  },
+  '@cf/leonardo/lucid-origin': {
+    modelId: '@cf/leonardo/lucid-origin',
+    encoding: 'json',
+    allowedProperties: ['prompt', 'guidance', 'seed', 'width', 'height', 'num_steps'],
+    requiredProperties: ['prompt'],
+    supportsDimensions: true,
+    supportsNegativePrompt: false,
+    supportsSteps: true,
+    stepsField: 'num_steps',
+    maxSteps: 40,
+    supportsSeed: true,
+    supportsGuidance: true,
+    minDimension: 256,
+    maxDimension: 2500,
+    strictSchema: true,
+    source: 'known_spec',
+  },
+  '@cf/stabilityai/stable-diffusion-xl-base-1.0': {
+    modelId: '@cf/stabilityai/stable-diffusion-xl-base-1.0',
+    encoding: 'json',
+    allowedProperties: ['prompt', 'negative_prompt', 'width', 'height', 'num_steps', 'guidance', 'seed', 'strength', 'image', 'image_b64', 'mask'],
+    requiredProperties: ['prompt'],
+    supportsDimensions: true,
+    supportsNegativePrompt: true,
+    supportsSteps: true,
+    stepsField: 'num_steps',
+    maxSteps: 20,
+    supportsSeed: true,
+    supportsGuidance: true,
+    imageInputField: 'image_b64',
+    minDimension: 256,
+    maxDimension: 2048,
+    strictSchema: true,
+    source: 'known_spec',
+  },
+  '@cf/bytedance/stable-diffusion-xl-lightning': {
+    modelId: '@cf/bytedance/stable-diffusion-xl-lightning',
+    encoding: 'json',
+    allowedProperties: ['prompt', 'negative_prompt', 'width', 'height', 'num_steps', 'guidance', 'seed', 'strength', 'image', 'image_b64', 'mask'],
+    requiredProperties: ['prompt'],
+    supportsDimensions: true,
+    supportsNegativePrompt: true,
+    supportsSteps: true,
+    stepsField: 'num_steps',
+    maxSteps: 20,
+    supportsSeed: true,
+    supportsGuidance: true,
+    imageInputField: 'image_b64',
+    minDimension: 256,
+    maxDimension: 2048,
+    strictSchema: true,
+    source: 'known_spec',
+  },
+  '@cf/lykon/dreamshaper-8-lcm': {
+    modelId: '@cf/lykon/dreamshaper-8-lcm',
+    encoding: 'json',
+    allowedProperties: ['prompt', 'negative_prompt', 'width', 'height', 'num_steps', 'guidance', 'seed', 'strength', 'image', 'image_b64', 'mask'],
+    requiredProperties: ['prompt'],
+    supportsDimensions: true,
+    supportsNegativePrompt: true,
+    supportsSteps: true,
+    stepsField: 'num_steps',
+    maxSteps: 20,
+    supportsSeed: true,
+    supportsGuidance: true,
+    imageInputField: 'image_b64',
+    minDimension: 256,
+    maxDimension: 2048,
+    strictSchema: true,
+    source: 'known_spec',
+  },
+  '@cf/runwayml/stable-diffusion-v1-5-img2img': {
+    modelId: '@cf/runwayml/stable-diffusion-v1-5-img2img',
+    encoding: 'json',
+    allowedProperties: ['prompt', 'negative_prompt', 'width', 'height', 'num_steps', 'guidance', 'strength', 'seed', 'image', 'image_b64'],
+    requiredProperties: ['prompt'],
+    supportsDimensions: true,
+    supportsNegativePrompt: true,
+    supportsSteps: true,
+    stepsField: 'num_steps',
+    maxSteps: 20,
+    supportsSeed: true,
+    supportsGuidance: true,
+    imageInputField: 'image_b64',
+    minDimension: 256,
+    maxDimension: 2048,
+    strictSchema: true,
+    source: 'known_spec',
+  },
+  '@cf/runwayml/stable-diffusion-v1-5-inpainting': {
+    modelId: '@cf/runwayml/stable-diffusion-v1-5-inpainting',
+    encoding: 'json',
+    allowedProperties: ['prompt', 'negative_prompt', 'width', 'height', 'num_steps', 'guidance', 'strength', 'seed', 'image', 'image_b64', 'mask'],
+    requiredProperties: ['prompt'],
+    supportsDimensions: true,
+    supportsNegativePrompt: true,
+    supportsSteps: true,
+    stepsField: 'num_steps',
+    maxSteps: 20,
+    supportsSeed: true,
+    supportsGuidance: true,
+    imageInputField: 'image_b64',
+    minDimension: 256,
+    maxDimension: 2048,
+    strictSchema: true,
+    source: 'known_spec',
+  },
+};
+
+export function resolveKnownCloudflareImageSchema(modelId: string): CloudflareImageModelSchemaSpec {
+  const normalized = String(modelId || '').trim().toLowerCase();
+  if (CLOUDFLARE_KNOWN_IMAGE_SCHEMAS[normalized]) {
+    return { ...CLOUDFLARE_KNOWN_IMAGE_SCHEMAS[normalized] };
+  }
+  if (normalized.includes('flux-2')) {
+    return {
+      modelId: normalized,
+      encoding: 'multipart',
+      allowedProperties: ['prompt', 'width', 'height', 'seed', 'input_image_0', 'image'],
+      requiredProperties: ['prompt'],
+      supportsDimensions: true,
+      supportsNegativePrompt: false,
+      supportsSteps: false,
+      supportsSeed: true,
+      supportsGuidance: false,
+      imageInputField: 'input_image_0',
+      minDimension: 256,
+      maxDimension: 2048,
+      strictSchema: true,
+      source: 'known_spec',
+    };
+  }
+  if (normalized.includes('flux-1-schnell')) {
+    return { ...CLOUDFLARE_KNOWN_IMAGE_SCHEMAS['@cf/black-forest-labs/flux-1-schnell'], modelId: normalized };
+  }
+  if (normalized.includes('stable-diffusion-xl') || normalized.includes('sdxl') || normalized.includes('dreamshaper')) {
+    return {
+      ...CLOUDFLARE_KNOWN_IMAGE_SCHEMAS['@cf/stabilityai/stable-diffusion-xl-base-1.0'],
+      modelId: normalized,
+    };
+  }
+  // Safe minimal fallback: prompt ONLY so unsupported properties never trigger HTTP 400 Error 5006
+  return {
+    modelId: normalized,
+    encoding: 'json',
+    allowedProperties: ['prompt'],
+    requiredProperties: ['prompt'],
+    supportsDimensions: false,
+    supportsNegativePrompt: false,
+    supportsSteps: false,
+    supportsSeed: false,
+    supportsGuidance: false,
+    strictSchema: true,
+    source: 'minimal_fallback',
+  };
+}
+
+export function parseCloudflareLiveSchemaResponse(
+  modelId: string,
+  schemaJson: any
+): CloudflareImageModelSchemaSpec | null {
+  const inputRoot = schemaJson?.result?.input || schemaJson?.input || schemaJson?.result;
+  if (!inputRoot || typeof inputRoot !== 'object') return null;
+
+  const propSet = new Set<string>();
+  const reqSet = new Set<string>();
+  let detectedMultipart = false;
+  let maxSteps: number | undefined;
+  let minDim: number | undefined;
+  let maxDim: number | undefined;
+  let imageField: 'image_b64' | 'image' | 'input_image_0' | undefined;
+
+  const inspectBranch = (branch: any) => {
+    if (!branch || typeof branch !== 'object') return;
+    if (String(branch.contentType || branch.encoding || '').toLowerCase().includes('multipart')) {
+      detectedMultipart = true;
+    }
+    if (Array.isArray(branch.required)) {
+      for (const r of branch.required) {
+        if (typeof r === 'string' && r.trim()) reqSet.add(r.trim());
+      }
+    }
+    const props = branch.properties;
+    if (props && typeof props === 'object') {
+      for (const [key, def] of Object.entries<any>(props)) {
+        if (!key || key === 'multipart') continue;
+        propSet.add(key);
+        if (def && typeof def === 'object') {
+          if (def.format === 'binary' || String(def.contentEncoding || '').toLowerCase() === 'binary') {
+            detectedMultipart = true;
+          }
+          if ((key === 'steps' || key === 'num_steps') && typeof def.maximum === 'number') {
+            maxSteps = def.maximum;
+          }
+          if ((key === 'width' || key === 'height') && typeof def.minimum === 'number') {
+            minDim = minDim !== undefined ? Math.max(minDim, def.minimum) : def.minimum;
+          }
+          if ((key === 'width' || key === 'height') && typeof def.maximum === 'number') {
+            maxDim = maxDim !== undefined ? Math.min(maxDim, def.maximum) : def.maximum;
+          }
+          if (key === 'input_image_0' || key === 'image_b64' || key === 'image') {
+            if (!imageField || key === 'image_b64' || key === 'input_image_0') {
+              imageField = key;
+            }
+          }
+        }
+      }
+    }
+    if (Array.isArray(branch.oneOf)) branch.oneOf.forEach(inspectBranch);
+    if (Array.isArray(branch.anyOf)) branch.anyOf.forEach(inspectBranch);
+    if (Array.isArray(branch.allOf)) branch.allOf.forEach(inspectBranch);
+  };
+
+  inspectBranch(inputRoot);
+
+  // Also check explicit Cloudflare multipart wrapper convention (properties.multipart)
+  if (inputRoot?.properties?.multipart) {
+    detectedMultipart = true;
+    inspectBranch(inputRoot.properties.multipart);
+  }
+
+  if (propSet.size === 0) return null;
+
+  const known = resolveKnownCloudflareImageSchema(modelId);
+  const allowed = Array.from(propSet);
+  const supportsDimensions = propSet.has('width') && propSet.has('height');
+  const supportsNegativePrompt = propSet.has('negative_prompt');
+  const stepsField = propSet.has('num_steps') ? 'num_steps' : propSet.has('steps') ? 'steps' : undefined;
+
+  return {
+    modelId: String(modelId || '').trim().toLowerCase(),
+    encoding: detectedMultipart || known.encoding === 'multipart' ? 'multipart' : 'json',
+    allowedProperties: allowed,
+    requiredProperties: reqSet.size > 0 ? Array.from(reqSet) : ['prompt'],
+    supportsDimensions,
+    supportsNegativePrompt,
+    supportsSteps: Boolean(stepsField),
+    ...(stepsField ? { stepsField } : {}),
+    ...(maxSteps !== undefined ? { maxSteps } : known.maxSteps !== undefined ? { maxSteps: known.maxSteps } : {}),
+    supportsSeed: propSet.has('seed'),
+    supportsGuidance: propSet.has('guidance'),
+    ...(imageField ? { imageInputField: imageField } : {}),
+    ...(minDim !== undefined ? { minDimension: minDim } : known.minDimension !== undefined ? { minDimension: known.minDimension } : {}),
+    ...(maxDim !== undefined ? { maxDimension: maxDim } : known.maxDimension !== undefined ? { maxDimension: known.maxDimension } : {}),
+    strictSchema: true,
+    source: 'live_schema',
+  };
 }
 
 function cleanCred(value?: string): string {
@@ -209,9 +551,9 @@ export function classifyCloudflareMediaModel(
     ? 'Catalog Listed $0 (Daily ceiling enforced)'
     : 'Workers AI Tier (Daily ceiling enforced)';
 
-  const lowerId = canonicalId.toLowerCase();
-  const supportsDimensions = !isVideo && (lowerId.includes('stable-diffusion') || lowerId.includes('flux') || lowerId.includes('sdxl') || lowerId.includes('dreamshaper') || capabilities.includes('text-to-image'));
-  const supportsNegativePrompt = !isVideo && (lowerId.includes('stable-diffusion') || lowerId.includes('sdxl') || lowerId.includes('dreamshaper'));
+  const schemaSpec = resolveKnownCloudflareImageSchema(canonicalId);
+  const supportsDimensions = !isVideo && schemaSpec.supportsDimensions;
+  const supportsNegativePrompt = !isVideo && schemaSpec.supportsNegativePrompt;
 
   return {
     id: canonicalId,
@@ -229,7 +571,10 @@ export function classifyCloudflareMediaModel(
     pricingLabel,
     supportsNegativePrompt,
     supportsDimensions,
-    aspectRatios: ['1:1', '16:9', '9:16', '4:3'],
+    inputEncoding: schemaSpec.encoding,
+    allowedProperties: schemaSpec.allowedProperties,
+    schemaSupported: isVideo || schemaSpec.allowedProperties.includes('prompt'),
+    aspectRatios: supportsDimensions ? ['1:1', '16:9', '9:16', '4:3'] : ['1:1'],
     outputFormat: isVideo ? 'video/mp4' : 'image/png',
     isExperimental,
     isDeprecated,

@@ -15,6 +15,7 @@ import {
   LogOut,
   FlaskConical,
   CheckCircle2,
+  ShieldCheck,
 } from 'lucide-react';
 import { AIConnectionHealth, UserProfile } from '../types';
 import {
@@ -27,6 +28,7 @@ import {
 } from './LiveAIControlCenter';
 import { generateThemeTokensFromColor } from '../utils/avatarTheme';
 import { BrandLogo } from './BrandLogo';
+import { SUPPORTED_LANGUAGES } from '../data/languages';
 
 interface HeaderProps {
   user: UserProfile;
@@ -36,6 +38,9 @@ interface HeaderProps {
   isNetworkOnline: boolean;
   testingProviderId?: AIProviderId | null;
   aiResponseLanguage?: string;
+  secondaryLanguage?: string;
+  onToggleLanguage?: () => void;
+  onSelectLanguage?: (code: string) => void;
   onRetryHealth: () => void;
   onTestProvider?: (
     providerId: AIProviderId,
@@ -47,6 +52,8 @@ interface HeaderProps {
   onOpenSettings?: () => void;
   onStreakClick?: () => void;
   onSignOut?: () => void;
+  isOwnerAdmin?: boolean;
+  onOpenAdmin?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -57,6 +64,9 @@ export const Header: React.FC<HeaderProps> = ({
   isNetworkOnline,
   testingProviderId = null,
   aiResponseLanguage,
+  secondaryLanguage,
+  onToggleLanguage,
+  onSelectLanguage,
   onRetryHealth,
   onTestProvider,
   onSelectProvider,
@@ -65,6 +75,8 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenSettings,
   onStreakClick,
   onSignOut,
+  isOwnerAdmin = false,
+  onOpenAdmin,
 }) => {
   const [statusOpen, setStatusOpen] = useState(false);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
@@ -211,6 +223,12 @@ export const Header: React.FC<HeaderProps> = ({
     }
   }, [user.isLoggedIn, user.id, streakCount, user.lastActiveDate]);
 
+  const langCode = (aiResponseLanguage || 'en').toLowerCase().slice(0, 2);
+  const langOption = SUPPORTED_LANGUAGES.find((l) => l.code === langCode);
+  const currentFlag = langOption?.flag || (langCode === 'ne' ? '🇳🇵' : '🇺🇸');
+  const currentLangCode = langCode;
+  const currentLangName = langOption?.name || (langCode === 'ne' ? 'Nepali' : 'English');
+
   const snapshot = buildLiveAIMonitoringSnapshot({
     aiHealth,
     providersStatus,
@@ -296,33 +314,34 @@ export const Header: React.FC<HeaderProps> = ({
             </span>
           </button>
 
-          {/* Compact Live AI Status Button directly below App Name */}
-          <div className="relative mt-0.5" ref={statusContainerRef}>
-            <button
-              type="button"
-              onClick={() => setStatusOpen((prev) => !prev)}
-              aria-expanded={statusOpen}
-              aria-label={`Live AI status: ${statusMeta.label}. Click for details`}
-              className={`min-h-[20px] px-2 py-0.5 rounded-lg border text-[10px] font-bold flex items-center gap-1 transition-all cursor-pointer whitespace-nowrap shadow-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-purple-400 ${statusMeta.badgeClass}`}
-            >
-              {statusMeta.isWarningIcon ? (
-                <AlertTriangle className="w-2.5 h-2.5 text-rose-300 shrink-0" aria-hidden="true" />
-              ) : (
-                <span
-                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${statusMeta.dotClass}`}
+          {/* Compact Live AI Status Button & Quick Language Toggle */}
+          <div className="flex items-center gap-1.5 mt-0.5">
+            <div className="relative" ref={statusContainerRef}>
+              <button
+                type="button"
+                onClick={() => setStatusOpen((prev) => !prev)}
+                aria-expanded={statusOpen}
+                aria-label={`Live AI status: ${statusMeta.label}. Click for details`}
+                className={`min-h-[20px] px-2 py-0.5 rounded-lg border text-[10px] font-bold flex items-center gap-1 transition-all cursor-pointer whitespace-nowrap shadow-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-purple-400 ${statusMeta.badgeClass}`}
+              >
+                {statusMeta.isWarningIcon ? (
+                  <AlertTriangle className="w-2.5 h-2.5 text-rose-300 shrink-0" aria-hidden="true" />
+                ) : (
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${statusMeta.dotClass}`}
+                    aria-hidden="true"
+                  />
+                )}
+                <span>Live AI</span>
+                <ChevronDown
+                  className={`w-2.5 h-2.5 opacity-75 transition-transform duration-150 shrink-0 ${
+                    statusOpen ? 'rotate-180' : ''
+                  }`}
                   aria-hidden="true"
                 />
-              )}
-              <span>Live AI</span>
-              <ChevronDown
-                className={`w-2.5 h-2.5 opacity-75 transition-transform duration-150 shrink-0 ${
-                  statusOpen ? 'rotate-180' : ''
-                }`}
-                aria-hidden="true"
-              />
-            </button>
+              </button>
 
-            {statusOpen && (
+              {statusOpen && (
               <div
                 role="dialog"
                 aria-label="Live AI Real-Time Monitoring Dashboard"
@@ -519,6 +538,21 @@ export const Header: React.FC<HeaderProps> = ({
                 )}
               </div>
             )}
+          </div>
+
+            {/* Quick-Access Language Toggle Button */}
+            <button
+              type="button"
+              onClick={() => {
+                if (onToggleLanguage) onToggleLanguage();
+              }}
+              title={`Current Language: ${currentLangName} (${currentLangCode.toUpperCase()}). Click to toggle between primary and secondary language.`}
+              aria-label={`Current language: ${currentLangName}. Click to toggle language`}
+              className="min-h-[20px] px-2 py-0.5 rounded-lg border border-purple-400/35 bg-purple-950/40 hover:bg-purple-900/70 text-[10px] font-bold text-white flex items-center gap-1 cursor-pointer transition-all shadow-sm shrink-0"
+            >
+              <span>{currentFlag}</span>
+              <span className="uppercase">{currentLangCode}</span>
+            </button>
           </div>
         </div>
       </div>
@@ -830,6 +864,21 @@ export const Header: React.FC<HeaderProps> = ({
                   🔥 {streakCount}
                 </span>
               </button>
+
+              {isOwnerAdmin && onOpenAdmin && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setProfileMenuOpen(false);
+                    onOpenAdmin();
+                  }}
+                  className="w-full px-3 py-2 rounded-xl text-left text-xs font-semibold text-amber-200 hover:bg-amber-500/20 flex items-center gap-2.5 cursor-pointer transition-colors"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  <span>Owner Admin Console</span>
+                </button>
+              )}
 
               {onSignOut && (
                 <div className="pt-1 mt-1 border-t border-white/10">

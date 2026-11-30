@@ -24,7 +24,13 @@ import {
 } from 'lucide-react';
 import { AppSettings } from '../types';
 import { SUPPORTED_LANGUAGES, VOICE_PERSONAS, isRtlLanguage } from '../data/languages';
-import { voiceAssistant, VoicePlaybackState } from '../utils/speech';
+import {
+  DISCRETE_VOICE_SPEEDS,
+  inspectBrowserNepaliVoices,
+  isNepaliLanguageCode,
+  voiceAssistant,
+  VoicePlaybackState,
+} from '../utils/speech';
 import { getAuthHeaders } from '../utils/firebase';
 import { buildApiUrl } from '../utils/apiConfig';
 
@@ -121,8 +127,12 @@ export const VoicePage: React.FC<VoicePageProps> = ({
   const [targetLang, setTargetLang] = useState<string>(settings.defaultTargetLanguage || 'ne');
   const [selectedBrowserVoiceURI, setSelectedBrowserVoiceURI] = useState<string>('');
   const [availableVoices, setAvailableVoices] = useState<SpeechSynthesisVoice[]>([]);
-  const [geminiVoice, setGeminiVoice] = useState<string>('Kore');
+  const [geminiVoice, setGeminiVoice] = useState<string>(settings.voiceName || 'Kore');
   const [voiceStyle, setVoiceStyle] = useState<string>('Natural, warm, and articulate');
+  const [serverCapabilities, setServerCapabilities] = useState<{
+    nepaliSupported?: boolean;
+    message?: string;
+  } | null>(null);
 
   const [micPermission, setMicPermission] = useState<'prompt' | 'granted' | 'denied' | 'unsupported'>('prompt');
   const [isListening, setIsListening] = useState(false);
@@ -196,6 +206,25 @@ export const VoicePage: React.FC<VoicePageProps> = ({
   }, [sourceLang, targetLang, activeTool]);
 
   useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const res = await fetch(buildApiUrl('/api/voice/capabilities'));
+        const data = await res.json().catch(() => ({}));
+        if (active && res.ok && data) {
+          setServerCapabilities({
+            nepaliSupported: Boolean(data.nepaliSupported),
+            message: typeof data.message === 'string' ? data.message : undefined,
+          });
+        }
+      } catch {}
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
     const unsub = voiceAssistant.subscribePlayback((state) => {
       setPlayback(state);
       if (state.lastError) setErrorMsg(state.lastError);
@@ -259,18 +288,25 @@ export const VoicePage: React.FC<VoicePageProps> = ({
   };
 
   const speakTextWithConfig = (text: string, langSpeechCode: string, onDone?: () => void) => {
-    if (!ttsSupported) {
-      setErrorMsg('Browser Text-to-Speech is unavailable. You can still use AI Voice Generator (WAV).');
+    const rate = Math.max(0.5, Math.min(2.0, settings.voiceSpeed ?? 1.0));
+    const vol = Math.max(0, Math.min(1, settings.voiceVolume ?? 1.0));
+    const pitch = Math.max(0.5, Math.min(2.0, settings.voicePitch ?? activePersona.pitch));
+    const voicePref = settings.voiceProvider || 'auto';
+
+    if (voicePref === 'browser' && !ttsSupported) {
+      setErrorMsg('Browser Text-to-Speech is unavailable. Switch Voice Engine to Auto or Gemini AI Voice.');
       onDone?.();
       return;
     }
 
-    const rate = Math.max(0.5, Math.min(2.0, settings.voiceSpeed ?? 1.0));
-    const vol = Math.max(0, Math.min(1, settings.voiceVolume ?? 1.0));
-    const pitch = Math.max(0.5, Math.min(2.0, settings.voicePitch ?? activePersona.pitch));
-
     voiceAssistant.configure({ rate, pitch, volume: vol });
-    voiceAssistant.speak(text, langSpeechCode, {
+    void voiceAssistant.speakSmart({
+      text,
+      langCode: langSpeechCode,
+      voiceProvider: isOnline ? voicePref : 'browser',
+      voiceName: geminiVoice || settings.voiceName || 'Kore',
+      style: voiceStyle,
+      languageName: sourceLangObj.name,
       rate,
       pitch,
       volume: vol,
@@ -611,7 +647,7 @@ export const VoicePage: React.FC<VoicePageProps> = ({
       setGeneratedAudioUrl(url);
       setGeneratedAudioMeta({
         voiceName: data.voiceName || geminiVoice,
-        modelUsed: data.modelUsed || 'gemini-3.8-flash-lite-tts',
+        modelUsed: data.modelUsed || 'gemini-2.5-flash-preview-tts',
         latencyMs: data.latencyMs,
       });
     } catch (err: any) {
@@ -803,60 +839,89 @@ export const VoicePage: React.FC<VoicePageProps> = ({
             </div>
           )}
 
-          {activeTool === 'generator' ? (
-            <div className="space-y-1">
-              <label className="text-[11px] font-bold text-purple-200">Neural AI Voice</label>
-              <select
-                value={geminiVoice}
-                onChange={(e) => setGeminiVoice(e.target.value)}
-                className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-[#0c081a] border border-purple-400/30 text-xs text-white outline-none"
-              >
-                {NEURAL_AI_VOICES.map((v) => (
-                  <option key={v.id} value={v.id}>
-                    {v.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-          ) : (
-            <div className="space-y-1">
-              <label className="text-[11px] font-bold text-purple-200">Speech Voice</label>
-              <select
-                value={selectedBrowserVoiceURI}
-                onChange={(e) => setSelectedBrowserVoiceURI(e.target.value)}
-                className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-[#0c081a] border border-purple-400/30 text-xs text-white outline-none"
-              >
-                <option value="">Auto Match ({sourceLangObj.name})</option>
-                {availableVoices.map((v) => (
-                  <option key={v.voiceURI} value={v.voiceURI}>
-                    {v.name} ({v.lang})
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
-
           <div className="space-y-1">
+            <label className="text-[11px] font-bold text-purple-200">Voice Engine &amp; Character</label>
+            <div className="grid grid-cols-2 gap-1.5">
+              <select
+                value={settings.voiceProvider || 'auto'}
+                onChange={(e) =>
+                  onUpdateSettings({
+                    voiceProvider: e.target.value as 'auto' | 'gemini' | 'browser',
+                  })
+                }
+                aria-label="Voice Engine"
+                className="w-full min-h-[42px] px-2.5 py-2 rounded-xl bg-[#0c081a] border border-purple-400/30 text-xs text-white outline-none"
+              >
+                <option value="auto">Auto (AI + Fallback)</option>
+                <option value="gemini">Gemini AI Voice</option>
+                <option value="browser">Browser TTS</option>
+              </select>
+              {settings.voiceProvider === 'browser' ? (
+                <select
+                  value={selectedBrowserVoiceURI}
+                  onChange={(e) => setSelectedBrowserVoiceURI(e.target.value)}
+                  aria-label="Browser Voice"
+                  className="w-full min-h-[42px] px-2.5 py-2 rounded-xl bg-[#0c081a] border border-purple-400/30 text-xs text-white outline-none"
+                >
+                  <option value="">Auto ({sourceLangObj.name})</option>
+                  {availableVoices.map((v) => (
+                    <option key={v.voiceURI} value={v.voiceURI}>
+                      {v.name} ({v.lang})
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <select
+                  value={geminiVoice}
+                  onChange={(e) => {
+                    setGeminiVoice(e.target.value);
+                    onUpdateSettings({ voiceName: e.target.value as any });
+                  }}
+                  aria-label="Gemini Voice"
+                  className="w-full min-h-[42px] px-2.5 py-2 rounded-xl bg-[#0c081a] border border-purple-400/30 text-xs text-white outline-none"
+                >
+                  {NEURAL_AI_VOICES.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.id}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
             <label className="text-[11px] font-bold text-purple-200 flex items-center justify-between">
-              <span>Speed</span>
+              <span>Playback Speed</span>
               <span className="font-mono tabular-nums text-purple-300">
                 {(settings.voiceSpeed ?? 1.0).toFixed(2)}x
               </span>
             </label>
-            <input
-              type="range"
-              min="0.5"
-              max="2.0"
-              step="0.05"
-              value={Math.max(0.5, Math.min(2.0, settings.voiceSpeed ?? 1.0))}
-              onChange={(e) => {
-                const next = Number(parseFloat(e.target.value).toFixed(2));
-                voiceAssistant.setPlaybackSpeed(next);
-                onUpdateSettings({ voiceSpeed: next });
-              }}
-              aria-label="Speech Speed"
-              className="w-full accent-purple-500 cursor-pointer mt-2"
-            />
+            <div className="flex flex-wrap gap-1">
+              {DISCRETE_VOICE_SPEEDS.map((spd) => {
+                const isSelected = Math.abs((settings.voiceSpeed ?? 1.0) - spd) < 0.05;
+                return (
+                  <button
+                    key={spd}
+                    type="button"
+                    onClick={() => {
+                      voiceAssistant.setPlaybackSpeed(spd);
+                      if (audioPlayerRef.current) {
+                        audioPlayerRef.current.playbackRate = spd;
+                      }
+                      onUpdateSettings({ voiceSpeed: spd });
+                    }}
+                    className={`px-2 py-1 rounded-lg text-[11px] font-bold tabular-nums cursor-pointer border transition-colors ${
+                      isSelected
+                        ? 'bg-purple-600/80 border-purple-300 text-white'
+                        : 'bg-[#0c081a] border-purple-400/25 text-purple-200 hover:border-purple-400/60'
+                    }`}
+                  >
+                    {spd}x
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           <div className="space-y-1">
@@ -885,6 +950,28 @@ export const VoicePage: React.FC<VoicePageProps> = ({
             />
           </div>
         </div>
+
+        {(isNepaliLanguageCode(sourceLang) || isNepaliLanguageCode(targetLang)) && (
+          <div className="p-3 rounded-2xl bg-purple-950/50 border border-purple-400/30 text-[11px] text-purple-100 flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 text-sky-300 shrink-0 mt-0.5" />
+            <div>
+              <span className="font-bold text-white">Nepali Voice Status: </span>
+              {settings.voiceProvider === 'browser'
+                ? inspectBrowserNepaliVoices().message
+                : serverCapabilities?.nepaliSupported
+                ? 'Gemini AI Voice generates genuine Nepali (ne-NP) speech audio. If offline or using Browser TTS fallback, native Nepali requires an OS Nepali voice.'
+                : serverCapabilities?.message ||
+                  'Gemini AI Voice supports Devanagari Nepali synthesis; device Browser TTS may lack a native Nepali (ne-NP) voice.'}
+            </div>
+          </div>
+        )}
+
+        {playback.fallbackNotice && (
+          <div className="p-2.5 rounded-xl bg-amber-950/50 border border-amber-400/35 text-amber-200 text-[11px] flex items-center gap-2">
+            <AlertCircle className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+            <span>{playback.fallbackNotice}</span>
+          </div>
+        )}
 
         {/* Voice Persona Selector Pills */}
         <div className="flex flex-wrap items-center gap-1.5 pt-1">
@@ -1052,18 +1139,20 @@ export const VoicePage: React.FC<VoicePageProps> = ({
               </button>
             )}
 
-            {playback.isSpeaking && (
+            {(playback.isSpeaking || playback.isLoading) && (
               <>
-                <button
-                  type="button"
-                  onClick={() =>
-                    playback.isPaused ? voiceAssistant.resumeSpeaking() : voiceAssistant.pauseSpeaking()
-                  }
-                  className="min-h-[42px] px-3.5 py-2 rounded-xl bg-purple-950/70 hover:bg-purple-900/70 border border-purple-400/40 text-purple-100 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-                >
-                  {playback.isPaused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
-                  <span>{playback.isPaused ? 'Resume' : 'Pause'}</span>
-                </button>
+                {playback.isSpeaking && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      playback.isPaused ? voiceAssistant.resumeSpeaking() : voiceAssistant.pauseSpeaking()
+                    }
+                    className="min-h-[42px] px-3.5 py-2 rounded-xl bg-purple-950/70 hover:bg-purple-900/70 border border-purple-400/40 text-purple-100 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    {playback.isPaused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
+                    <span>{playback.isPaused ? 'Resume' : 'Pause'}</span>
+                  </button>
+                )}
 
                 <button
                   type="button"

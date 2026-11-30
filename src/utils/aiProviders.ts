@@ -51,6 +51,16 @@ export interface CloudflareDailyUsageSummary {
   remaining: number;
 }
 
+export interface CloudflareLatencyBreakdown {
+  catalogDiscoveryMs: number;
+  catalogCacheHit: boolean;
+  inferenceMs: number;
+  totalMs: number;
+  lastMeasuredAt: string;
+  source?: 'chat' | 'stream' | 'image' | 'diagnostic';
+  modelUsed?: string;
+}
+
 export interface AIProviderStatusInfo {
   id: AIProviderId;
   name: string;
@@ -68,6 +78,7 @@ export interface AIProviderStatusInfo {
   freeModelsCount: number;
   paidModelsCount: number;
   latencyMs?: number;
+  latencyBreakdown?: CloudflareLatencyBreakdown;
   checkedAt?: string | null;
   error?: string;
   errorLog?: ProviderErrorLogEntry[];
@@ -445,6 +456,7 @@ export function normalizeProviderStatusInfo(
         ? raw.paidModelsCount
         : resolvedModels.filter((item) => !item.isFree).length,
     ...(typeof raw?.latencyMs === 'number' ? { latencyMs: raw.latencyMs } : {}),
+    ...(raw?.latencyBreakdown ? { latencyBreakdown: raw.latencyBreakdown } : {}),
     ...(raw?.checkedAt !== undefined ? { checkedAt: raw.checkedAt } : {}),
     ...(raw?.error ? { error: raw.error } : {}),
     ...(Array.isArray(raw?.errorLog)
@@ -1118,7 +1130,12 @@ export function resolveProviderHealthDisplay(
       : 'High latency detected'
     : info.error || 'Provider key missing or failed verification';
 
-  const tooltip = `${info.name}: ${label} (${statusReason}) · Latency: ${latencyText} · Updated: ${timestampText}`;
+  const hasInferenceBreakdown =
+    info.latencyBreakdown && typeof info.latencyBreakdown.inferenceMs === 'number';
+  const breakdownSuffix = hasInferenceBreakdown
+    ? ` (Inference: ${info.latencyBreakdown!.inferenceMs} ms · Catalog: ${info.latencyBreakdown!.catalogDiscoveryMs} ms${info.latencyBreakdown!.catalogCacheHit ? ' cached' : ''})`
+    : '';
+  const tooltip = `${info.name}: ${label} (${statusReason}) · Latency: ${latencyText}${breakdownSuffix} · Updated: ${timestampText}`;
 
   return {
     tone,

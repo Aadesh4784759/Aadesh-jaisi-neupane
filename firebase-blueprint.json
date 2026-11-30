@@ -91,6 +91,25 @@
           "description": "Target language ISO code for secondary translations",
           "maxLength": 20
         },
+        "voiceProvider": {
+          "type": "string",
+          "description": "Preferred text-to-speech engine (auto, gemini, browser)",
+          "enum": ["auto", "gemini", "browser"]
+        },
+        "voiceName": {
+          "type": "string",
+          "description": "Preferred speech voice character identifier",
+          "maxLength": 48
+        },
+        "smartSuggestionsEnabled": {
+          "type": "boolean",
+          "description": "Whether clickable Smart AI follow-up suggestions appear below AI responses"
+        },
+        "astrologySystem": {
+          "type": "string",
+          "description": "Preferred astrology tradition (vedic or western)",
+          "enum": ["vedic", "western"]
+        },
         "termsAccepted": {
           "type": "boolean",
           "description": "Whether the user explicitly accepted Terms of Service and Privacy Policy"
@@ -269,6 +288,10 @@
           "type": "string",
           "description": "Last updated ISO timestamp",
           "maxLength": 50
+        },
+        "supportConsent": {
+          "type": "object",
+          "description": "Conversation-specific user consent record granting audited owner support access"
         }
       },
       "required": ["id", "userId", "title"]
@@ -364,6 +387,33 @@
           "type": "boolean",
           "description": "Whether message originated via voice"
         },
+        "isError": {
+          "type": "boolean",
+          "description": "Whether this AI message represents a failed generation/error state"
+        },
+        "errorMessage": {
+          "type": "string",
+          "description": "Sanitized failure reason when status is failed",
+          "maxLength": 1000
+        },
+        "status": {
+          "type": "string",
+          "description": "Lifecycle status of the message",
+          "enum": ["pending", "streaming", "completed", "failed", "stopped"]
+        },
+        "latencyMs": {
+          "type": "number",
+          "description": "Measured response latency in milliseconds"
+        },
+        "failoverOccurred": {
+          "type": "boolean",
+          "description": "Whether automatic provider failover handled this response"
+        },
+        "fallbackFromProvider": {
+          "type": "string",
+          "description": "Original provider that triggered failover",
+          "enum": ["gemini", "groq", "openrouter", "cloudflare"]
+        },
         "provider": {
           "type": "string",
           "description": "AI provider that generated this response",
@@ -373,6 +423,45 @@
           "type": "string",
           "description": "Exact AI model identifier used to generate this message",
           "maxLength": 120
+        },
+        "capability": {
+          "type": "string",
+          "description": "Active AI capability mode used to produce the response",
+          "maxLength": 48
+        },
+        "generatedAt": {
+          "type": "string",
+          "description": "ISO timestamp when the AI output or image was generated",
+          "maxLength": 50
+        },
+        "extractedText": {
+          "type": "string",
+          "description": "OCR / text extracted from uploaded image(s) separated from explanation",
+          "maxLength": 20000
+        },
+        "analysisMode": {
+          "type": "string",
+          "description": "Structured multimodal image analysis mode",
+          "maxLength": 48
+        },
+        "isGeneratedImage": {
+          "type": "boolean",
+          "description": "Whether this message represents an inline generated image"
+        },
+        "imagePrompt": {
+          "type": "string",
+          "description": "Prompt used to generate inline image",
+          "maxLength": 1500
+        },
+        "imageAspectRatio": {
+          "type": "string",
+          "description": "Aspect ratio of generated inline image",
+          "maxLength": 16
+        },
+        "imageStyle": {
+          "type": "string",
+          "description": "Visual style of generated inline image",
+          "maxLength": 64
         },
         "timestamp": {
           "type": "string",

@@ -46,6 +46,7 @@ service cloud.firestore {
           'username', 'email', 'photoURL',
           'preferredLanguage', 'preferredTheme', 'aiProvider', 'aiModel', 'openRouterModel',
           'aiResponseLanguage', 'autoDetectInputLanguage', 'translationEnabled', 'translationLanguage',
+          'voiceProvider', 'voiceName', 'smartSuggestionsEnabled', 'astrologySystem',
           'termsAccepted', 'termsAcceptedAt',
           'country', 'countryCode', 'countryFlag', 'timezone', 'countryDetectionMethod', 'isManualCountry',
           'streakDays', 'currentStreak', 'longestStreak', 'lastActiveDate',
@@ -73,6 +74,10 @@ service cloud.firestore {
         && (!('autoDetectInputLanguage' in data) || data.autoDetectInputLanguage is bool)
         && (!('translationEnabled' in data) || data.translationEnabled is bool)
         && (!('translationLanguage' in data) || (data.translationLanguage is string && data.translationLanguage.size() <= 20))
+        && (!('voiceProvider' in data) || data.voiceProvider in ['auto', 'gemini', 'browser'])
+        && (!('voiceName' in data) || (data.voiceName is string && data.voiceName.size() <= 48))
+        && (!('smartSuggestionsEnabled' in data) || data.smartSuggestionsEnabled is bool)
+        && (!('astrologySystem' in data) || data.astrologySystem in ['vedic', 'western'])
         && (!('termsAccepted' in data) || data.termsAccepted is bool)
         && (!('termsAcceptedAt' in data) || (data.termsAcceptedAt is string && data.termsAcceptedAt.size() <= 50))
         && (!('country' in data) || (data.country is string && data.country.size() <= 80))
@@ -124,6 +129,10 @@ service cloud.firestore {
         && (!('autoDetectInputLanguage' in affected) || data.autoDetectInputLanguage is bool)
         && (!('translationEnabled' in affected) || data.translationEnabled is bool)
         && (!('translationLanguage' in affected) || (data.translationLanguage is string && data.translationLanguage.size() <= 20))
+        && (!('voiceProvider' in affected) || data.voiceProvider in ['auto', 'gemini', 'browser'])
+        && (!('voiceName' in affected) || (data.voiceName is string && data.voiceName.size() <= 48))
+        && (!('smartSuggestionsEnabled' in affected) || data.smartSuggestionsEnabled is bool)
+        && (!('astrologySystem' in affected) || data.astrologySystem in ['vedic', 'western'])
         && (!('termsAccepted' in affected) || data.termsAccepted is bool)
         && (!('termsAcceptedAt' in affected) || (data.termsAcceptedAt is string && data.termsAcceptedAt.size() <= 50))
         && (!('country' in affected) || (data.country is string && data.country.size() <= 80))
@@ -185,10 +194,21 @@ service cloud.firestore {
         && (!('lastActiveAt' in affected) || (data.lastActiveAt is string && data.lastActiveAt.size() <= 50));
     }
 
+    function isValidSupportConsentMap(sc) {
+      return sc is map
+        && sc.keys().hasAll(['granted', 'grantedAt'])
+        && sc.keys().hasOnly(['granted', 'grantedAt', 'grantedByUid', 'reason', 'scope'])
+        && sc.granted is bool
+        && sc.grantedAt is string && sc.grantedAt.size() <= 50
+        && (!('grantedByUid' in sc) || (sc.grantedByUid is string && sc.grantedByUid.size() <= 128))
+        && (!('reason' in sc) || (sc.reason is string && sc.reason.size() <= 200))
+        && (!('scope' in sc) || (sc.scope is string && sc.scope.size() <= 64));
+    }
+
     function isValidConversationDoc(data, userId, conversationId) {
       return data.keys().hasAll(['id', 'userId', 'title'])
         && data.keys().hasOnly([
-          'id', 'userId', 'title', 'language', 'category', 'messageCount', 'createdAt', 'updatedAt'
+          'id', 'userId', 'title', 'language', 'category', 'messageCount', 'createdAt', 'updatedAt', 'supportConsent'
         ])
         && data.id == conversationId
         && data.userId == userId
@@ -197,7 +217,8 @@ service cloud.firestore {
         && (!('category' in data) || (data.category is string && data.category.size() <= 48))
         && (!('messageCount' in data) || (data.messageCount is number && data.messageCount >= 0 && data.messageCount <= 100000))
         && (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 50))
-        && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 50));
+        && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 50))
+        && (!('supportConsent' in data) || isValidSupportConsentMap(data.supportConsent));
     }
 
     function isValidMessageDoc(data, userId, conversationId, messageId) {
@@ -207,7 +228,11 @@ service cloud.firestore {
           'senderName', 'senderAvatarUrl',
           'translation', 'translationLanguage', 'feedback',
           'reactions', 'userReactions', 'isPinned', 'pinnedAt',
-          'attachmentName', 'imageUrl', 'videoUrl', 'isVoice', 'provider', 'modelUsed', 'timestamp', 'editedAt'
+          'attachmentName', 'imageUrl', 'videoUrl', 'isVoice',
+          'isError', 'errorMessage', 'status', 'latencyMs', 'failoverOccurred', 'fallbackFromProvider',
+          'provider', 'modelUsed', 'capability', 'generatedAt', 'extractedText', 'analysisMode',
+          'isGeneratedImage', 'imagePrompt', 'imageAspectRatio', 'imageStyle',
+          'timestamp', 'editedAt'
         ])
         && data.id == messageId
         && data.userId == userId
@@ -240,8 +265,22 @@ service cloud.firestore {
         && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 200000))
         && (!('videoUrl' in data) || (data.videoUrl is string && data.videoUrl.size() <= 200000))
         && (!('isVoice' in data) || data.isVoice is bool)
+        && (!('isError' in data) || data.isError is bool)
+        && (!('errorMessage' in data) || (data.errorMessage is string && data.errorMessage.size() <= 1000))
+        && (!('status' in data) || data.status in ['pending', 'streaming', 'completed', 'failed', 'stopped'])
+        && (!('latencyMs' in data) || (data.latencyMs is number && data.latencyMs >= 0 && data.latencyMs <= 600000))
+        && (!('failoverOccurred' in data) || data.failoverOccurred is bool)
+        && (!('fallbackFromProvider' in data) || data.fallbackFromProvider in ['gemini', 'groq', 'openrouter', 'cloudflare'])
         && (!('provider' in data) || data.provider in ['gemini', 'groq', 'openrouter', 'cloudflare'])
         && (!('modelUsed' in data) || (data.modelUsed is string && data.modelUsed.size() <= 120))
+        && (!('capability' in data) || (data.capability is string && data.capability.size() <= 48))
+        && (!('generatedAt' in data) || (data.generatedAt is string && data.generatedAt.size() <= 50))
+        && (!('extractedText' in data) || (data.extractedText is string && data.extractedText.size() <= 20000))
+        && (!('analysisMode' in data) || (data.analysisMode is string && data.analysisMode.size() <= 48))
+        && (!('isGeneratedImage' in data) || data.isGeneratedImage is bool)
+        && (!('imagePrompt' in data) || (data.imagePrompt is string && data.imagePrompt.size() <= 1500))
+        && (!('imageAspectRatio' in data) || (data.imageAspectRatio is string && data.imageAspectRatio.size() <= 16))
+        && (!('imageStyle' in data) || (data.imageStyle is string && data.imageStyle.size() <= 64))
         && (!('timestamp' in data) || (data.timestamp is string && data.timestamp.size() <= 50))
         && (!('editedAt' in data) || (data.editedAt is string && data.editedAt.size() <= 50));
     }
@@ -495,6 +534,7 @@ service cloud.firestore {
                 'username', 'email', 'photoURL',
                 'preferredLanguage', 'preferredTheme', 'aiProvider', 'aiModel', 'openRouterModel',
                 'aiResponseLanguage', 'autoDetectInputLanguage', 'translationEnabled', 'translationLanguage',
+                'voiceProvider', 'voiceName', 'smartSuggestionsEnabled', 'astrologySystem',
                 'termsAccepted', 'termsAcceptedAt',
                 'country', 'countryCode', 'countryFlag', 'timezone', 'countryDetectionMethod', 'isManualCountry',
                 'streakDays', 'currentStreak', 'longestStreak', 'lastActiveDate',
@@ -521,7 +561,7 @@ service cloud.firestore {
           && isOwner(userId)
           && isValidConversationDoc(incoming(), userId, conversationId)
           && incoming().diff(existing()).affectedKeys().hasOnly([
-            'title', 'language', 'category', 'messageCount', 'updatedAt'
+            'title', 'language', 'category', 'messageCount', 'updatedAt', 'supportConsent'
           ]);
         allow delete: if isValidId(userId) && isValidId(conversationId) && (isOwner(userId) || isAdmin());
 
@@ -538,7 +578,10 @@ service cloud.firestore {
             && isValidMessageDoc(incoming(), userId, conversationId, messageId)
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'content', 'editedAt', 'translation', 'translationLanguage', 'feedback', 'reactions', 'userReactions', 'isPinned', 'pinnedAt',
-              'provider', 'modelUsed', 'timestamp', 'senderName', 'senderAvatarUrl', 'attachmentName', 'imageUrl', 'videoUrl', 'isVoice'
+              'isError', 'errorMessage', 'status', 'latencyMs', 'failoverOccurred', 'fallbackFromProvider',
+              'provider', 'modelUsed', 'capability', 'generatedAt', 'extractedText', 'analysisMode',
+              'isGeneratedImage', 'imagePrompt', 'imageAspectRatio', 'imageStyle',
+              'timestamp', 'senderName', 'senderAvatarUrl', 'attachmentName', 'imageUrl', 'videoUrl', 'isVoice'
             ]);
           allow delete: if isValidId(userId) && isValidId(conversationId) && isValidId(messageId)
             && (isOwner(userId) || isAdmin());

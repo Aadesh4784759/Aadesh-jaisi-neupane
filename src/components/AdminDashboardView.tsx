@@ -33,7 +33,6 @@ import type { FailoverEventRecord } from '../utils/aiProviders';
 import { isValidSafePhotoUrl, type OwnerAuditLogRecord, type OwnerManagedUser } from '../utils/ownerAdmin';
 import {
   fetchAdminAnalyticsEvents,
-  fetchAdminConversationMessages,
   fetchAdminConversationsForUser,
   fetchAdminUsersFromFirestore,
   getCurrentIdToken,
@@ -94,6 +93,13 @@ interface CloudflareOwnerDiagResult {
     remaining: number;
   };
   latencyMs: number;
+  latencyBreakdown?: {
+    catalogDiscoveryMs: number;
+    catalogCacheHit: boolean;
+    inferenceMs: number;
+    totalMs: number;
+    lastMeasuredAt: string;
+  };
   replyPreview?: string;
   checks?: Array<{ step: string; ok: boolean; detail: string }>;
   code?: string;
@@ -148,8 +154,16 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedUser, setSelectedUser] = useState<AdminUserRecord | null>(null);
   const [userConversations, setUserConversations] = useState<AdminConversationSummary[]>([]);
+  const [selectedConvId, setSelectedConvId] = useState<string>('');
   const [selectedConvMessages, setSelectedConvMessages] = useState<ChatMessage[]>([]);
   const [selectedConvTitle, setSelectedConvTitle] = useState<string>('');
+  const [auditReason, setAuditReason] = useState<string>('Support assistance review');
+  const [auditConsentConfirmed, setAuditConsentConfirmed] = useState<boolean>(false);
+  const [convHasMore, setConvHasMore] = useState<boolean>(false);
+  const [convNextCursor, setConvNextCursor] = useState<string | null>(null);
+  const [convTotalCount, setConvTotalCount] = useState<number>(0);
+  const [convInspectError, setConvInspectError] = useState<string | null>(null);
+  const [loadingMoreConv, setLoadingMoreConv] = useState<boolean>(false);
   const [loadingSubData, setLoadingSubData] = useState(false);
 
   const [announcement, setAnnouncement] = useState('');
@@ -318,6 +332,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         totalCatalogCount: Number(data?.totalCatalogCount || 0),
         dailyUsage: data?.dailyUsage,
         latencyMs: Number(data?.latencyMs || 0),
+        latencyBreakdown: data?.latencyBreakdown,
         replyPreview: typeof data?.replyPreview === 'string' ? data.replyPreview : undefined,
         checks: Array.isArray(data?.checks) ? data.checks : undefined,
         code: data?.code,
@@ -349,8 +364,13 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
 
   const handleSelectUserForAudit = async (userRecord: AdminUserRecord) => {
     setSelectedUser(userRecord);
+    setSelectedConvId('');
     setSelectedConvMessages([]);
     setSelectedConvTitle('');
+    setConvHasMore(false);
+    setConvNextCursor(null);
+    setConvTotalCount(0);
+    setConvInspectError(null);
     setLoadingSubData(true);
     try {
       const convs = await fetchAdminConversationsForUser(
@@ -366,50 +386,93 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     }
   };
 
-  const handleInspectConversation = async (conv: AdminConversationSummary) => {
+  const handleInspectConversation = async (conv: AdminConversationSummary, cursor?: string) => {
+    if (!auditConsentConfirmed || auditReason.trim().length < 3) {
+      setConvInspectError('Confirm user support inspection and provide an audit reason (min 3 characters).');
+      return;
+    }
+
+    setSelectedConvId(conv.id);
     setSelectedConvTitle(conv.title);
-    setLoadingSubData(true);
+    setConvInspectError(null);
+    if (cursor) {
+      setLoadingMoreConv(true);
+    } else {
+      setLoadingSubData(true);
+    }
+
     try {
-      let msgs: ChatMessage[] = [];
-      try {
-        const token = await auth?.currentUser?.getIdToken();
-        if (token) {
-          const res = await fetch(
-            `/api/admin/owner/users/${encodeURIComponent(conv.userId)}/conversations/${encodeURIComponent(conv.id)}/messages?reason=Owner%20support%20inspection`,
-            {
-              headers: { Authorization: `Bearer ${token}` },
-            }
-          );
-          if (res.ok) {
-            const data = await res.json();
-            if (Array.isArray(data.messages)) {
-              msgs = data.messages.map((d: any) => ({
-                id: d.id,
-                role: d.role === 'user' ? 'user' : d.role === 'participant' ? 'participant' : 'model',
-                content: d.content || '',
-                provider: d.provider,
-                modelUsed: d.modelUsed,
-                imageUrl: d.imageUrl,
-                videoUrl: d.videoUrl,
-                attachmentName: d.attachmentName,
-                isVoiceInput: d.isVoice,
-                timestamp: d.timestamp ? new Date(d.timestamp).getTime() : Date.now(),
-              }));
-            }
-          }
-        }
-      } catch {
-        // Fallback to client SDK
+      const token = await getCurrentIdToken();
+      if (!token) {
+        throw new Error('Owner authentication token unavailable.');
       }
 
-      if (msgs.length === 0) {
-        msgs = await fetchAdminConversationMessages(conv.userId, conv.id);
+      const params = new URLSearchParams({
+        reason: auditReason.trim(),
+        consentConfirmed: 'true',
+        limit: '100',
+      });
+      if (cursor) {
+        params.set('cursor', cursor);
       }
-      setSelectedConvMessages(msgs);
+
+      const res = await fetch(
+        buildApiUrl(
+          `/api/admin/owner/users/${encodeURIComponent(conv.userId)}/conversations/${encodeURIComponent(
+            conv.id
+          )}/messages?${params.toString()}`
+        ),
+        {
+          headers: { Authorization: `Bearer ${token}` },
+        }
+      );
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || 'Could not load audited conversation messages.');
+      }
+
+      const mapped: ChatMessage[] = Array.isArray(data.messages)
+        ? data.messages.map((d: any) => ({
+            id: String(d.id || ''),
+            role: d.role === 'user' ? 'user' : d.role === 'participant' ? 'participant' : 'model',
+            content: typeof d.content === 'string' ? d.content : '',
+            provider: d.provider,
+            modelUsed: d.modelUsed,
+            imageUrl: d.imageUrl,
+            videoUrl: d.videoUrl,
+            attachmentName: d.attachmentName,
+            isVoiceInput: Boolean(d.isVoice),
+            isError: Boolean(d.isError || d.status === 'failed'),
+            errorMessage: typeof d.errorMessage === 'string' ? d.errorMessage : undefined,
+            status: d.status,
+            latencyMs: typeof d.latencyMs === 'number' ? d.latencyMs : undefined,
+            failoverOccurred: Boolean(d.failoverOccurred),
+            fallbackFromProvider: d.fallbackFromProvider,
+            timestamp: d.timestamp ? new Date(d.timestamp).getTime() : 0,
+          }))
+        : [];
+
+      setSelectedConvMessages((prev) => {
+        if (!cursor) return mapped;
+        const merged = new Map<string, ChatMessage>();
+        for (const m of prev) merged.set(m.id, m);
+        for (const m of mapped) merged.set(m.id, m);
+        return Array.from(merged.values()).sort((a, b) => a.timestamp - b.timestamp);
+      });
+      setConvHasMore(Boolean(data.hasMore));
+      setConvNextCursor(typeof data.nextCursor === 'string' ? data.nextCursor : null);
+      setConvTotalCount(
+        typeof data.totalCount === 'number' ? data.totalCount : mapped.length
+      );
+      if (data.auditLog) {
+        setOwnerAuditLogs((prev) => [data.auditLog, ...prev].slice(0, 100));
+      }
     } catch (err: any) {
-      setAuthError(err?.message || 'Could not load messages.');
+      setConvInspectError(err?.message || 'Could not load audited messages.');
     } finally {
       setLoadingSubData(false);
+      setLoadingMoreConv(false);
     }
   };
 
@@ -815,9 +878,16 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                 {cfDiagResult.message || cfDiagResult.error || (cfDiagResult.ok ? 'Cloudflare verified.' : 'Cloudflare diagnostic failed.')}
               </span>
               <span className="font-mono text-[11px] tabular-nums">
-                {cfDiagResult.latencyMs > 0 ? `${cfDiagResult.latencyMs} ms` : '—'}
+                {cfDiagResult.latencyBreakdown
+                  ? `Inference ${cfDiagResult.latencyBreakdown.inferenceMs} ms · Catalog ${cfDiagResult.latencyBreakdown.catalogDiscoveryMs} ms (${cfDiagResult.latencyBreakdown.catalogCacheHit ? 'cached' : 'fresh'}) · Total ${cfDiagResult.latencyBreakdown.totalMs} ms`
+                  : cfDiagResult.latencyMs > 0
+                  ? `${cfDiagResult.latencyMs} ms`
+                  : '—'}
                 {cfDiagResult.dailyUsage
                   ? ` · Daily usage: ${cfDiagResult.dailyUsage.used}/${cfDiagResult.dailyUsage.limit}`
+                  : ''}
+                {cfDiagResult.latencyBreakdown?.lastMeasuredAt
+                  ? ` · Tested ${new Date(cfDiagResult.latencyBreakdown.lastMeasuredAt).toLocaleTimeString()}`
                   : ''}
               </span>
             </div>
@@ -1058,6 +1128,34 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
             </p>
           </div>
 
+          {selectedUser && (
+            <div className="p-3 rounded-2xl v2-neu-inset border border-amber-500/30 space-y-2 text-xs">
+              <input
+                type="text"
+                value={auditReason}
+                onChange={(e) => setAuditReason(e.target.value)}
+                placeholder="Audit reason (min 3 characters)..."
+                aria-label="Conversation inspection audit reason"
+                className="w-full v2-neu-inset border border-white/10 rounded-xl px-3 py-1.5 text-white outline-none focus:border-amber-400"
+              />
+              <label className="flex items-center gap-2 text-[11px] text-amber-100 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={auditConsentConfirmed}
+                  onChange={(e) => setAuditConsentConfirmed(e.target.checked)}
+                  className="accent-amber-400"
+                />
+                <span>Confirm user support inspection consent &amp; immutable audit log</span>
+              </label>
+            </div>
+          )}
+
+          {convInspectError && (
+            <div className="p-2.5 rounded-xl bg-rose-950/40 border border-rose-500/40 text-xs text-rose-200">
+              {convInspectError}
+            </div>
+          )}
+
           {loadingSubData && (
             <div className="py-6 text-center text-xs text-sky-300 flex items-center justify-center gap-2">
               <RefreshCw className="w-4 h-4 animate-spin" />
@@ -1075,8 +1173,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                     <button
                       key={c.id}
                       onClick={() => handleInspectConversation(c)}
-                      className={`w-full text-left p-2.5 rounded-xl border text-xs flex items-center justify-between cursor-pointer ${
-                        selectedConvTitle === c.title
+                      disabled={!auditConsentConfirmed || auditReason.trim().length < 3}
+                      className={`w-full text-left p-2.5 rounded-xl border text-xs flex items-center justify-between cursor-pointer disabled:opacity-45 ${
+                        selectedConvId === c.id
                           ? 'bg-sky-500/15 border-sky-400 text-white'
                           : 'v2-neu-inset border-white/10 text-gray-300 hover:border-sky-400/40'
                       }`}
@@ -1091,40 +1190,73 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               </div>
 
               {selectedConvMessages.length > 0 && (
-                <div className="border-t border-white/10 pt-3 space-y-2.5 max-h-80 overflow-y-auto pr-1">
+                <div className="border-t border-white/10 pt-3 space-y-2.5 max-h-96 overflow-y-auto pr-1">
                   <div className="flex items-center justify-between text-[11px] font-bold text-sky-300">
                     <span>Messages: {selectedConvTitle}</span>
-                    <span className="text-gray-400 font-normal">({selectedConvMessages.length} total)</span>
+                    <span className="text-gray-400 font-normal">
+                      Showing {selectedConvMessages.length} of {convTotalCount || selectedConvMessages.length}
+                    </span>
                   </div>
+                  {selectedConvMessages.some((m) => m.role === 'user') &&
+                    !selectedConvMessages.some(
+                      (m) => m.role === 'model' && !m.isError && m.status !== 'failed' && m.content.trim().length > 0
+                    ) && (
+                      <div className="p-2.5 rounded-xl bg-amber-950/40 border border-amber-500/40 text-[11px] text-amber-200">
+                        User prompt(s) synced, but no completed AI response was persisted (failed or interrupted before save).
+                      </div>
+                    )}
                   {selectedConvMessages.map((m) => {
                     const isAi = m.role === 'model';
+                    const isFailed = Boolean(m.isError || m.status === 'failed');
                     return (
                       <div
                         key={m.id}
                         className={`p-3 rounded-xl border text-xs space-y-1.5 ${
-                          isAi
+                          isFailed
+                            ? 'bg-rose-950/25 border-rose-500/40 text-rose-100'
+                            : isAi
                             ? 'bg-purple-950/20 border-purple-500/30 text-purple-100'
                             : 'bg-sky-950/20 border-sky-500/30 text-sky-100'
                         }`}
                       >
-                        <div className="flex justify-between items-center text-[10px] font-bold">
-                          <span
-                            className={`px-2 py-0.5 rounded-full text-[9px] uppercase tracking-wider font-extrabold border ${
-                              isAi
-                                ? 'bg-purple-500/20 text-purple-300 border-purple-500/40'
-                                : 'bg-sky-500/20 text-sky-300 border-sky-500/40'
-                            }`}
-                          >
-                            {isAi ? `AI Assistant (${m.provider || 'Aadesh AI'})` : 'User'}
-                          </span>
-                          <span className="text-gray-400 tabular-nums">
+                        <div className="flex justify-between items-center gap-2 text-[10px] font-bold">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[9px] uppercase tracking-wider font-extrabold border ${
+                                isFailed
+                                  ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
+                                  : isAi
+                                  ? 'bg-purple-500/20 text-purple-300 border-purple-500/40'
+                                  : 'bg-sky-500/20 text-sky-300 border-sky-500/40'
+                              }`}
+                            >
+                              {isAi ? `AI Assistant (${m.provider || 'Aadesh AI'})` : 'User'}
+                            </span>
+                            {m.status && m.status !== 'completed' && (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 uppercase text-[9px]">
+                                {m.status}
+                              </span>
+                            )}
+                            {typeof m.latencyMs === 'number' && m.latencyMs > 0 && (
+                              <span className="text-emerald-300 font-mono">{m.latencyMs}ms</span>
+                            )}
+                          </div>
+                          <span className="text-gray-400 tabular-nums shrink-0">
                             {new Date(m.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
                           </span>
                         </div>
-                        <p className="text-gray-200 whitespace-pre-wrap leading-relaxed">{m.content}</p>
+                        <p className="text-gray-200 whitespace-pre-wrap leading-relaxed">
+                          {m.content || (isFailed ? m.errorMessage || 'AI generation failed before producing output.' : '')}
+                        </p>
+                        {isFailed && m.errorMessage && m.content && (
+                          <div className="text-[10px] text-rose-300">Error: {m.errorMessage}</div>
+                        )}
                         {isAi && m.modelUsed && (
                           <div className="text-[10px] text-purple-300/70 pt-0.5">
                             Model: <span className="font-mono text-purple-200">{m.modelUsed}</span>
+                            {m.failoverOccurred && m.fallbackFromProvider
+                              ? ` · Failover from ${m.fallbackFromProvider}`
+                              : ''}
                           </div>
                         )}
                         {m.imageUrl && (
@@ -1139,6 +1271,21 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                       </div>
                     );
                   })}
+                  {convHasMore && convNextCursor && (
+                    <button
+                      type="button"
+                      disabled={loadingMoreConv}
+                      onClick={() => {
+                        const activeConv = userConversations.find((c) => c.id === selectedConvId);
+                        if (activeConv) {
+                          void handleInspectConversation(activeConv, convNextCursor);
+                        }
+                      }}
+                      className="w-full py-2 rounded-xl v2-neu-inset border border-sky-500/30 text-sky-200 text-xs font-semibold hover:border-sky-400 cursor-pointer disabled:opacity-50"
+                    >
+                      {loadingMoreConv ? 'Loading more messages...' : 'Load More Messages'}
+                    </button>
+                  )}
                 </div>
               )}
             </div>
