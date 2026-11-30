@@ -334,17 +334,33 @@ export const saveStoredVoiceHistory = (
 };
 
 export const addVoiceHistoryEntry = (
-  entry: { transcript: string; language: string; durationSeconds?: number; targetTranslation?: string },
+  entry: {
+    id?: string;
+    transcript: string;
+    language: string;
+    durationSeconds?: number;
+    targetTranslation?: string;
+    requestType?: 'voice_chat' | 'stt' | 'tts' | 'translator';
+    status?: 'processing' | 'completed' | 'failed';
+    provider?: string;
+    modelUsed?: string;
+    errorMessage?: string;
+  },
   userId?: string
 ): import('../types').VoiceHistoryEntry => {
   const current = getStoredVoiceHistory(userId);
   const newEntry: import('../types').VoiceHistoryEntry = {
-    id: `vh-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+    id: entry.id || `vh-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
     userId,
     transcript: entry.transcript,
     language: entry.language,
     durationSeconds: entry.durationSeconds || 3,
     targetTranslation: entry.targetTranslation,
+    ...(entry.requestType ? { requestType: entry.requestType } : {}),
+    ...(entry.status ? { status: entry.status } : {}),
+    ...(entry.provider ? { provider: entry.provider } : {}),
+    ...(entry.modelUsed ? { modelUsed: entry.modelUsed } : {}),
+    ...(entry.errorMessage ? { errorMessage: entry.errorMessage } : {}),
     timestamp: Date.now(),
   };
   const updated = [newEntry, ...current].slice(0, 100);

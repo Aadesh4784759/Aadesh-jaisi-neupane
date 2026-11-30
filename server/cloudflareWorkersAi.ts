@@ -338,10 +338,11 @@ function createTerminalCloudflareError(params: {
   return err;
 }
 
-function extractCloudflareApiError(
+export function extractCloudflareApiError(
   status: number,
   bodyJson: any,
-  env: Record<string, string | undefined>
+  env: Record<string, string | undefined>,
+  context: 'catalog' | 'inference' = 'inference'
 ): { httpStatus: number; code: string; message: string } {
   const errorsArr: Array<{ code?: number; message?: string }> = Array.isArray(bodyJson?.errors)
     ? bodyJson.errors
@@ -355,18 +356,35 @@ function extractCloudflareApiError(
     env
   );
 
-  // Cloudflare auth/permission codes: 10000 (Authentication error), 9109 (Unauthorized / invalid token)
+  // Cloudflare auth/permission/account routing codes:
+  // 10000 (Authentication error), 9109 (Unauthorized), 9106 (Missing/invalid auth headers or account ID), 7003/7000 (Invalid account route)
   if (firstCode === 10000 || firstCode === 9109) {
     return classifyProviderError('cloudflare', 401, combinedRaw);
   }
+  if (firstCode === 9106 || firstCode === 7003 || firstCode === 7000) {
+    return {
+      httpStatus: 401,
+      code: 'INVALID_API_KEY',
+      message: `Cloudflare Workers AI rejected the server credentials or account ID (code ${firstCode}). Please verify CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN on the server.`,
+    };
+  }
   // Cloudflare Error 5006: Invalid/additional/unevaluated input properties or encoding mismatch
-  if (firstCode === 5006 || status === 400) {
+  if (firstCode === 5006 || (status === 400 && context === 'inference')) {
     return {
       httpStatus: 400,
       code: firstCode === 5006 ? 'CLOUDFLARE_INPUT_SCHEMA_ERROR' : 'BAD_INPUT',
       message: `Cloudflare Workers AI rejected the request input${
         firstCode ? ` (code ${firstCode})` : ''
       }. Verify model schema parameters or pick another model.`,
+    };
+  }
+  if (status === 400 && context === 'catalog') {
+    return {
+      httpStatus: 400,
+      code: 'CLOUDFLARE_CATALOG_ERROR',
+      message: `Cloudflare Workers AI catalog request failed${
+        firstCode ? ` (code ${firstCode})` : ''
+      }. Verify CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN permissions on the server.`,
     };
   }
   if (status === 402 || /paid|billing|payment required|exceeded.*free/i.test(combinedRaw)) {
@@ -455,7 +473,7 @@ export async function fetchCloudflareCatalogCached(options?: {
 
         const bodyJson = await res.json().catch(() => null);
         if (!res.ok || bodyJson?.success === false) {
-          const classified = extractCloudflareApiError(res.status || 502, bodyJson, env);
+          const classified = extractCloudflareApiError(res.status || 502, bodyJson, env, 'catalog');
           const failResult: CloudflareCatalogResult = {
             ok: false,
             models: [],

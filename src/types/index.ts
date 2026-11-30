@@ -128,7 +128,25 @@ export interface ChatMessage {
   isOffline?: boolean;
   isError?: boolean;
   errorMessage?: string;
-  status?: 'pending' | 'streaming' | 'completed' | 'failed' | 'stopped';
+  requestId?: string;
+  syncStatus?: 'pending' | 'synced' | 'failed';
+  status?:
+    | 'pending'
+    | 'generating'
+    | 'streaming'
+    | 'completed'
+    | 'failed'
+    | 'interrupted'
+    | 'cancelled'
+    | 'stopped'
+    | 'save_failed';
+  persistenceStatus?: 'pending' | 'checkpointed' | 'persisted' | 'save_failed';
+  persistenceError?: string;
+  failureReason?: string;
+  partialRecovered?: boolean;
+  checkpointedAt?: string;
+  completedAt?: string;
+  voiceStatus?: 'recorded' | 'transcribing' | 'transcribed' | 'processing' | 'completed' | 'failed';
   isStreaming?: boolean;
   editedAt?: number;
   sources?: GroundingSource[];
@@ -136,6 +154,7 @@ export interface ChatMessage {
   provider?: AIProviderId;
   failoverOccurred?: boolean;
   fallbackFromProvider?: AIProviderId;
+  fallbackFromModel?: string;
   latencyMs?: number;
   capability?: ChatCapabilityId;
   extractedText?: string;
@@ -369,6 +388,11 @@ export interface VoiceHistoryEntry {
   durationSeconds?: number;
   audioBlobUrl?: string;
   targetTranslation?: string;
+  requestType?: 'voice_chat' | 'stt' | 'tts' | 'translator';
+  status?: 'processing' | 'completed' | 'failed';
+  provider?: string;
+  modelUsed?: string;
+  errorMessage?: string;
 }
 
 export interface TranslationHistoryEntry {

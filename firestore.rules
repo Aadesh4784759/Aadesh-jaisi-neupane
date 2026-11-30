@@ -228,8 +228,11 @@ service cloud.firestore {
           'senderName', 'senderAvatarUrl',
           'translation', 'translationLanguage', 'feedback',
           'reactions', 'userReactions', 'isPinned', 'pinnedAt',
-          'attachmentName', 'imageUrl', 'videoUrl', 'isVoice',
-          'isError', 'errorMessage', 'status', 'latencyMs', 'failoverOccurred', 'fallbackFromProvider',
+          'attachmentName', 'imageUrl', 'videoUrl', 'isVoice', 'voiceStatus',
+          'requestId', 'syncStatus', 'persistenceStatus', 'persistenceError', 'failureReason',
+          'partialRecovered', 'checkpointedAt', 'completedAt',
+          'isError', 'errorMessage', 'status', 'latencyMs', 'failoverOccurred',
+          'fallbackFromProvider', 'fallbackFromModel',
           'provider', 'modelUsed', 'capability', 'generatedAt', 'extractedText', 'analysisMode',
           'isGeneratedImage', 'imagePrompt', 'imageAspectRatio', 'imageStyle',
           'timestamp', 'editedAt'
@@ -265,12 +268,22 @@ service cloud.firestore {
         && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 200000))
         && (!('videoUrl' in data) || (data.videoUrl is string && data.videoUrl.size() <= 200000))
         && (!('isVoice' in data) || data.isVoice is bool)
+        && (!('voiceStatus' in data) || data.voiceStatus in ['recorded', 'transcribing', 'transcribed', 'processing', 'completed', 'failed'])
+        && (!('requestId' in data) || (data.requestId is string && data.requestId.size() <= 128))
+        && (!('syncStatus' in data) || data.syncStatus in ['pending', 'synced', 'failed'])
+        && (!('persistenceStatus' in data) || data.persistenceStatus in ['pending', 'checkpointed', 'persisted', 'save_failed'])
+        && (!('persistenceError' in data) || (data.persistenceError is string && data.persistenceError.size() <= 500))
+        && (!('failureReason' in data) || (data.failureReason is string && data.failureReason.size() <= 1000))
+        && (!('partialRecovered' in data) || data.partialRecovered is bool)
+        && (!('checkpointedAt' in data) || (data.checkpointedAt is string && data.checkpointedAt.size() <= 50))
+        && (!('completedAt' in data) || (data.completedAt is string && data.completedAt.size() <= 50))
         && (!('isError' in data) || data.isError is bool)
         && (!('errorMessage' in data) || (data.errorMessage is string && data.errorMessage.size() <= 1000))
-        && (!('status' in data) || data.status in ['pending', 'streaming', 'completed', 'failed', 'stopped'])
+        && (!('status' in data) || data.status in ['pending', 'generating', 'streaming', 'completed', 'failed', 'interrupted', 'cancelled', 'stopped', 'save_failed'])
         && (!('latencyMs' in data) || (data.latencyMs is number && data.latencyMs >= 0 && data.latencyMs <= 600000))
         && (!('failoverOccurred' in data) || data.failoverOccurred is bool)
         && (!('fallbackFromProvider' in data) || data.fallbackFromProvider in ['gemini', 'groq', 'openrouter', 'cloudflare'])
+        && (!('fallbackFromModel' in data) || (data.fallbackFromModel is string && data.fallbackFromModel.size() <= 120))
         && (!('provider' in data) || data.provider in ['gemini', 'groq', 'openrouter', 'cloudflare'])
         && (!('modelUsed' in data) || (data.modelUsed is string && data.modelUsed.size() <= 120))
         && (!('capability' in data) || (data.capability is string && data.capability.size() <= 48))
@@ -364,12 +377,20 @@ service cloud.firestore {
 
     function isValidVoiceDoc(data, userId, voiceId) {
       return data.keys().hasAll(['id', 'userId', 'transcript', 'timestamp'])
-        && data.keys().hasOnly(['id', 'userId', 'transcript', 'language', 'durationSeconds', 'timestamp'])
+        && data.keys().hasOnly([
+          'id', 'userId', 'transcript', 'language', 'durationSeconds', 'timestamp',
+          'requestType', 'status', 'provider', 'modelUsed', 'errorMessage'
+        ])
         && data.id == voiceId
         && data.userId == userId
         && data.transcript is string && data.transcript.size() <= 10000
         && (!('language' in data) || (data.language is string && data.language.size() <= 20))
         && (!('durationSeconds' in data) || (data.durationSeconds is number && data.durationSeconds >= 0 && data.durationSeconds <= 86400))
+        && (!('requestType' in data) || data.requestType in ['voice_chat', 'stt', 'tts', 'translator'])
+        && (!('status' in data) || data.status in ['processing', 'completed', 'failed'])
+        && (!('provider' in data) || (data.provider is string && data.provider.size() <= 40))
+        && (!('modelUsed' in data) || (data.modelUsed is string && data.modelUsed.size() <= 120))
+        && (!('errorMessage' in data) || (data.errorMessage is string && data.errorMessage.size() <= 500))
         && data.timestamp is string && data.timestamp.size() <= 50;
     }
 
@@ -578,10 +599,13 @@ service cloud.firestore {
             && isValidMessageDoc(incoming(), userId, conversationId, messageId)
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'content', 'editedAt', 'translation', 'translationLanguage', 'feedback', 'reactions', 'userReactions', 'isPinned', 'pinnedAt',
-              'isError', 'errorMessage', 'status', 'latencyMs', 'failoverOccurred', 'fallbackFromProvider',
+              'requestId', 'syncStatus', 'persistenceStatus', 'persistenceError', 'failureReason',
+              'partialRecovered', 'checkpointedAt', 'completedAt',
+              'isError', 'errorMessage', 'status', 'latencyMs', 'failoverOccurred',
+              'fallbackFromProvider', 'fallbackFromModel',
               'provider', 'modelUsed', 'capability', 'generatedAt', 'extractedText', 'analysisMode',
               'isGeneratedImage', 'imagePrompt', 'imageAspectRatio', 'imageStyle',
-              'timestamp', 'senderName', 'senderAvatarUrl', 'attachmentName', 'imageUrl', 'videoUrl', 'isVoice'
+              'timestamp', 'senderName', 'senderAvatarUrl', 'attachmentName', 'imageUrl', 'videoUrl', 'isVoice', 'voiceStatus'
             ]);
           allow delete: if isValidId(userId) && isValidId(conversationId) && isValidId(messageId)
             && (isOwner(userId) || isAdmin());
@@ -598,7 +622,9 @@ service cloud.firestore {
         allow update: if isValidId(userId) && isValidId(voiceId)
           && isOwner(userId)
           && isValidVoiceDoc(incoming(), userId, voiceId)
-          && incoming().diff(existing()).affectedKeys().hasOnly(['transcript', 'language']);
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'transcript', 'language', 'requestType', 'status', 'provider', 'modelUsed', 'errorMessage', 'durationSeconds'
+          ]);
         allow delete: if isValidId(userId) && isValidId(voiceId) && (isOwner(userId) || isAdmin());
       }
 

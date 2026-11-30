@@ -689,3 +689,20 @@ export function formatOwnerTimestamps(
     available: true,
   };
 }
+
+export function isAdminSdkFallbackCondition(
+  status: number,
+  code?: string,
+  message?: string
+): boolean {
+  const cleanCode = String(code || '').toUpperCase();
+  const cleanMsg = String(message || '').toLowerCase();
+  return (
+    status === 503 ||
+    cleanCode === 'ADMIN_SDK_PERMISSION_ERROR' ||
+    cleanCode === 'ADMIN_SDK_CONFIG_ERROR' ||
+    cleanMsg.includes('permission_denied') ||
+    cleanMsg.includes('cloud datastore user')
+  );
+}
+

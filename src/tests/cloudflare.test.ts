@@ -20,6 +20,7 @@ import {
   buildCloudflareRunUrl,
   buildCloudflareSearchUrl,
   callCloudflareChatCompletion,
+  extractCloudflareApiError,
   fetchCloudflareCatalogCached,
   getCloudflareConfig,
   getCloudflareDailyUsage,
@@ -720,5 +721,57 @@ test('CF11: 24-hour model catalog caching, performance header injection, and lat
   assert.match(adminSrc, /\/api\/admin\/owner\/cloudflare\/test/);
   assert.match(adminSrc, /latencyBreakdown/);
 });
+
+test('CF12: Cloudflare auth codes 9106/7003/7000 and catalog 400 errors are classified accurately instead of schema parameter errors', () => {
+  const err9106 = extractCloudflareApiError(
+    400,
+    { success: false, errors: [{ code: 9106, message: `Authentication error for token ${SYNTH_API_TOKEN}` }] },
+    makeEnv(),
+    'catalog'
+  );
+  assert.equal(err9106.httpStatus, 401);
+  assert.equal(err9106.code, 'INVALID_API_KEY');
+  assert.match(err9106.message, /CLOUDFLARE_ACCOUNT_ID/i);
+  assert.match(err9106.message, /CLOUDFLARE_API_TOKEN/i);
+  assert.equal(err9106.message.includes('Verify model schema parameters'), false);
+  assert.equal(err9106.message.includes(SYNTH_API_TOKEN), false);
+
+  const err7003 = extractCloudflareApiError(
+    400,
+    { success: false, errors: [{ code: 7003, message: 'Could not route to /accounts/xyz/ai/models/search' }] },
+    makeEnv(),
+    'catalog'
+  );
+  assert.equal(err7003.httpStatus, 401);
+  assert.equal(err7003.code, 'INVALID_API_KEY');
+
+  const catalogGeneric400 = extractCloudflareApiError(
+    400,
+    { success: false, errors: [{ code: 1001, message: 'Catalog query malformed' }] },
+    makeEnv(),
+    'catalog'
+  );
+  assert.equal(catalogGeneric400.httpStatus, 400);
+  assert.equal(catalogGeneric400.code, 'CLOUDFLARE_CATALOG_ERROR');
+  assert.equal(catalogGeneric400.message.includes('Verify model schema parameters'), false);
+
+  const inferenceSchemaErr = extractCloudflareApiError(
+    400,
+    { success: false, errors: [{ code: 5006, message: 'JSON Schema validation error' }] },
+    makeEnv(),
+    'inference'
+  );
+  assert.equal(inferenceSchemaErr.httpStatus, 400);
+  assert.equal(inferenceSchemaErr.code, 'CLOUDFLARE_INPUT_SCHEMA_ERROR');
+
+  const classified = classifyProviderError('cloudflare', 400, 'Cloudflare code 9106: Authentication error');
+  assert.equal(classified.code, 'INVALID_API_KEY');
+  assert.equal(classified.httpStatus, 401);
+  assert.equal(
+    isNonFallbackClientError({ status: 400, message: 'Cloudflare code 9106: Authentication error' }),
+    true
+  );
+});
+
 
 

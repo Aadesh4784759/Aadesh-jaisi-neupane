@@ -30,12 +30,21 @@ import {
   UserProfile,
 } from '../types';
 import type { FailoverEventRecord } from '../utils/aiProviders';
-import { isValidSafePhotoUrl, type OwnerAuditLogRecord, type OwnerManagedUser } from '../utils/ownerAdmin';
+import {
+  isAdminSdkFallbackCondition,
+  isValidSafePhotoUrl,
+  type OwnerAuditLogRecord,
+  type OwnerManagedUser,
+} from '../utils/ownerAdmin';
 import {
   fetchAdminAnalyticsEvents,
   fetchAdminConversationsForUser,
   fetchAdminUsersFromFirestore,
+  fetchOwnerAuditLogsFromFirestore,
+  fetchOwnerManagedUsersFromFirestore,
   getCurrentIdToken,
+  inspectOwnerConversationMessagesInFirestore,
+  isVerifiedSoleOwnerCurrentUser,
   updateAdminSettingsInFirestore,
   updateAdminUserStatusInFirestore,
 } from '../utils/firebase';
@@ -123,7 +132,7 @@ const OWNER_TABS: Array<{ id: AdminTabId; label: string; icon: React.ComponentTy
   { id: 'directory', label: 'Registered Users', icon: Users },
   { id: 'editor', label: 'User Profile Editor', icon: Edit3 },
   { id: 'streaks', label: 'Streak Manager', icon: Flame },
-  { id: 'messages', label: 'Messages & Activity', icon: MessageSquare },
+  { id: 'messages', label: 'Conversation Inspection', icon: MessageSquare },
   { id: 'timeline', label: 'User Timeline', icon: History },
   { id: 'audit', label: 'Security & Audit Logs', icon: FileText },
   { id: 'failover', label: 'Failover Activity', icon: Zap },
@@ -148,6 +157,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [ownerSelectedUid, setOwnerSelectedUid] = useState<string | null>(null);
   const [ownerControlLoading, setOwnerControlLoading] = useState(false);
   const [ownerSdkError, setOwnerSdkError] = useState<{ code?: string; message: string } | null>(null);
+  const [ownerFallbackNotice, setOwnerFallbackNotice] = useState<string | null>(null);
   const [analyticsEvents, setAnalyticsEvents] = useState<
     Array<{ id: string; userId: string; eventType: string; language?: string; dateKey: string; timestamp: string }>
   >([]);
@@ -175,9 +185,28 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [cfDiagLoading, setCfDiagLoading] = useState(false);
   const [cfDiagResult, setCfDiagResult] = useState<CloudflareOwnerDiagResult | null>(null);
 
+  const loadOwnerFromClientFallback = async () => {
+    const [loadedUsers, loadedLogs] = await Promise.all([
+      fetchOwnerManagedUsersFromFirestore(),
+      fetchOwnerAuditLogsFromFirestore({ limitCount: 100 }),
+    ]);
+    setOwnerUsers(loadedUsers);
+    if (loadedUsers.length > 0) {
+      setOwnerSelectedUid((prev) =>
+        prev && loadedUsers.some((u) => u.uid === prev) ? prev : loadedUsers[0].uid
+      );
+    }
+    setOwnerAuditLogs(loadedLogs);
+    setOwnerSdkError(null);
+    setOwnerFallbackNotice(
+      'Operating via Verified Owner Firestore SDK mode (server-side Firebase Admin IAM roles are not granted on this project, so Firebase Auth-only lastLoginAt timestamps are omitted while all Firestore profiles, edits, streaks, conversations, images, voice history, timeline, and audit logs remain live).'
+    );
+  };
+
   const loadOwnerAdminSdkData = async (idTokenOverride?: string) => {
     setOwnerControlLoading(true);
     setOwnerSdkError(null);
+    setOwnerFallbackNotice(null);
     try {
       const idToken = idTokenOverride || (await getCurrentIdToken());
       if (!idToken) return;
@@ -191,8 +220,15 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         }),
       ]);
 
-      const usersData = await usersRes.json();
+      const usersData = await usersRes.json().catch(() => ({}));
       if (!usersRes.ok || !usersData.ok) {
+        if (
+          isAdminSdkFallbackCondition(usersRes.status, usersData.code, usersData.error) &&
+          isVerifiedSoleOwnerCurrentUser()
+        ) {
+          await loadOwnerFromClientFallback();
+          return;
+        }
         setOwnerSdkError({
           code: usersData.code,
           message: usersData.error || 'Failed to load Firebase Admin directory.',
@@ -215,6 +251,17 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         }
       }
     } catch (err: any) {
+      if (isVerifiedSoleOwnerCurrentUser()) {
+        try {
+          await loadOwnerFromClientFallback();
+          return;
+        } catch (fallbackErr: any) {
+          setOwnerSdkError({
+            message: fallbackErr?.message || err?.message || 'Unable to load Owner directory.',
+          });
+          return;
+        }
+      }
       setOwnerSdkError({
         message: err?.message || 'Unable to reach Firebase Admin Owner API.',
       });
@@ -427,14 +474,29 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         }
       );
 
-      const data = await res.json().catch(() => ({}));
+      let data: any = await res.json().catch(() => ({}));
       if (!res.ok || !data.ok) {
-        throw new Error(data.error || 'Could not load audited conversation messages.');
+        if (
+          isAdminSdkFallbackCondition(res.status, data.code, data.error) &&
+          isVerifiedSoleOwnerCurrentUser()
+        ) {
+          data = await inspectOwnerConversationMessagesInFirestore({
+            targetUid: conv.userId,
+            conversationId: conv.id,
+            reason: auditReason.trim(),
+            consentConfirmed: true,
+            limitCount: 100,
+            cursorTimestamp: cursor,
+          });
+        } else {
+          throw new Error(data.error || 'Could not load audited conversation messages.');
+        }
       }
 
       const mapped: ChatMessage[] = Array.isArray(data.messages)
         ? data.messages.map((d: any) => ({
             id: String(d.id || ''),
+            requestId: typeof d.requestId === 'string' ? d.requestId : undefined,
             role: d.role === 'user' ? 'user' : d.role === 'participant' ? 'participant' : 'model',
             content: typeof d.content === 'string' ? d.content : '',
             provider: d.provider,
@@ -443,12 +505,23 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
             videoUrl: d.videoUrl,
             attachmentName: d.attachmentName,
             isVoiceInput: Boolean(d.isVoice),
-            isError: Boolean(d.isError || d.status === 'failed'),
+            voiceStatus: d.voiceStatus,
+            isError: Boolean(d.isError || d.status === 'failed' || d.status === 'interrupted'),
             errorMessage: typeof d.errorMessage === 'string' ? d.errorMessage : undefined,
+            failureReason: typeof d.failureReason === 'string' ? d.failureReason : undefined,
             status: d.status,
+            syncStatus: d.syncStatus,
+            persistenceStatus: d.persistenceStatus,
+            persistenceError: typeof d.persistenceError === 'string' ? d.persistenceError : undefined,
+            partialRecovered: typeof d.partialRecovered === 'boolean' ? d.partialRecovered : undefined,
             latencyMs: typeof d.latencyMs === 'number' ? d.latencyMs : undefined,
             failoverOccurred: Boolean(d.failoverOccurred),
             fallbackFromProvider: d.fallbackFromProvider,
+            fallbackFromModel: typeof d.fallbackFromModel === 'string' ? d.fallbackFromModel : undefined,
+            isGeneratedImage: Boolean(d.isGeneratedImage),
+            imagePrompt: typeof d.imagePrompt === 'string' ? d.imagePrompt : undefined,
+            imageAspectRatio: typeof d.imageAspectRatio === 'string' ? d.imageAspectRatio : undefined,
+            imageStyle: typeof d.imageStyle === 'string' ? d.imageStyle : undefined,
             timestamp: d.timestamp ? new Date(d.timestamp).getTime() : 0,
           }))
         : [];
@@ -672,6 +745,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           auditLogs={ownerAuditLogs}
           loading={ownerControlLoading}
           adminSdkError={ownerSdkError}
+          clientFallbackNotice={ownerFallbackNotice}
           selectedUid={ownerSelectedUid}
           ownerTimezone={currentUser.timezone}
           onSelectUid={(uid) => setOwnerSelectedUid(uid)}
@@ -1199,15 +1273,27 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                   </div>
                   {selectedConvMessages.some((m) => m.role === 'user') &&
                     !selectedConvMessages.some(
-                      (m) => m.role === 'model' && !m.isError && m.status !== 'failed' && m.content.trim().length > 0
+                      (m) => m.role === 'model' && m.status === 'completed' && m.content.trim().length > 0
                     ) && (
                       <div className="p-2.5 rounded-xl bg-amber-950/40 border border-amber-500/40 text-[11px] text-amber-200">
-                        User prompt(s) synced, but no completed AI response was persisted (failed or interrupted before save).
+                        User prompt(s) synced, but no confirmed completed AI response was persisted.
                       </div>
                     )}
                   {selectedConvMessages.map((m) => {
                     const isAi = m.role === 'model';
-                    const isFailed = Boolean(m.isError || m.status === 'failed');
+                    const isFailed = Boolean(
+                      m.isError ||
+                        (m.status &&
+                          ['failed', 'interrupted', 'cancelled', 'stopped', 'save_failed'].includes(m.status))
+                    );
+                    const persistenceLabel =
+                      m.persistenceStatus === 'persisted' || (m.status === 'completed' && !m.persistenceError)
+                        ? 'Persisted'
+                        : m.persistenceStatus === 'save_failed' || m.status === 'save_failed'
+                        ? 'Save Failed'
+                        : m.persistenceStatus === 'checkpointed' || m.persistenceStatus === 'pending' || isFailed
+                        ? 'Incomplete'
+                        : 'Not recorded';
                     return (
                       <div
                         key={m.id}
@@ -1230,12 +1316,27 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                                   : 'bg-sky-500/20 text-sky-300 border-sky-500/40'
                               }`}
                             >
-                              {isAi ? `AI Assistant (${m.provider || 'Aadesh AI'})` : 'User'}
+                              {isAi ? `AI Response (${m.provider || 'Not recorded'})` : 'User Prompt'}
                             </span>
-                            {m.status && m.status !== 'completed' && (
-                              <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 uppercase text-[9px]">
-                                {m.status}
+                            {!isAi && (
+                              <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-200 border border-sky-400/30 text-[9px]">
+                                Sync: {m.syncStatus || 'Not recorded'}
                               </span>
+                            )}
+                            {isAi && (
+                              <>
+                                <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 uppercase text-[9px]">
+                                  {m.status || 'Not recorded'}
+                                </span>
+                                <span className="px-1.5 py-0.5 rounded bg-purple-500/15 text-purple-200 border border-purple-400/30 text-[9px]">
+                                  Persistence: {persistenceLabel}
+                                </span>
+                                {m.partialRecovered && (
+                                  <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200 border border-amber-400/40 text-[9px]">
+                                    Partial Recovered
+                                  </span>
+                                )}
+                              </>
                             )}
                             {typeof m.latencyMs === 'number' && m.latencyMs > 0 && (
                               <span className="text-emerald-300 font-mono">{m.latencyMs}ms</span>
@@ -1246,16 +1347,28 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                           </span>
                         </div>
                         <p className="text-gray-200 whitespace-pre-wrap leading-relaxed">
-                          {m.content || (isFailed ? m.errorMessage || 'AI generation failed before producing output.' : '')}
+                          {m.content && m.content.trim().length > 0
+                            ? m.content
+                            : isAi
+                            ? 'No response received'
+                            : 'Not recorded'}
                         </p>
-                        {isFailed && m.errorMessage && m.content && (
-                          <div className="text-[10px] text-rose-300">Error: {m.errorMessage}</div>
+                        {(m.failureReason || m.errorMessage) && (
+                          <div className="text-[10px] text-rose-300">
+                            Reason: {m.failureReason || m.errorMessage}
+                          </div>
                         )}
-                        {isAi && m.modelUsed && (
-                          <div className="text-[10px] text-purple-300/70 pt-0.5">
-                            Model: <span className="font-mono text-purple-200">{m.modelUsed}</span>
+                        {m.persistenceError && (
+                          <div className="text-[10px] text-orange-300">
+                            Persistence Error: {m.persistenceError}
+                          </div>
+                        )}
+                        {isAi && (
+                          <div className="text-[10px] text-purple-300/80 pt-0.5">
+                            Provider: <span className="font-semibold text-purple-200">{m.provider || 'Not recorded'}</span>
+                            {' · '}Model: <span className="font-mono text-purple-200">{m.modelUsed || 'Not recorded'}</span>
                             {m.failoverOccurred && m.fallbackFromProvider
-                              ? ` · Failover from ${m.fallbackFromProvider}`
+                              ? ` · Fallback from ${m.fallbackFromProvider}${m.fallbackFromModel ? ` (${m.fallbackFromModel})` : ''}`
                               : ''}
                           </div>
                         )}
@@ -1263,7 +1376,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                           <div className="pt-1">
                             <img
                               src={m.imageUrl}
-                              alt="Attachment preview"
+                              alt={m.imagePrompt || 'Attachment preview'}
                               className="max-h-36 rounded-lg border border-white/15 object-cover"
                             />
                           </div>

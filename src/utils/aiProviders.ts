@@ -846,6 +846,7 @@ export function classifyProviderError(
     lower.includes('unable to authenticate') ||
     lower.includes('cloudflare code 10000') ||
     lower.includes('cloudflare code 9109') ||
+    lower.includes('cloudflare code 9106') ||
     lower.includes('user not found')
   ) {
     return {
@@ -1018,7 +1019,8 @@ export function isNonFallbackClientError(err: unknown): boolean {
     msg.includes('requires paid usage') ||
     msg.includes('payment required') ||
     msg.includes('cloudflare code 10000') ||
-    msg.includes('cloudflare code 9109')
+    msg.includes('cloudflare code 9109') ||
+    msg.includes('cloudflare code 9106')
   );
 }
 

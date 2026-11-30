@@ -56,12 +56,22 @@ const COLLECTION_ALLOWED_FIELDS: Record<string, Set<string>> = {
   'users/{userId}/conversations/{convId}/messages': new Set([
     'id', 'userId', 'conversationId', 'role', 'content', 'senderName', 'senderAvatarUrl',
     'translation', 'translationLanguage', 'feedback', 'reactions', 'userReactions',
-    'isPinned', 'pinnedAt', 'attachmentName', 'imageUrl', 'isVoice', 'timestamp', 'editedAt',
+    'isPinned', 'pinnedAt', 'attachmentName', 'imageUrl', 'videoUrl', 'isVoice', 'timestamp', 'editedAt',
+    'requestId', 'syncStatus', 'status', 'persistenceStatus', 'persistenceError', 'failureReason',
+    'partialRecovered', 'checkpointedAt', 'completedAt', 'voiceStatus',
+    'isError', 'errorMessage', 'latencyMs', 'failoverOccurred', 'fallbackFromProvider', 'fallbackFromModel',
+    'provider', 'modelUsed', 'capability', 'generatedAt', 'extractedText', 'analysisMode',
+    'isGeneratedImage', 'imagePrompt', 'imageAspectRatio', 'imageStyle',
   ]),
   'users/{userId}/conversations/{conversationId}/messages': new Set([
     'id', 'userId', 'conversationId', 'role', 'content', 'senderName', 'senderAvatarUrl',
     'translation', 'translationLanguage', 'feedback', 'reactions', 'userReactions',
-    'isPinned', 'pinnedAt', 'attachmentName', 'imageUrl', 'isVoice', 'timestamp', 'editedAt',
+    'isPinned', 'pinnedAt', 'attachmentName', 'imageUrl', 'videoUrl', 'isVoice', 'timestamp', 'editedAt',
+    'requestId', 'syncStatus', 'status', 'persistenceStatus', 'persistenceError', 'failureReason',
+    'partialRecovered', 'checkpointedAt', 'completedAt', 'voiceStatus',
+    'isError', 'errorMessage', 'latencyMs', 'failoverOccurred', 'fallbackFromProvider', 'fallbackFromModel',
+    'provider', 'modelUsed', 'capability', 'generatedAt', 'extractedText', 'analysisMode',
+    'isGeneratedImage', 'imagePrompt', 'imageAspectRatio', 'imageStyle',
   ]),
   'users/{userId}/memories': new Set([
     'id', 'userId', 'category', 'content', 'approved', 'source', 'isSensitive', 'keywords',
@@ -94,6 +104,7 @@ const COLLECTION_ALLOWED_FIELDS: Record<string, Set<string>> = {
   ]),
   'users/{userId}/voiceHistory': new Set([
     'id', 'userId', 'transcript', 'language', 'durationSeconds', 'timestamp',
+    'requestType', 'status', 'provider', 'modelUsed', 'errorMessage',
   ]),
   admin_settings: new Set([
     'id', 'platformName', 'maintenanceMode', 'announcement', 'updatedAt',

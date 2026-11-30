@@ -49,6 +49,7 @@ import {
   SuggestionAnalyticsItem,
   SuggestionCategory,
   UserProfile,
+  VoiceHistoryEntry,
 } from '../types';
 import { AIProviderId, normalizeAIProviderId } from './aiProviders';
 import { OWNER_ADMIN_EMAIL } from './storage';
@@ -75,6 +76,19 @@ import {
   StreakActivityTransitionResult,
   StreakRecoveryResult,
 } from './gamification';
+import {
+  buildUserActivityTimeline,
+  isValidSafePhotoUrl,
+  OwnerAuditAction,
+  OwnerAuditLogRecord,
+  OwnerManagedUser,
+  OwnerProfileUpdateInput,
+  OwnerStreakUpdateInput,
+  UserTimelineEvent,
+  validateAndComputeOwnerStreakUpdate,
+  validateOwnerProfilePatch,
+  validateOwnerReason,
+} from './ownerAdmin';
 
 export enum OperationType {
   CREATE = 'create',
@@ -1381,6 +1395,26 @@ export async function loadConversationsFromFirestore(userId: string): Promise<Ch
               imageAspectRatio: typeof m.imageAspectRatio === 'string' ? m.imageAspectRatio : undefined,
               imageStyle: typeof m.imageStyle === 'string' ? m.imageStyle : undefined,
               isVoiceInput: Boolean(m.isVoice),
+              voiceStatus:
+                typeof m.voiceStatus === 'string'
+                  ? (m.voiceStatus as ChatMessage['voiceStatus'])
+                  : undefined,
+              requestId: typeof m.requestId === 'string' ? m.requestId : undefined,
+              syncStatus:
+                typeof m.syncStatus === 'string'
+                  ? (m.syncStatus as ChatMessage['syncStatus'])
+                  : undefined,
+              persistenceStatus:
+                typeof m.persistenceStatus === 'string'
+                  ? (m.persistenceStatus as ChatMessage['persistenceStatus'])
+                  : undefined,
+              persistenceError:
+                typeof m.persistenceError === 'string' ? m.persistenceError : undefined,
+              failureReason: typeof m.failureReason === 'string' ? m.failureReason : undefined,
+              partialRecovered:
+                typeof m.partialRecovered === 'boolean' ? m.partialRecovered : undefined,
+              checkpointedAt: typeof m.checkpointedAt === 'string' ? m.checkpointedAt : undefined,
+              completedAt: typeof m.completedAt === 'string' ? m.completedAt : undefined,
               isError: Boolean(m.isError),
               errorMessage: typeof m.errorMessage === 'string' ? m.errorMessage : undefined,
               status: m.status,
@@ -1388,6 +1422,8 @@ export async function loadConversationsFromFirestore(userId: string): Promise<Ch
               failoverOccurred:
                 typeof m.failoverOccurred === 'boolean' ? m.failoverOccurred : undefined,
               fallbackFromProvider: m.fallbackFromProvider,
+              fallbackFromModel:
+                typeof m.fallbackFromModel === 'string' ? m.fallbackFromModel : undefined,
               editedAt: m.editedAt ? new Date(m.editedAt).getTime() : undefined,
               timestamp: m.timestamp ? new Date(m.timestamp).getTime() : Date.now(),
             };
@@ -1505,6 +1541,8 @@ export async function saveConversationAndMessagesToFirestore(
     }
 
     let syncedMessagesCount = 0;
+    let failedCount = 0;
+    let firstMessageError: string | undefined;
     const CHUNK_SIZE = 15;
     for (let i = 0; i < dedupedMessages.length; i += CHUNK_SIZE) {
       const chunk = dedupedMessages.slice(i, i + CHUNK_SIZE);
@@ -1512,8 +1550,23 @@ export async function saveConversationAndMessagesToFirestore(
         chunk.map((msg) => saveSingleMessageToFirestore(uid, convId, msg))
       );
       for (const r of results) {
-        if (r.ok) syncedMessagesCount += 1;
+        if (r.ok) {
+          syncedMessagesCount += 1;
+        } else {
+          failedCount += 1;
+          if (!firstMessageError && r.error) {
+            firstMessageError = r.error;
+          }
+        }
       }
+    }
+
+    if (failedCount > 0) {
+      return {
+        ok: false,
+        syncedMessagesCount,
+        error: firstMessageError || `Failed to persist ${failedCount} message(s) to Firestore.`,
+      };
     }
 
     return { ok: true, syncedMessagesCount };
@@ -1571,11 +1624,54 @@ export async function saveSingleMessageToFirestore(
     if (msg.imageUrl && msg.imageUrl.length <= 200000) payload.imageUrl = msg.imageUrl;
     if (msg.videoUrl && msg.videoUrl.length <= 200000) payload.videoUrl = msg.videoUrl;
     if (typeof msg.isVoiceInput === 'boolean') payload.isVoice = msg.isVoiceInput;
+    if (
+      msg.voiceStatus &&
+      ['recorded', 'transcribing', 'transcribed', 'processing', 'completed', 'failed'].includes(
+        msg.voiceStatus
+      )
+    ) {
+      payload.voiceStatus = msg.voiceStatus;
+    }
+    if (msg.requestId) payload.requestId = String(msg.requestId).slice(0, 128);
+    if (msg.syncStatus && ['pending', 'synced', 'failed'].includes(msg.syncStatus)) {
+      payload.syncStatus = msg.syncStatus;
+    }
+    if (
+      msg.persistenceStatus &&
+      ['pending', 'checkpointed', 'persisted', 'save_failed'].includes(msg.persistenceStatus)
+    ) {
+      payload.persistenceStatus = msg.persistenceStatus;
+    }
+    if (msg.persistenceError) {
+      payload.persistenceError = String(msg.persistenceError).slice(0, 500);
+    }
+    if (msg.failureReason) {
+      payload.failureReason = String(msg.failureReason).slice(0, 1000);
+    }
+    if (typeof msg.partialRecovered === 'boolean') {
+      payload.partialRecovered = msg.partialRecovered;
+    }
+    if (msg.checkpointedAt) {
+      payload.checkpointedAt = String(msg.checkpointedAt).slice(0, 50);
+    }
+    if (msg.completedAt) {
+      payload.completedAt = String(msg.completedAt).slice(0, 50);
+    }
     if (typeof msg.isError === 'boolean') payload.isError = msg.isError;
     if (msg.errorMessage) payload.errorMessage = String(msg.errorMessage).slice(0, 1000);
     if (
       msg.status &&
-      ['pending', 'streaming', 'completed', 'failed', 'stopped'].includes(msg.status)
+      [
+        'pending',
+        'generating',
+        'streaming',
+        'completed',
+        'failed',
+        'interrupted',
+        'cancelled',
+        'stopped',
+        'save_failed',
+      ].includes(msg.status)
     ) {
       payload.status = msg.status;
     }
@@ -1590,6 +1686,9 @@ export async function saveSingleMessageToFirestore(
       if (['gemini', 'groq', 'openrouter', 'cloudflare'].includes(normFrom)) {
         payload.fallbackFromProvider = normFrom;
       }
+    }
+    if (msg.fallbackFromModel) {
+      payload.fallbackFromModel = String(msg.fallbackFromModel).slice(0, 120);
     }
     if (msg.provider) {
       const normP = normalizeAIProviderId(msg.provider);
@@ -1628,6 +1727,21 @@ export async function saveSingleMessageToFirestore(
       if (payload.imageUrl !== undefined) updateData.imageUrl = payload.imageUrl;
       if (payload.videoUrl !== undefined) updateData.videoUrl = payload.videoUrl;
       if (payload.isVoice !== undefined) updateData.isVoice = payload.isVoice;
+      if (payload.voiceStatus !== undefined) updateData.voiceStatus = payload.voiceStatus;
+      if (payload.requestId !== undefined) updateData.requestId = payload.requestId;
+      if (payload.syncStatus !== undefined) updateData.syncStatus = payload.syncStatus;
+      if (payload.persistenceStatus !== undefined) {
+        updateData.persistenceStatus = payload.persistenceStatus;
+      }
+      if (payload.persistenceError !== undefined) {
+        updateData.persistenceError = payload.persistenceError;
+      }
+      if (payload.failureReason !== undefined) updateData.failureReason = payload.failureReason;
+      if (payload.partialRecovered !== undefined) {
+        updateData.partialRecovered = payload.partialRecovered;
+      }
+      if (payload.checkpointedAt !== undefined) updateData.checkpointedAt = payload.checkpointedAt;
+      if (payload.completedAt !== undefined) updateData.completedAt = payload.completedAt;
       if (payload.isError !== undefined) updateData.isError = payload.isError;
       if (payload.errorMessage !== undefined) updateData.errorMessage = payload.errorMessage;
       if (payload.status !== undefined) updateData.status = payload.status;
@@ -1635,6 +1749,9 @@ export async function saveSingleMessageToFirestore(
       if (payload.failoverOccurred !== undefined) updateData.failoverOccurred = payload.failoverOccurred;
       if (payload.fallbackFromProvider !== undefined) {
         updateData.fallbackFromProvider = payload.fallbackFromProvider;
+      }
+      if (payload.fallbackFromModel !== undefined) {
+        updateData.fallbackFromModel = payload.fallbackFromModel;
       }
       if (payload.provider !== undefined) updateData.provider = payload.provider;
       if (payload.modelUsed !== undefined) updateData.modelUsed = payload.modelUsed;
@@ -1936,10 +2053,11 @@ export async function fetchAdminConversationMessages(
           : 'model';
       return {
         id: data.id || d.id,
+        requestId: typeof data.requestId === 'string' ? data.requestId : undefined,
         role,
         senderName: data.senderName,
         senderAvatarUrl: data.senderAvatarUrl,
-        content: data.content || '',
+        content: typeof data.content === 'string' ? data.content : '',
         translation: data.translation,
         translationLanguage: data.translationLanguage,
         feedback: data.feedback,
@@ -1948,9 +2066,30 @@ export async function fetchAdminConversationMessages(
         isPinned: Boolean(data.isPinned),
         pinnedAt: data.pinnedAt ? new Date(data.pinnedAt).getTime() : undefined,
         attachmentName: data.attachmentName,
+        imageUrl: typeof data.imageUrl === 'string' ? data.imageUrl : undefined,
+        videoUrl: typeof data.videoUrl === 'string' ? data.videoUrl : undefined,
+        isVoiceInput: Boolean(data.isVoice),
+        voiceStatus: data.voiceStatus,
+        isError: Boolean(data.isError || data.status === 'failed' || data.status === 'interrupted'),
+        errorMessage: typeof data.errorMessage === 'string' ? data.errorMessage : undefined,
+        failureReason: typeof data.failureReason === 'string' ? data.failureReason : undefined,
+        status: data.status,
+        syncStatus: data.syncStatus,
+        persistenceStatus: data.persistenceStatus,
+        persistenceError: typeof data.persistenceError === 'string' ? data.persistenceError : undefined,
+        partialRecovered: typeof data.partialRecovered === 'boolean' ? data.partialRecovered : undefined,
+        latencyMs: typeof data.latencyMs === 'number' ? data.latencyMs : undefined,
+        failoverOccurred: Boolean(data.failoverOccurred),
+        fallbackFromProvider: data.fallbackFromProvider,
+        fallbackFromModel: typeof data.fallbackFromModel === 'string' ? data.fallbackFromModel : undefined,
+        isGeneratedImage: Boolean(data.isGeneratedImage || data.imagePrompt),
+        imagePrompt: typeof data.imagePrompt === 'string' ? data.imagePrompt : undefined,
+        imageAspectRatio: typeof data.imageAspectRatio === 'string' ? data.imageAspectRatio : undefined,
+        imageStyle: typeof data.imageStyle === 'string' ? data.imageStyle : undefined,
+        generatedAt: safeIsoOrFallback(data.generatedAt) || undefined,
         provider: data.provider,
         modelUsed: data.modelUsed,
-        timestamp: data.timestamp ? new Date(data.timestamp).getTime() : Date.now(),
+        timestamp: data.timestamp ? new Date(data.timestamp).getTime() : 0,
       };
     });
     messages.sort((a, b) => a.timestamp - b.timestamp);
@@ -2354,6 +2493,47 @@ export async function deleteGeneratedImageMetaFromFirestore(
     if (err instanceof Error && err.message.toLowerCase().includes('permission')) {
       handleFirestoreError(err, OperationType.DELETE, path);
     }
+  }
+}
+
+// ---------------- VOICE HISTORY METADATA SYNC ----------------
+
+export async function saveVoiceHistoryEntryToFirestore(
+  userId: string,
+  entry: VoiceHistoryEntry
+): Promise<{ ok: boolean; error?: string }> {
+  if (!db || !auth?.currentUser || auth.currentUser.uid !== userId) {
+    return { ok: false, error: 'Authenticated Firebase user required' };
+  }
+  const uid = safeDocId(userId);
+  const voiceId = safeDocId(entry.id);
+  const path = `users/${uid}/voiceHistory/${voiceId}`;
+  try {
+    const payload: Record<string, any> = {
+      id: voiceId,
+      userId: uid,
+      transcript: (entry.transcript || '').slice(0, 10000),
+      language: (entry.language || 'en').slice(0, 20),
+      durationSeconds: Math.max(0, Math.min(86400, Number(entry.durationSeconds || 0))),
+      timestamp: new Date(entry.timestamp || Date.now()).toISOString(),
+    };
+    if (entry.requestType && ['voice_chat', 'stt', 'tts', 'translator'].includes(entry.requestType)) {
+      payload.requestType = entry.requestType;
+    }
+    if (entry.status && ['processing', 'completed', 'failed'].includes(entry.status)) {
+      payload.status = entry.status;
+    }
+    if (entry.provider) payload.provider = String(entry.provider).slice(0, 40);
+    if (entry.modelUsed) payload.modelUsed = String(entry.modelUsed).slice(0, 120);
+    if (entry.errorMessage) payload.errorMessage = String(entry.errorMessage).slice(0, 500);
+
+    await setDoc(doc(db, 'users', uid, 'voiceHistory', voiceId), payload, { merge: true });
+    return { ok: true };
+  } catch (err: any) {
+    if (err instanceof Error && err.message.toLowerCase().includes('permission')) {
+      handleFirestoreError(err, OperationType.WRITE, path);
+    }
+    return { ok: false, error: err?.message || 'Voice history Firestore write failed' };
   }
 }
 
@@ -3035,5 +3215,880 @@ export async function loadTopSuggestedReplyPatternsFromFirestore(
     return [];
   }
 }
+
+// ---------------- OWNER CLIENT-SDK FIRESTORE FALLBACK ----------------
+// When server-side Firebase Admin SDK lacks GCP IAM roles (e.g. Starter/Spark projects),
+// the verified owner (aadeshjaisi6@gmail.com, emailVerified: true) uses Firestore rules `isAdmin()` directly.
+
+function safeIsoOrFallback(val: unknown, fallback = ''): string {
+  if (!val) return fallback;
+  if (typeof val === 'string') {
+    const ms = Date.parse(val);
+    return Number.isNaN(ms) ? fallback : new Date(ms).toISOString();
+  }
+  if (typeof val === 'number') {
+    const d = new Date(val);
+    return Number.isNaN(d.getTime()) ? fallback : d.toISOString();
+  }
+  if (typeof (val as any)?.toDate === 'function') {
+    try {
+      return (val as any).toDate().toISOString();
+    } catch {
+      return fallback;
+    }
+  }
+  return fallback;
+}
+
+function stripUndefinedFields(obj: Record<string, any>): Record<string, any> {
+  const out: Record<string, any> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (v !== undefined) {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+export function isVerifiedSoleOwnerCurrentUser(): boolean {
+  const user = auth?.currentUser;
+  if (!user) return false;
+  return Boolean(
+    user.emailVerified &&
+      String(user.email || '')
+        .trim()
+        .toLowerCase() === OWNER_ADMIN_EMAIL.toLowerCase()
+  );
+}
+
+function requireVerifiedClientOwner() {
+  if (!db || !auth?.currentUser) {
+    throw new Error('Firebase session unavailable.');
+  }
+  if (!isVerifiedSoleOwnerCurrentUser()) {
+    throw new Error('Verified sole owner credentials are required.');
+  }
+  return {
+    firestore: db,
+    actorUid: auth.currentUser.uid,
+    actorEmail: String(auth.currentUser.email || OWNER_ADMIN_EMAIL).trim(),
+  };
+}
+
+function mapFirestoreUserToOwnerManagedUser(
+  uid: string,
+  fs: Record<string, any>,
+  analyticsStats?: { count: number; lastTimestamp: string | null }
+): OwnerManagedUser {
+  const email = String(fs.email || '').trim();
+  const emailLower = email.toLowerCase();
+  const currentUser = auth?.currentUser;
+  const isSelf = Boolean(currentUser && currentUser.uid === uid);
+
+  const displayName = String(
+    fs.displayName ||
+      (isSelf ? currentUser?.displayName : '') ||
+      (email ? email.split('@')[0] : '') ||
+      'User'
+  ).trim();
+  const createdAt = safeIsoOrFallback(fs.createdAt, new Date().toISOString());
+  const fsLastActive = safeIsoOrFallback(fs.lastActiveAt || fs.updatedAt, '') || null;
+  const analyticsLast = analyticsStats?.lastTimestamp || null;
+
+  // Never fabricate Firebase Auth lastSignInTime when Admin Auth SDK is unavailable
+  const lastLoginAt =
+    isSelf && currentUser?.metadata?.lastSignInTime
+      ? safeIsoOrFallback(currentUser.metadata.lastSignInTime, '') || null
+      : null;
+
+  const lastActiveCandidates = [fsLastActive, analyticsLast, lastLoginAt].filter(
+    (v): v is string => Boolean(v)
+  );
+  const lastActiveAt =
+    lastActiveCandidates.sort((a, b) => new Date(b).getTime() - new Date(a).getTime())[0] || null;
+
+  const currentStreak = Math.max(0, Math.floor(Number(fs.currentStreak ?? fs.streakDays ?? 0) || 0));
+  const longestStreak = Math.max(currentStreak, Math.floor(Number(fs.longestStreak ?? 0) || 0));
+  const xp = Math.max(0, Math.floor(Number(fs.xp ?? 0) || 0));
+  const levelInfo = computeLevelInfo(xp);
+  const timezone = resolveValidTimezone(
+    typeof fs.timezone === 'string' && fs.timezone.trim() ? fs.timezone : NEPAL_TIMEZONE
+  );
+  const rawPhoto = String(fs.photoURL || (isSelf ? currentUser?.photoURL : '') || '').trim();
+  const safePhoto = rawPhoto && isValidSafePhotoUrl(rawPhoto) ? rawPhoto : undefined;
+  const isOwner = emailLower === OWNER_ADMIN_EMAIL.toLowerCase();
+
+  return {
+    uid,
+    userId: String(fs.userId || uid),
+    email,
+    emailVerified: isSelf ? Boolean(currentUser?.emailVerified) : Boolean(email),
+    displayName,
+    username: typeof fs.username === 'string' ? fs.username : undefined,
+    nickname: typeof fs.nickname === 'string' ? fs.nickname : undefined,
+    photoURL: safePhoto,
+    country: typeof fs.country === 'string' ? fs.country : undefined,
+    countryCode: typeof fs.countryCode === 'string' ? fs.countryCode : undefined,
+    countryFlag: typeof fs.countryFlag === 'string' ? fs.countryFlag : undefined,
+    timezone,
+    createdAt,
+    lastLoginAt,
+    lastActiveAt,
+    status: fs.status === 'suspended' ? 'suspended' : 'active',
+    disabled: fs.status === 'suspended',
+    role: isOwner || fs.role === 'admin' ? 'admin' : 'user',
+    provider: String(fs.provider || (isSelf ? currentUser?.providerData?.[0]?.providerId : '') || 'firebase'),
+    preferredLanguage: String(fs.preferredLanguage || 'en'),
+    aiProvider: normalizeAIProviderId(fs.aiProvider),
+    aiModel: typeof fs.aiModel === 'string' ? fs.aiModel : undefined,
+    aiResponseLanguage:
+      typeof fs.aiResponseLanguage === 'string' ? fs.aiResponseLanguage : undefined,
+    messageCount: Math.max(Number(fs.messageCount || 0) || 0, analyticsStats?.count || 0),
+    conversationCount: Number(fs.conversationCount || 0) || 0,
+    lastMessageAt: analyticsLast || fsLastActive || null,
+    lastAiProviderUsed: fs.aiProvider ? normalizeAIProviderId(fs.aiProvider) : null,
+    currentStreak,
+    longestStreak,
+    lastActiveDate: String(fs.lastActiveDate || ''),
+    recoveryCount: Math.min(5, Math.max(0, Math.floor(Number(fs.recoveryCount ?? 0) || 0))),
+    recoveryMonth: typeof fs.recoveryMonth === 'string' ? fs.recoveryMonth : undefined,
+    streakBeforeBreak:
+      typeof fs.streakBeforeBreak === 'number' ? fs.streakBeforeBreak : undefined,
+    streakBrokenDate:
+      typeof fs.streakBrokenDate === 'string' ? fs.streakBrokenDate : undefined,
+    recoveredDates: Array.isArray(fs.recoveredDates)
+      ? fs.recoveredDates.filter((d: unknown) => typeof d === 'string')
+      : [],
+    xp,
+    level: Number(fs.level || levelInfo.level) || levelInfo.level,
+    levelTitle: typeof fs.levelTitle === 'string' ? fs.levelTitle : levelInfo.levelTitle,
+    authSynced: isSelf,
+    hasFirestoreProfile: true,
+  };
+}
+
+export async function fetchOwnerManagedUsersFromFirestore(): Promise<OwnerManagedUser[]> {
+  const { firestore } = requireVerifiedClientOwner();
+
+  const [usersSnap, analyticsSnap] = await Promise.all([
+    getDocs(query(collection(firestore, 'users'), limit(1000))).catch((err) => {
+      handleFirestoreError(err, OperationType.LIST, 'users');
+    }),
+    getDocs(query(collection(firestore, 'usage_analytics'), orderBy('timestamp', 'desc'), limit(1000)))
+      .catch(() => getDocs(query(collection(firestore, 'usage_analytics'), limit(1000))))
+      .catch(() => null),
+  ]);
+
+  const analyticsByUid = new Map<string, { count: number; lastTimestamp: string | null }>();
+  if (analyticsSnap) {
+    for (const d of analyticsSnap.docs) {
+      const data = d.data() || {};
+      const uid = String(data.userId || '').trim();
+      if (!uid) continue;
+      const prev = analyticsByUid.get(uid) || { count: 0, lastTimestamp: null };
+      const ts = safeIsoOrFallback(data.timestamp, '');
+      const latest =
+        ts && (!prev.lastTimestamp || new Date(ts).getTime() > new Date(prev.lastTimestamp).getTime())
+          ? ts
+          : prev.lastTimestamp;
+      analyticsByUid.set(uid, {
+        count: prev.count + 1,
+        lastTimestamp: latest,
+      });
+    }
+  }
+
+  return usersSnap.docs
+    .map((d) => mapFirestoreUserToOwnerManagedUser(d.id, d.data() || {}, analyticsByUid.get(d.id)))
+    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+}
+
+export async function fetchOwnerAuditLogsFromFirestore(filters?: {
+  targetUid?: string;
+  action?: string;
+  limitCount?: number;
+}): Promise<OwnerAuditLogRecord[]> {
+  const { firestore } = requireVerifiedClientOwner();
+  const safeLimit = Math.min(250, Math.max(1, filters?.limitCount || 100));
+
+  let docsSnap;
+  try {
+    docsSnap = await getDocs(
+      query(collection(firestore, 'owner_audit_logs'), orderBy('timestamp', 'desc'), limit(safeLimit))
+    );
+  } catch {
+    docsSnap = await getDocs(query(collection(firestore, 'owner_audit_logs'), limit(safeLimit))).catch(
+      (err) => {
+        handleFirestoreError(err, OperationType.LIST, 'owner_audit_logs');
+      }
+    );
+  }
+
+  let logs = docsSnap.docs.map((d) => {
+    const data = d.data() || {};
+    return {
+      id: String(data.id || d.id),
+      timestamp: safeIsoOrFallback(data.timestamp, new Date().toISOString()),
+      actorUid: String(data.actorUid || ''),
+      actorEmail: String(data.actorEmail || OWNER_ADMIN_EMAIL),
+      targetUid: String(data.targetUid || ''),
+      targetEmail: typeof data.targetEmail === 'string' ? data.targetEmail : undefined,
+      action: (data.action as OwnerAuditAction) || 'profile_update',
+      reason: String(data.reason || ''),
+      beforeSnapshot:
+        data.beforeSnapshot && typeof data.beforeSnapshot === 'object'
+          ? (data.beforeSnapshot as Record<string, unknown>)
+          : undefined,
+      afterSnapshot:
+        data.afterSnapshot && typeof data.afterSnapshot === 'object'
+          ? (data.afterSnapshot as Record<string, unknown>)
+          : undefined,
+    } satisfies OwnerAuditLogRecord;
+  });
+
+  if (filters?.targetUid) {
+    const tUid = safeDocId(filters.targetUid);
+    logs = logs.filter((l) => l.targetUid === tUid);
+  }
+  if (filters?.action) {
+    logs = logs.filter((l) => l.action === filters.action);
+  }
+
+  return logs.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+}
+
+export async function writeOwnerAuditLogInFirestore(
+  entry: Omit<OwnerAuditLogRecord, 'id' | 'timestamp'>
+): Promise<OwnerAuditLogRecord> {
+  const { firestore, actorUid, actorEmail } = requireVerifiedClientOwner();
+  const reasonCheck = validateOwnerReason(entry.reason);
+  if (!reasonCheck.ok) {
+    throw new Error(reasonCheck.error || 'Audit reason required.');
+  }
+
+  const id = `audit-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const timestamp = new Date().toISOString();
+  const payload: OwnerAuditLogRecord = {
+    id,
+    timestamp,
+    actorUid: entry.actorUid || actorUid,
+    actorEmail: (entry.actorEmail || actorEmail).slice(0, 160),
+    targetUid: safeDocId(entry.targetUid),
+    ...(entry.targetEmail ? { targetEmail: String(entry.targetEmail).slice(0, 160) } : {}),
+    action: entry.action,
+    reason: reasonCheck.clean,
+    ...(entry.beforeSnapshot ? { beforeSnapshot: entry.beforeSnapshot } : {}),
+    ...(entry.afterSnapshot ? { afterSnapshot: entry.afterSnapshot } : {}),
+  };
+
+  try {
+    await setDoc(doc(firestore, 'owner_audit_logs', id), stripUndefinedFields(payload));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `owner_audit_logs/${id}`);
+  }
+  return payload;
+}
+
+export async function fetchOwnerUserDetailFromFirestore(rawUid: string): Promise<{
+  user: OwnerManagedUser;
+  conversations: Array<{
+    id: string;
+    userId: string;
+    userEmail?: string;
+    userName?: string;
+    title: string;
+    language: string;
+    messageCount: number;
+    createdAt?: string;
+    updatedAt?: string;
+  }>;
+  generatedImages: Array<{
+    id: string;
+    prompt: string;
+    revisedPrompt?: string;
+    style?: string;
+    aspectRatio?: string;
+    resolution?: string;
+    provider?: AIProviderId;
+    mode?: string;
+    modelName?: string;
+    mimeType?: string;
+    storageLocation?: string;
+    latencyMs?: number;
+    createdAt?: string;
+  }>;
+  voiceHistory: Array<{
+    id: string;
+    transcript: string;
+    language: string;
+    durationSeconds: number;
+    requestType?: string;
+    status?: string;
+    provider?: string;
+    modelUsed?: string;
+    errorMessage?: string;
+    timestamp?: string;
+  }>;
+  analyticsEvents: Array<{
+    id: string;
+    eventType: string;
+    language?: string;
+    latencyMs?: number;
+    dateKey: string;
+    timestamp: string;
+  }>;
+  auditLogs: OwnerAuditLogRecord[];
+  timeline: UserTimelineEvent[];
+}> {
+  const { firestore } = requireVerifiedClientOwner();
+  const uid = safeDocId(rawUid);
+
+  const userSnap = await getDoc(doc(firestore, 'users', uid)).catch((err) => {
+    handleFirestoreError(err, OperationType.GET, `users/${uid}`);
+  });
+  if (!userSnap.exists()) {
+    throw new Error(`User ${uid} not found in Firestore.`);
+  }
+  const fsData = userSnap.data() || {};
+
+  const [convSnap, analyticsSnap, auditLogs, genImgSnap, voiceHistSnap] = await Promise.all([
+    getDocs(query(collection(firestore, 'users', uid, 'conversations'), orderBy('updatedAt', 'desc'), limit(50)))
+      .catch(() => getDocs(query(collection(firestore, 'users', uid, 'conversations'), limit(50))))
+      .catch(() => null),
+    getDocs(query(collection(firestore, 'usage_analytics'), where('userId', '==', uid), limit(100))).catch(
+      () => null
+    ),
+    fetchOwnerAuditLogsFromFirestore({ targetUid: uid, limitCount: 100 }).catch(() => []),
+    getDocs(query(collection(firestore, 'users', uid, 'generatedImages'), orderBy('createdAt', 'desc'), limit(50)))
+      .catch(() => getDocs(query(collection(firestore, 'users', uid, 'generatedImages'), limit(50))))
+      .catch(() => null),
+    getDocs(query(collection(firestore, 'users', uid, 'voiceHistory'), orderBy('timestamp', 'desc'), limit(50)))
+      .catch(() => getDocs(query(collection(firestore, 'users', uid, 'voiceHistory'), limit(50))))
+      .catch(() => null),
+  ]);
+
+  const analyticsEvents = analyticsSnap
+    ? analyticsSnap.docs
+        .map((d) => {
+          const data = d.data() || {};
+          return {
+            id: String(data.id || d.id),
+            eventType: String(data.eventType || 'chat'),
+            language: typeof data.language === 'string' ? data.language : undefined,
+            latencyMs: typeof data.latencyMs === 'number' ? data.latencyMs : undefined,
+            dateKey: String(data.dateKey || ''),
+            timestamp: safeIsoOrFallback(data.timestamp, new Date().toISOString()),
+          };
+        })
+        .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())
+    : [];
+
+  const analyticsStats = {
+    count: analyticsEvents.length,
+    lastTimestamp: analyticsEvents[0]?.timestamp || null,
+  };
+
+  const user = mapFirestoreUserToOwnerManagedUser(uid, fsData, analyticsStats);
+
+  const conversations = convSnap
+    ? convSnap.docs
+        .map((d) => {
+          const data = d.data() || {};
+          return {
+            id: String(data.id || d.id),
+            userId: uid,
+            userEmail: user.email || undefined,
+            userName: user.displayName || undefined,
+            title: String(data.title || 'Untitled Conversation'),
+            language: String(data.language || 'en'),
+            messageCount: Number(data.messageCount || 0) || 0,
+            createdAt: safeIsoOrFallback(data.createdAt) || undefined,
+            updatedAt: safeIsoOrFallback(data.updatedAt) || undefined,
+          };
+        })
+        .sort(
+          (a, b) =>
+            (Date.parse(b.updatedAt || b.createdAt || '') || 0) -
+            (Date.parse(a.updatedAt || a.createdAt || '') || 0)
+        )
+    : [];
+
+  if (conversations.length > user.conversationCount) {
+    user.conversationCount = conversations.length;
+  }
+
+  const generatedImages = genImgSnap
+    ? genImgSnap.docs
+        .map((d) => {
+          const data = d.data() || {};
+          return {
+            id: String(data.id || d.id),
+            prompt: String(data.prompt || ''),
+            revisedPrompt: typeof data.revisedPrompt === 'string' ? data.revisedPrompt : undefined,
+            style: typeof data.style === 'string' ? data.style : undefined,
+            aspectRatio: typeof data.aspectRatio === 'string' ? data.aspectRatio : undefined,
+            resolution: typeof data.resolution === 'string' ? data.resolution : undefined,
+            provider: data.provider ? normalizeAIProviderId(data.provider) : undefined,
+            mode: typeof data.mode === 'string' ? data.mode : undefined,
+            modelName: typeof data.modelName === 'string' ? data.modelName : undefined,
+            mimeType: typeof data.mimeType === 'string' ? data.mimeType : undefined,
+            storageLocation: typeof data.storageLocation === 'string' ? data.storageLocation : undefined,
+            latencyMs: typeof data.latencyMs === 'number' ? data.latencyMs : undefined,
+            createdAt: safeIsoOrFallback(data.createdAt) || undefined,
+          };
+        })
+        .sort((a, b) => (Date.parse(b.createdAt || '') || 0) - (Date.parse(a.createdAt || '') || 0))
+    : [];
+
+  const voiceHistory = voiceHistSnap
+    ? voiceHistSnap.docs
+        .map((d) => {
+          const data = d.data() || {};
+          return {
+            id: String(data.id || d.id),
+            transcript: String(data.transcript || ''),
+            language: String(data.language || 'en'),
+            durationSeconds: typeof data.durationSeconds === 'number' ? data.durationSeconds : 0,
+            requestType: typeof data.requestType === 'string' ? data.requestType : undefined,
+            status: typeof data.status === 'string' ? data.status : undefined,
+            provider: typeof data.provider === 'string' ? data.provider : undefined,
+            modelUsed: typeof data.modelUsed === 'string' ? data.modelUsed : undefined,
+            errorMessage: typeof data.errorMessage === 'string' ? data.errorMessage : undefined,
+            timestamp: safeIsoOrFallback(data.timestamp) || undefined,
+          };
+        })
+        .sort((a, b) => (Date.parse(b.timestamp || '') || 0) - (Date.parse(a.timestamp || '') || 0))
+    : [];
+
+  const timeline = buildUserActivityTimeline({
+    user,
+    conversations,
+    analyticsEvents,
+    auditLogs,
+  });
+
+  return {
+    user,
+    conversations,
+    generatedImages,
+    voiceHistory,
+    analyticsEvents,
+    auditLogs,
+    timeline,
+  };
+}
+
+export async function inspectOwnerConversationMessagesInFirestore(params: {
+  targetUid: string;
+  conversationId: string;
+  reason?: string;
+  consentConfirmed?: boolean;
+  limitCount?: number;
+  cursorTimestamp?: string;
+}) {
+  const { firestore, actorUid, actorEmail } = requireVerifiedClientOwner();
+  const uid = safeDocId(params.targetUid);
+  const convId = safeDocId(params.conversationId);
+  const reasonCheck = validateOwnerReason(
+    params.reason && params.reason.trim().length >= 3
+      ? params.reason
+      : 'Owner support conversation inspection'
+  );
+  if (!reasonCheck.ok) {
+    throw new Error(reasonCheck.error || 'Audit reason required.');
+  }
+
+  const convRef = doc(firestore, 'users', uid, 'conversations', convId);
+  const convSnap = await getDoc(convRef).catch((err) => {
+    handleFirestoreError(err, OperationType.GET, `users/${uid}/conversations/${convId}`);
+  });
+  const convData = convSnap.exists() ? convSnap.data() || {} : undefined;
+  const storedConsent =
+    convData?.supportConsent && typeof convData.supportConsent === 'object'
+      ? convData.supportConsent
+      : null;
+  const hasStoredUserConsent = Boolean(storedConsent?.granted);
+
+  if (!hasStoredUserConsent && params.consentConfirmed !== true) {
+    const err: any = new Error(
+      'Conversation-specific support consent confirmation is required before inspecting message contents.'
+    );
+    err.statusCode = 403;
+    err.code = 'SUPPORT_CONSENT_REQUIRED';
+    throw err;
+  }
+
+  const msgsSnap = await getDocs(
+    query(collection(firestore, 'users', uid, 'conversations', convId, 'messages'), limit(500))
+  ).catch((err) => {
+    handleFirestoreError(err, OperationType.LIST, `users/${uid}/conversations/${convId}/messages`);
+  });
+
+  const allowedStatuses = new Set([
+    'pending',
+    'generating',
+    'streaming',
+    'completed',
+    'failed',
+    'interrupted',
+    'cancelled',
+    'stopped',
+    'save_failed',
+  ]);
+
+  const byId = new Map<string, any>();
+  for (const d of msgsSnap.docs) {
+    const data = d.data() || {};
+    const id = String(data.id || d.id);
+    const rawRole = String(data.role || '').toLowerCase();
+    const role =
+      rawRole === 'user'
+        ? 'user'
+        : rawRole === 'participant'
+        ? 'participant'
+        : rawRole === 'system'
+        ? 'system'
+        : 'model';
+    const rawStatus = typeof data.status === 'string' ? data.status : undefined;
+    const status =
+      rawStatus && allowedStatuses.has(rawStatus)
+        ? rawStatus
+        : data.isError
+        ? 'failed'
+        : undefined;
+
+    byId.set(id, {
+      id,
+      requestId: typeof data.requestId === 'string' ? data.requestId : undefined,
+      role,
+      senderName: typeof data.senderName === 'string' ? data.senderName : undefined,
+      content: typeof data.content === 'string' ? data.content : '',
+      translation: typeof data.translation === 'string' ? data.translation : undefined,
+      translationLanguage:
+        typeof data.translationLanguage === 'string' ? data.translationLanguage : undefined,
+      provider: data.provider ? normalizeAIProviderId(data.provider) : undefined,
+      modelUsed: typeof data.modelUsed === 'string' ? data.modelUsed : undefined,
+      imageUrl: typeof data.imageUrl === 'string' ? data.imageUrl : undefined,
+      videoUrl: typeof data.videoUrl === 'string' ? data.videoUrl : undefined,
+      attachmentName: typeof data.attachmentName === 'string' ? data.attachmentName : undefined,
+      isVoice: typeof data.isVoice === 'boolean' ? data.isVoice : undefined,
+      voiceStatus:
+        data.voiceStatus === 'processing' ||
+        data.voiceStatus === 'completed' ||
+        data.voiceStatus === 'failed'
+          ? data.voiceStatus
+          : undefined,
+      isError: typeof data.isError === 'boolean' ? data.isError : undefined,
+      errorMessage: typeof data.errorMessage === 'string' ? data.errorMessage : undefined,
+      failureReason: typeof data.failureReason === 'string' ? data.failureReason : undefined,
+      status,
+      syncStatus:
+        data.syncStatus === 'pending' ||
+        data.syncStatus === 'synced' ||
+        data.syncStatus === 'failed'
+          ? data.syncStatus
+          : undefined,
+      persistenceStatus:
+        data.persistenceStatus === 'pending' ||
+        data.persistenceStatus === 'checkpointed' ||
+        data.persistenceStatus === 'persisted' ||
+        data.persistenceStatus === 'save_failed'
+          ? data.persistenceStatus
+          : undefined,
+      persistenceError:
+        typeof data.persistenceError === 'string' ? data.persistenceError : undefined,
+      partialRecovered:
+        typeof data.partialRecovered === 'boolean' ? data.partialRecovered : undefined,
+      checkpointedAt: safeIsoOrFallback(data.checkpointedAt) || undefined,
+      completedAt: safeIsoOrFallback(data.completedAt) || undefined,
+      failoverOccurred:
+        typeof data.failoverOccurred === 'boolean' ? data.failoverOccurred : undefined,
+      fallbackFromProvider: data.fallbackFromProvider
+        ? normalizeAIProviderId(data.fallbackFromProvider)
+        : undefined,
+      fallbackFromModel:
+        typeof data.fallbackFromModel === 'string' ? data.fallbackFromModel : undefined,
+      latencyMs: typeof data.latencyMs === 'number' ? data.latencyMs : undefined,
+      timestamp: safeIsoOrFallback(data.timestamp, new Date(0).toISOString()),
+      isGeneratedImage:
+        typeof data.isGeneratedImage === 'boolean' ? data.isGeneratedImage : Boolean(data.imagePrompt),
+      imagePrompt: typeof data.imagePrompt === 'string' ? data.imagePrompt : undefined,
+      imageAspectRatio:
+        typeof data.imageAspectRatio === 'string' ? data.imageAspectRatio : undefined,
+      imageStyle: typeof data.imageStyle === 'string' ? data.imageStyle : undefined,
+      generatedAt: safeIsoOrFallback(data.generatedAt) || undefined,
+    });
+  }
+
+  const allMessages = Array.from(byId.values()).sort((a, b) => {
+    const timeA = Date.parse(a.timestamp) || 0;
+    const timeB = Date.parse(b.timestamp) || 0;
+    if (timeA !== timeB) return timeA - timeB;
+    return a.id.localeCompare(b.id);
+  });
+
+  const safeLimit = Math.min(200, Math.max(1, params.limitCount || 100));
+  const cursorMs = params.cursorTimestamp ? Date.parse(params.cursorTimestamp) : NaN;
+  const filteredByCursor = Number.isFinite(cursorMs)
+    ? allMessages.filter((m) => (Date.parse(m.timestamp) || 0) > cursorMs)
+    : allMessages;
+  const pageMessages = filteredByCursor.slice(0, safeLimit);
+  const hasMore = filteredByCursor.length > safeLimit;
+  const nextCursor =
+    hasMore && pageMessages.length > 0 ? pageMessages[pageMessages.length - 1].timestamp : null;
+
+  let userEmail = typeof convData?.userEmail === 'string' ? convData.userEmail : '';
+  if (!userEmail) {
+    try {
+      const uSnap = await getDoc(doc(firestore, 'users', uid));
+      if (uSnap.exists()) {
+        userEmail = String(uSnap.data()?.email || '');
+      }
+    } catch {
+      // ignore optional lookup
+    }
+  }
+
+  const auditLog = await writeOwnerAuditLogInFirestore({
+    actorUid,
+    actorEmail,
+    targetUid: uid,
+    targetEmail: userEmail || undefined,
+    action: 'conversation_inspect',
+    reason: reasonCheck.clean,
+    beforeSnapshot: {
+      conversationId: convId,
+      inspectedMessageCount: pageMessages.length,
+      cursor: params.cursorTimestamp || null,
+      limit: safeLimit,
+      consentMode: hasStoredUserConsent ? 'user_granted' : 'owner_confirmed_support',
+    },
+  });
+
+  return {
+    messages: pageMessages,
+    totalCount: Math.max(allMessages.length, Number(convData?.messageCount || 0) || allMessages.length),
+    returnedCount: pageMessages.length,
+    hasMore,
+    nextCursor,
+    consentVerified: true,
+    userEmail: userEmail || undefined,
+    userId: uid,
+    conversationId: convId,
+    conversationTitle:
+      typeof convData?.title === 'string' ? convData.title : 'Untitled Conversation',
+    auditLog,
+  };
+}
+
+export async function searchOwnerConversationsInFirestore(
+  queryStr: string,
+  limitCount: number = 40
+): Promise<
+  Array<{
+    id: string;
+    userId: string;
+    userEmail: string;
+    userName: string;
+    title: string;
+    language: string;
+    messageCount: number;
+    updatedAt?: string;
+  }>
+> {
+  const { firestore } = requireVerifiedClientOwner();
+  const cleanQuery = String(queryStr || '').trim().toLowerCase();
+  if (!cleanQuery) return [];
+  const safeLimit = Math.min(100, Math.max(1, limitCount));
+
+  const usersSnap = await getDocs(query(collection(firestore, 'users'), limit(100))).catch((err) => {
+    handleFirestoreError(err, OperationType.LIST, 'users');
+  });
+
+  const results: Array<{
+    id: string;
+    userId: string;
+    userEmail: string;
+    userName: string;
+    title: string;
+    language: string;
+    messageCount: number;
+    updatedAt?: string;
+  }> = [];
+  const seen = new Set<string>();
+
+  for (const uDoc of usersSnap.docs) {
+    if (results.length >= safeLimit) break;
+    const uData = uDoc.data() || {};
+    const uid = uDoc.id;
+    const uEmail = String(uData.email || '');
+    const uName = String(uData.displayName || 'User');
+    const userMatches =
+      uEmail.toLowerCase().includes(cleanQuery) ||
+      uName.toLowerCase().includes(cleanQuery) ||
+      uid.toLowerCase().includes(cleanQuery);
+
+    const convSnap = await getDocs(
+      query(collection(firestore, 'users', uid, 'conversations'), limit(35))
+    ).catch(() => null);
+    if (!convSnap) continue;
+
+    for (const cDoc of convSnap.docs) {
+      const cData = cDoc.data() || {};
+      const cid = String(cData.id || cDoc.id);
+      const title = String(cData.title || 'Untitled Conversation');
+      const convMatches =
+        cid.toLowerCase().includes(cleanQuery) || title.toLowerCase().includes(cleanQuery);
+
+      if (userMatches || convMatches) {
+        const key = `${uid}::${cid}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          results.push({
+            id: cid,
+            userId: uid,
+            userEmail: uEmail,
+            userName: uName,
+            title,
+            language: String(cData.language || 'en'),
+            messageCount: Number(cData.messageCount || 0) || 0,
+            updatedAt: safeIsoOrFallback(cData.updatedAt || cData.createdAt) || undefined,
+          });
+        }
+      }
+    }
+  }
+
+  return results
+    .sort((a, b) => (Date.parse(b.updatedAt || '') || 0) - (Date.parse(a.updatedAt || '') || 0))
+    .slice(0, safeLimit);
+}
+
+export async function updateOwnerUserProfileInFirestore(
+  rawUid: string,
+  input: OwnerProfileUpdateInput
+): Promise<{ user: OwnerManagedUser; auditLog: OwnerAuditLogRecord }> {
+  const { firestore, actorUid, actorEmail } = requireVerifiedClientOwner();
+  const uid = safeDocId(rawUid);
+  const userRef = doc(firestore, 'users', uid);
+  const userSnap = await getDoc(userRef).catch((err) => {
+    handleFirestoreError(err, OperationType.GET, `users/${uid}`);
+  });
+  if (!userSnap.exists()) {
+    throw new Error(`User ${uid} not found in Firestore.`);
+  }
+
+  const currentUser = mapFirestoreUserToOwnerManagedUser(uid, userSnap.data() || {});
+  const validation = validateOwnerProfilePatch(input, currentUser);
+  if (!validation.ok || !validation.firestorePatch || !validation.auditAction) {
+    throw new Error(validation.error || 'Invalid profile update payload.');
+  }
+
+  try {
+    await updateDoc(userRef, stripUndefinedFields(validation.firestorePatch));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
+  }
+
+  // streak_leaderboard rules only permit owner-of-document updates (isOwner(userId))
+  if (
+    uid === actorUid &&
+    validation.leaderboardPatch &&
+    Object.keys(validation.leaderboardPatch).length > 0
+  ) {
+    try {
+      const lbRef = doc(firestore, 'streak_leaderboard', uid);
+      const lbSnap = await getDoc(lbRef);
+      if (lbSnap.exists()) {
+        await updateDoc(lbRef, {
+          ...stripUndefinedFields(validation.leaderboardPatch),
+          updatedAt: new Date().toISOString(),
+        });
+      }
+    } catch {
+      // Non-fatal leaderboard sync
+    }
+  }
+
+  const auditLog = await writeOwnerAuditLogInFirestore({
+    actorUid,
+    actorEmail,
+    targetUid: uid,
+    targetEmail: currentUser.email || undefined,
+    action: validation.auditAction,
+    reason: validation.reason || input.reason,
+    beforeSnapshot: validation.beforeSnapshot,
+    afterSnapshot: validation.afterSnapshot,
+  });
+
+  const detail = await fetchOwnerUserDetailFromFirestore(uid);
+  return { user: detail.user, auditLog };
+}
+
+export async function updateOwnerUserStreakInFirestore(
+  rawUid: string,
+  input: OwnerStreakUpdateInput
+): Promise<{ user: OwnerManagedUser; auditLog: OwnerAuditLogRecord }> {
+  const { firestore, actorUid, actorEmail } = requireVerifiedClientOwner();
+  const uid = safeDocId(rawUid);
+  const userRef = doc(firestore, 'users', uid);
+  const userSnap = await getDoc(userRef).catch((err) => {
+    handleFirestoreError(err, OperationType.GET, `users/${uid}`);
+  });
+  if (!userSnap.exists()) {
+    throw new Error(`User ${uid} not found in Firestore.`);
+  }
+
+  const currentUser = mapFirestoreUserToOwnerManagedUser(uid, userSnap.data() || {});
+  const validation = validateAndComputeOwnerStreakUpdate(input, currentUser);
+  if (!validation.ok || !validation.firestorePatch) {
+    throw new Error(validation.error || 'Invalid streak update payload.');
+  }
+
+  try {
+    await updateDoc(userRef, stripUndefinedFields(validation.firestorePatch));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
+  }
+
+  // streak_leaderboard rules only permit owner-of-document updates (isOwner(userId))
+  if (uid === actorUid && validation.leaderboardPatch) {
+    try {
+      const lbRef = doc(firestore, 'streak_leaderboard', uid);
+      const lbSnap = await getDoc(lbRef);
+      const nextCurrent = Number(validation.afterSnapshot?.currentStreak ?? 0);
+      const nextLongest = Number(validation.afterSnapshot?.longestStreak ?? 0);
+      if (lbSnap.exists()) {
+        await updateDoc(lbRef, stripUndefinedFields(validation.leaderboardPatch));
+      } else if (nextCurrent >= 1 || nextLongest >= 1) {
+        await setDoc(lbRef, {
+          userId: uid,
+          displayName: (currentUser.displayName || 'User').slice(0, 64),
+          ...(currentUser.photoURL ? { avatarUrl: currentUser.photoURL } : {}),
+          ...(currentUser.country ? { country: currentUser.country } : {}),
+          ...(currentUser.countryFlag ? { countryFlag: currentUser.countryFlag } : {}),
+          ...stripUndefinedFields(validation.leaderboardPatch),
+        });
+      }
+    } catch {
+      // Non-fatal leaderboard sync
+    }
+  }
+
+  const auditLog = await writeOwnerAuditLogInFirestore({
+    actorUid,
+    actorEmail,
+    targetUid: uid,
+    targetEmail: currentUser.email || undefined,
+    action: 'streak_update',
+    reason: validation.reason || input.reason,
+    beforeSnapshot: validation.beforeSnapshot,
+    afterSnapshot: validation.afterSnapshot,
+  });
+
+  const detail = await fetchOwnerUserDetailFromFirestore(uid);
+  return { user: detail.user, auditLog };
+}
+
 
 

@@ -23,9 +23,18 @@ import {
   Users,
 } from 'lucide-react';
 import { buildApiUrl } from '../utils/apiConfig';
-import { getCurrentIdToken } from '../utils/firebase';
+import {
+  fetchOwnerUserDetailFromFirestore,
+  getCurrentIdToken,
+  inspectOwnerConversationMessagesInFirestore,
+  isVerifiedSoleOwnerCurrentUser,
+  searchOwnerConversationsInFirestore,
+  updateOwnerUserProfileInFirestore,
+  updateOwnerUserStreakInFirestore,
+} from '../utils/firebase';
 import {
   formatOwnerTimestamps,
+  isAdminSdkFallbackCondition,
   isValidSafePhotoUrl,
   OWNER_COUNTRY_PRESETS,
   OwnerAuditLogRecord,
@@ -45,6 +54,9 @@ export type OwnerControlSection =
 
 interface OwnerConversationSummary {
   id: string;
+  userId?: string;
+  userEmail?: string;
+  userName?: string;
   title: string;
   language: string;
   messageCount: number;
@@ -54,7 +66,8 @@ interface OwnerConversationSummary {
 
 interface OwnerConversationMessage {
   id: string;
-  role: 'user' | 'model' | 'participant';
+  requestId?: string;
+  role: 'user' | 'model' | 'participant' | 'system';
   senderName?: string;
   content: string;
   translation?: string;
@@ -63,12 +76,30 @@ interface OwnerConversationMessage {
   modelUsed?: string;
   timestamp: string;
   isVoice?: boolean;
+  voiceStatus?: 'processing' | 'completed' | 'failed';
   latencyMs?: number;
   isError?: boolean;
   errorMessage?: string;
-  status?: 'pending' | 'streaming' | 'completed' | 'failed' | 'stopped';
+  failureReason?: string;
+  status?:
+    | 'pending'
+    | 'generating'
+    | 'streaming'
+    | 'completed'
+    | 'failed'
+    | 'interrupted'
+    | 'cancelled'
+    | 'stopped'
+    | 'save_failed';
+  syncStatus?: 'pending' | 'synced' | 'failed';
+  persistenceStatus?: 'pending' | 'checkpointed' | 'persisted' | 'save_failed';
+  persistenceError?: string;
+  partialRecovered?: boolean;
+  checkpointedAt?: string;
+  completedAt?: string;
   failoverOccurred?: boolean;
   fallbackFromProvider?: AIProviderId;
+  fallbackFromModel?: string;
   attachmentName?: string;
   imageUrl?: string;
   videoUrl?: string;
@@ -79,9 +110,40 @@ interface OwnerConversationMessage {
   generatedAt?: string;
 }
 
+interface OwnerGeneratedImageRecord {
+  id: string;
+  prompt: string;
+  revisedPrompt?: string;
+  style?: string;
+  aspectRatio?: string;
+  resolution?: string;
+  provider?: AIProviderId;
+  mode?: string;
+  modelName?: string;
+  mimeType?: string;
+  storageLocation?: string;
+  latencyMs?: number;
+  createdAt?: string;
+}
+
+interface OwnerVoiceHistoryRecord {
+  id: string;
+  transcript: string;
+  language: string;
+  durationSeconds: number;
+  requestType?: string;
+  status?: string;
+  provider?: string;
+  modelUsed?: string;
+  errorMessage?: string;
+  timestamp?: string;
+}
+
 interface OwnerUserDetailResponse {
   user: OwnerManagedUser;
   conversations: OwnerConversationSummary[];
+  generatedImages?: OwnerGeneratedImageRecord[];
+  voiceHistory?: OwnerVoiceHistoryRecord[];
   analyticsEvents: Array<{
     id: string;
     eventType: string;
@@ -100,6 +162,7 @@ interface OwnerControlPanelProps {
   auditLogs: OwnerAuditLogRecord[];
   loading: boolean;
   adminSdkError: { code?: string; message: string } | null;
+  clientFallbackNotice?: string | null;
   selectedUid: string | null;
   ownerTimezone?: string;
   onSelectUid: (uid: string) => void;
@@ -123,6 +186,7 @@ export const OwnerControlPanel: React.FC<OwnerControlPanelProps> = ({
   auditLogs,
   loading,
   adminSdkError,
+  clientFallbackNotice,
   selectedUid,
   ownerTimezone,
   onSelectUid,
@@ -183,6 +247,11 @@ export const OwnerControlPanel: React.FC<OwnerControlPanelProps> = ({
   const [inspectReason, setInspectReason] = useState('Support assistance review');
   const [inspectConfirmed, setInspectConfirmed] = useState(false);
   const [inspectedConvId, setInspectedConvId] = useState<string | null>(null);
+  const [inspectedConvMeta, setInspectedConvMeta] = useState<{
+    userEmail?: string;
+    userId?: string;
+    conversationTitle?: string;
+  } | null>(null);
   const [inspectedMessages, setInspectedMessages] = useState<OwnerConversationMessage[]>([]);
   const [messagesNextCursor, setMessagesNextCursor] = useState<string | null>(null);
   const [messagesHasMore, setMessagesHasMore] = useState(false);
@@ -190,6 +259,16 @@ export const OwnerControlPanel: React.FC<OwnerControlPanelProps> = ({
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [loadingMoreMessages, setLoadingMoreMessages] = useState(false);
   const [messagesError, setMessagesError] = useState<string | null>(null);
+
+  // Global search across conversations (email or conversation ID)
+  const [convSearchInput, setConvSearchInput] = useState('');
+  const [convSearchLoading, setConvSearchLoading] = useState(false);
+  const [convSearchError, setConvSearchError] = useState<string | null>(null);
+  const [convSearchResults, setConvSearchResults] = useState<OwnerConversationSummary[] | null>(null);
+  const [pendingConvAutoInspect, setPendingConvAutoInspect] = useState<{
+    uid: string;
+    convId: string;
+  } | null>(null);
 
   // Timeline filter state
   const [timelineFilter, setTimelineFilter] = useState<string>('all');
@@ -229,6 +308,7 @@ export const OwnerControlPanel: React.FC<OwnerControlPanelProps> = ({
     setDetailLoading(true);
     setDetailError(null);
     setInspectedConvId(null);
+    setInspectedConvMeta(null);
     setInspectedMessages([]);
     setMessagesNextCursor(null);
     setMessagesHasMore(false);
@@ -239,8 +319,16 @@ export const OwnerControlPanel: React.FC<OwnerControlPanelProps> = ({
       const res = await fetch(buildApiUrl(`/api/admin/owner/users/${encodeURIComponent(uid)}`), {
         headers: { Authorization: `Bearer ${token}` },
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.ok) {
+        if (
+          isAdminSdkFallbackCondition(res.status, data.code, data.error) &&
+          isVerifiedSoleOwnerCurrentUser()
+        ) {
+          const fallbackDetail = await fetchOwnerUserDetailFromFirestore(uid);
+          setDetailData(fallbackDetail);
+          return;
+        }
         throw new Error(data.error || 'Failed to load user details.');
       }
       setDetailData(data);
@@ -353,6 +441,22 @@ export const OwnerControlPanel: React.FC<OwnerControlPanelProps> = ({
       const token = await getCurrentIdToken();
       if (!token) throw new Error('Owner authentication token missing.');
 
+      const payload = {
+        displayName: editDisplayName,
+        username: editUsername,
+        nickname: editNickname,
+        country: editCountry || undefined,
+        countryCode: editCountryCode || undefined,
+        countryFlag: editCountryFlag || undefined,
+        timezone: editTimezone,
+        photoURL: editPhotoUrl,
+        preferredLanguage: editPreferredLang,
+        aiProvider: editAiProvider,
+        aiResponseLanguage: editAiRespLang,
+        status: editStatus,
+        reason: editReason,
+      };
+
       const res = await fetch(
         buildApiUrl(`/api/admin/owner/users/${encodeURIComponent(selectedUser.uid)}/profile`),
         {
@@ -361,27 +465,20 @@ export const OwnerControlPanel: React.FC<OwnerControlPanelProps> = ({
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,
           },
-          body: JSON.stringify({
-            displayName: editDisplayName,
-            username: editUsername,
-            nickname: editNickname,
-            country: editCountry || undefined,
-            countryCode: editCountryCode || undefined,
-            countryFlag: editCountryFlag || undefined,
-            timezone: editTimezone,
-            photoURL: editPhotoUrl,
-            preferredLanguage: editPreferredLang,
-            aiProvider: editAiProvider,
-            aiResponseLanguage: editAiRespLang,
-            status: editStatus,
-            reason: editReason,
-          }),
+          body: JSON.stringify(payload),
         }
       );
 
-      const data = await res.json();
+      let data: any = await res.json().catch(() => ({}));
       if (!res.ok || !data.ok) {
-        throw new Error(data.error || 'Failed to update user profile.');
+        if (
+          isAdminSdkFallbackCondition(res.status, data.code, data.error) &&
+          isVerifiedSoleOwnerCurrentUser()
+        ) {
+          data = await updateOwnerUserProfileInFirestore(selectedUser.uid, payload);
+        } else {
+          throw new Error(data.error || 'Failed to update user profile.');
+        }
       }
 
       onUserUpdated(data.user, data.auditLog);
@@ -420,9 +517,16 @@ export const OwnerControlPanel: React.FC<OwnerControlPanelProps> = ({
         }
       );
 
-      const data = await res.json();
+      let data: any = await res.json().catch(() => ({}));
       if (!res.ok || !data.ok) {
-        throw new Error(data.error || 'Failed to update user streak.');
+        if (
+          isAdminSdkFallbackCondition(res.status, data.code, data.error) &&
+          isVerifiedSoleOwnerCurrentUser()
+        ) {
+          data = await updateOwnerUserStreakInFirestore(selectedUser.uid, payload as any);
+        } else {
+          throw new Error(data.error || 'Failed to update user streak.');
+        }
       }
 
       onUserUpdated(data.user, data.auditLog);
@@ -462,8 +566,13 @@ export const OwnerControlPanel: React.FC<OwnerControlPanelProps> = ({
     });
   };
 
-  const handleInspectConversation = async (convId: string, cursor?: string) => {
-    if (!selectedUser || !inspectConfirmed) return;
+  const handleInspectConversation = async (
+    convId: string,
+    cursor?: string,
+    overrideUid?: string
+  ) => {
+    const targetUid = overrideUid || selectedUser?.uid;
+    if (!targetUid || !inspectConfirmed) return;
     if (cursor) {
       setLoadingMoreMessages(true);
     } else {
@@ -483,18 +592,38 @@ export const OwnerControlPanel: React.FC<OwnerControlPanelProps> = ({
         params.set('cursor', cursor);
       }
       const url = buildApiUrl(
-        `/api/admin/owner/users/${encodeURIComponent(selectedUser.uid)}/conversations/${encodeURIComponent(
+        `/api/admin/owner/users/${encodeURIComponent(targetUid)}/conversations/${encodeURIComponent(
           convId
         )}/messages?${params.toString()}`
       );
       const res = await fetch(url, {
         headers: { Authorization: `Bearer ${token}` },
       });
-      const data = await res.json();
+      let data: any = await res.json().catch(() => ({}));
       if (!res.ok || !data.ok) {
-        throw new Error(data.error || 'Failed to load conversation messages.');
+        if (
+          isAdminSdkFallbackCondition(res.status, data.code, data.error) &&
+          isVerifiedSoleOwnerCurrentUser()
+        ) {
+          data = await inspectOwnerConversationMessagesInFirestore({
+            targetUid,
+            conversationId: convId,
+            reason: inspectReason.trim() || 'Support review',
+            consentConfirmed: true,
+            limitCount: 100,
+            cursorTimestamp: cursor,
+          });
+        } else {
+          throw new Error(data.error || 'Failed to load conversation messages.');
+        }
       }
       const incoming: OwnerConversationMessage[] = Array.isArray(data.messages) ? data.messages : [];
+      setInspectedConvMeta({
+        userEmail: typeof data.userEmail === 'string' ? data.userEmail : selectedUser?.email,
+        userId: typeof data.userId === 'string' ? data.userId : targetUid,
+        conversationTitle:
+          typeof data.conversationTitle === 'string' ? data.conversationTitle : undefined,
+      });
       setInspectedMessages((prev) => {
         if (!cursor) return incoming;
         const merged = new Map<string, OwnerConversationMessage>();
@@ -517,6 +646,58 @@ export const OwnerControlPanel: React.FC<OwnerControlPanelProps> = ({
     } finally {
       setLoadingMessages(false);
       setLoadingMoreMessages(false);
+    }
+  };
+
+  useEffect(() => {
+    if (
+      pendingConvAutoInspect &&
+      detailData?.user?.uid === pendingConvAutoInspect.uid &&
+      inspectConfirmed &&
+      inspectReason.trim().length >= 3
+    ) {
+      const { uid, convId } = pendingConvAutoInspect;
+      setPendingConvAutoInspect(null);
+      void handleInspectConversation(convId, undefined, uid);
+    }
+  }, [detailData?.user?.uid, pendingConvAutoInspect, inspectConfirmed]);
+
+  const handleGlobalConversationSearch = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    const q = convSearchInput.trim();
+    if (!q) {
+      setConvSearchResults(null);
+      setConvSearchError(null);
+      return;
+    }
+    setConvSearchLoading(true);
+    setConvSearchError(null);
+    try {
+      const token = await getCurrentIdToken();
+      if (!token) throw new Error('Owner token unavailable.');
+      const res = await fetch(
+        buildApiUrl(`/api/admin/owner/conversations/search?query=${encodeURIComponent(q)}&limit=40`),
+        {
+          headers: { Authorization: `Bearer ${token}` },
+        }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) {
+        if (
+          isAdminSdkFallbackCondition(res.status, data.code, data.error) &&
+          isVerifiedSoleOwnerCurrentUser()
+        ) {
+          const fallbackResults = await searchOwnerConversationsInFirestore(q, 40);
+          setConvSearchResults(fallbackResults);
+          return;
+        }
+        throw new Error(data.error || 'Failed to search conversations.');
+      }
+      setConvSearchResults(Array.isArray(data.conversations) ? data.conversations : []);
+    } catch (err: any) {
+      setConvSearchError(err?.message || 'Conversation search failed.');
+    } finally {
+      setConvSearchLoading(false);
     }
   };
 
@@ -573,8 +754,27 @@ export const OwnerControlPanel: React.FC<OwnerControlPanelProps> = ({
   }
 
   // User Selector Header shared by Editor / Streaks / Messages / Timeline
+  const renderFallbackNotice = () =>
+    clientFallbackNotice ? (
+      <div className="p-3 rounded-2xl bg-amber-950/35 border border-amber-500/35 text-xs text-amber-100/90 flex items-center justify-between gap-3">
+        <div className="flex items-start gap-2.5">
+          <ShieldCheck className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+          <span>{clientFallbackNotice}</span>
+        </div>
+        <button
+          type="button"
+          onClick={onRefreshAll}
+          className="px-3 py-1 rounded-lg v2-neu-inset border border-amber-400/30 text-[11px] font-semibold text-amber-200 hover:border-amber-400 cursor-pointer shrink-0"
+        >
+          Retry Sync
+        </button>
+      </div>
+    ) : null;
+
   const renderUserPickerHeader = (title: string, subtitle: string) => (
-    <div className="v2-neu-card rounded-3xl p-4 sm:p-5 border border-purple-500/30 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+    <div className="space-y-3">
+      {renderFallbackNotice()}
+      <div className="v2-neu-card rounded-3xl p-4 sm:p-5 border border-purple-500/30 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
       <div>
         <h3 className="text-base font-bold text-white">{title}</h3>
         <p className="text-xs text-purple-200/75">{subtitle}</p>
@@ -616,6 +816,7 @@ export const OwnerControlPanel: React.FC<OwnerControlPanelProps> = ({
           </button>
         )}
       </div>
+      </div>
     </div>
   );
 
@@ -623,6 +824,7 @@ export const OwnerControlPanel: React.FC<OwnerControlPanelProps> = ({
   if (section === 'directory') {
     return (
       <div className="space-y-4">
+        {renderFallbackNotice()}
         <div className="v2-neu-card rounded-3xl p-4 sm:p-5 border border-purple-500/30 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-white/10 pb-3">
             <div>
@@ -1441,17 +1643,109 @@ export const OwnerControlPanel: React.FC<OwnerControlPanelProps> = ({
     );
   }
 
-  // ---------------- 4. MESSAGES & CONVERSATION ACTIVITY ----------------
+  // ---------------- 4. CONVERSATION INSPECTION ----------------
   if (section === 'messages') {
     const activeUser = detailData?.user || selectedUser;
     const conversations = detailData?.conversations || [];
+    const generatedImages = detailData?.generatedImages || [];
+    const voiceHistory = detailData?.voiceHistory || [];
 
     return (
       <div className="space-y-4">
         {renderUserPickerHeader(
-          'Message & Conversation Activity',
-          'Review conversation metrics, AI provider footprint, and audited support-only message inspection.'
+          'Conversation Inspection',
+          'Search by user email or conversation ID, inspect AI responses & lifecycle/persistence state, and review image & voice requests.'
         )}
+
+        {/* Cross-User Search by User Email or Conversation ID */}
+        <form
+          onSubmit={handleGlobalConversationSearch}
+          className="v2-neu-card rounded-3xl p-4 border border-sky-500/30 space-y-3 text-xs"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="font-bold text-sky-200 flex items-center gap-2">
+              <Search className="w-4 h-4 text-sky-400" />
+              <span>Search Conversations Across All Users (Email or Conversation ID)</span>
+            </div>
+            {convSearchResults !== null && (
+              <button
+                type="button"
+                onClick={() => {
+                  setConvSearchInput('');
+                  setConvSearchResults(null);
+                  setConvSearchError(null);
+                }}
+                className="text-[11px] text-gray-400 hover:text-white cursor-pointer"
+              >
+                Clear Search
+              </button>
+            )}
+          </div>
+          <div className="flex flex-col sm:flex-row gap-2">
+            <input
+              type="text"
+              value={convSearchInput}
+              onChange={(e) => setConvSearchInput(e.target.value)}
+              placeholder="Enter user email (e.g. user@example.com) or conversation ID..."
+              aria-label="Search conversations by user email or conversation ID"
+              className="flex-1 v2-neu-inset border border-white/10 rounded-xl px-3 py-2 text-white outline-none focus:border-sky-400"
+            />
+            <button
+              type="submit"
+              disabled={convSearchLoading || !convSearchInput.trim()}
+              className="px-4 py-2 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 text-sky-100 font-bold cursor-pointer disabled:opacity-45"
+            >
+              {convSearchLoading ? 'Searching...' : 'Search'}
+            </button>
+          </div>
+          {convSearchError && (
+            <div className="p-2.5 rounded-xl bg-rose-950/40 border border-rose-500/40 text-rose-200">
+              {convSearchError}
+            </div>
+          )}
+          {convSearchResults !== null && (
+            <div className="space-y-1.5 max-h-52 overflow-y-auto pr-1">
+              {convSearchResults.length === 0 ? (
+                <div className="py-3 text-center text-gray-400 italic">
+                  No conversations matched "{convSearchInput}".
+                </div>
+              ) : (
+                convSearchResults.map((resItem) => (
+                  <button
+                    key={`${resItem.userId}-${resItem.id}`}
+                    type="button"
+                    onClick={() => {
+                      if (resItem.userId) {
+                        onSelectUid(resItem.userId);
+                        setPendingConvAutoInspect({ uid: resItem.userId, convId: resItem.id });
+                        if (selectedUser?.uid === resItem.userId && inspectConfirmed) {
+                          void handleInspectConversation(resItem.id, undefined, resItem.userId);
+                        }
+                      }
+                    }}
+                    className="w-full text-left p-2.5 rounded-xl v2-neu-inset border border-white/10 hover:border-sky-400/50 flex flex-wrap items-center justify-between gap-2 cursor-pointer"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-bold text-white truncate">{resItem.title}</div>
+                      <div className="text-[10px] text-gray-400 truncate">
+                        Email: {resItem.userEmail || 'Not recorded'} · Conv ID:{' '}
+                        <span className="font-mono text-sky-300">{resItem.id}</span>
+                      </div>
+                    </div>
+                    <div className="text-right text-[10px] text-gray-400 shrink-0">
+                      <div>{resItem.messageCount} msgs</div>
+                      <div>
+                        {resItem.updatedAt
+                          ? formatOwnerTimestamps(resItem.updatedAt, activeUser?.timezone).local
+                          : 'Not recorded'}
+                      </div>
+                    </div>
+                  </button>
+                ))
+              )}
+            </div>
+          )}
+        </form>
 
         {activeUser && (
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
@@ -1470,19 +1764,23 @@ export const OwnerControlPanel: React.FC<OwnerControlPanelProps> = ({
             <div className="v2-neu-card rounded-2xl p-4 border border-amber-500/30">
               <div className="text-gray-400">Configured AI Provider</div>
               <div className="text-lg font-black text-amber-300 uppercase">
-                {activeUser.aiProvider}
+                {activeUser.aiProvider || 'Not recorded'}
               </div>
               <div className="text-[10px] text-gray-400 truncate">
-                {activeUser.aiModel || 'Default model'}
+                {activeUser.aiModel || 'Not recorded'}
               </div>
             </div>
             <div className="v2-neu-card rounded-2xl p-4 border border-emerald-500/30">
               <div className="text-gray-400">Last Activity</div>
               <div className="text-xs font-bold text-emerald-200 mt-1">
-                {formatOwnerTimestamps(activeUser.lastActiveAt, activeUser.timezone).local}
+                {activeUser.lastActiveAt
+                  ? formatOwnerTimestamps(activeUser.lastActiveAt, activeUser.timezone).local
+                  : 'Not recorded'}
               </div>
               <div className="text-[10px] text-gray-400">
-                {formatOwnerTimestamps(activeUser.lastActiveAt, activeUser.timezone).utc}
+                {activeUser.lastActiveAt
+                  ? formatOwnerTimestamps(activeUser.lastActiveAt, activeUser.timezone).utc
+                  : 'Not recorded'}
               </div>
             </div>
           </div>
@@ -1521,7 +1819,7 @@ export const OwnerControlPanel: React.FC<OwnerControlPanelProps> = ({
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 text-xs">
-          <div className="lg:col-span-5 v2-neu-card rounded-3xl p-4 border border-purple-500/30 space-y-2.5 max-h-[460px] overflow-y-auto">
+          <div className="lg:col-span-5 v2-neu-card rounded-3xl p-4 border border-purple-500/30 space-y-2.5 max-h-[540px] overflow-y-auto">
             <div className="font-bold text-white border-b border-white/10 pb-2">
               Synced Conversations ({conversations.length})
             </div>
@@ -1550,12 +1848,15 @@ export const OwnerControlPanel: React.FC<OwnerControlPanelProps> = ({
                       {conv.language}
                     </span>
                   </div>
+                  <div className="text-[10px] font-mono text-gray-400 truncate mt-0.5">
+                    ID: {conv.id}
+                  </div>
                   <div className="flex items-center justify-between text-[10px] text-gray-400 mt-1">
                     <span>{conv.messageCount} messages</span>
                     <span>
                       {conv.updatedAt
                         ? formatOwnerTimestamps(conv.updatedAt, activeUser?.timezone).local
-                        : 'No date'}
+                        : 'Not recorded'}
                     </span>
                   </div>
                 </button>
@@ -1564,7 +1865,7 @@ export const OwnerControlPanel: React.FC<OwnerControlPanelProps> = ({
           </div>
 
           <div className="lg:col-span-7 v2-neu-card rounded-3xl p-4 border border-purple-500/30 space-y-3">
-            <div className="font-bold text-white border-b border-white/10 pb-2 flex items-center justify-between">
+            <div className="font-bold text-white border-b border-white/10 pb-2 flex items-center justify-between gap-2 flex-wrap">
               <span className="flex items-center gap-1.5">
                 <Eye className="w-4 h-4 text-sky-400" />
                 <span>
@@ -1574,15 +1875,11 @@ export const OwnerControlPanel: React.FC<OwnerControlPanelProps> = ({
               </span>
               <div className="flex items-center gap-2">
                 {inspectedConvId && (
-                  <span className="font-mono text-[10px] text-gray-400 truncate max-w-[140px]">
-                    {inspectedConvId}
-                  </span>
-                )}
-                {inspectedConvId && (
                   <button
                     type="button"
                     onClick={() => {
-                      setInspectedConvId('');
+                      setInspectedConvId(null);
+                      setInspectedConvMeta(null);
                       setInspectedMessages([]);
                       setMessagesNextCursor(null);
                       setMessagesHasMore(false);
@@ -1595,6 +1892,29 @@ export const OwnerControlPanel: React.FC<OwnerControlPanelProps> = ({
                 )}
               </div>
             </div>
+
+            {inspectedConvId && (
+              <div className="p-2.5 rounded-xl v2-neu-inset border border-white/10 text-[11px] grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-gray-300">
+                <div>
+                  <span className="text-gray-400">User Email: </span>
+                  <span className="text-white font-semibold">
+                    {inspectedConvMeta?.userEmail || activeUser?.email || 'Not recorded'}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-gray-400">Conversation ID: </span>
+                  <span className="font-mono text-sky-300 break-all">{inspectedConvId}</span>
+                </div>
+                {inspectedConvMeta?.conversationTitle && (
+                  <div className="sm:col-span-2">
+                    <span className="text-gray-400">Title: </span>
+                    <span className="text-purple-200 font-semibold">
+                      {inspectedConvMeta.conversationTitle}
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
 
             {messagesError && (
               <div className="p-2.5 rounded-xl bg-rose-950/40 border border-rose-500/40 text-rose-200">
@@ -1609,53 +1929,122 @@ export const OwnerControlPanel: React.FC<OwnerControlPanelProps> = ({
                 Check the support confirmation above and select a conversation to inspect.
               </div>
             ) : (
-              <div className="space-y-3 max-h-[420px] overflow-y-auto pr-1">
+              <div className="space-y-3 max-h-[480px] overflow-y-auto pr-1">
                 {inspectedMessages.some((m) => m.role === 'user') &&
                   !inspectedMessages.some(
-                    (m) => m.role === 'model' && !m.isError && m.status !== 'failed' && m.content.trim().length > 0
+                    (m) => m.role === 'model' && m.status === 'completed' && m.content.trim().length > 0
                   ) && (
                     <div className="p-2.5 rounded-xl bg-amber-950/40 border border-amber-500/40 text-[11px] text-amber-200">
-                      User message(s) persisted, but no completed AI reply was recorded for this conversation yet.
+                      User prompt(s) synced, but no confirmed completed AI reply was recorded for this conversation.
                     </div>
                   )}
                 {inspectedMessages.map((msg) => {
                   const ts = formatOwnerTimestamps(msg.timestamp, activeUser?.timezone);
-                  const isFailed = Boolean(msg.isError || msg.status === 'failed');
+                  const isUserMsg = msg.role === 'user';
+                  const isFailedOrIncomplete = Boolean(
+                    msg.isError ||
+                      (msg.status &&
+                        ['failed', 'interrupted', 'cancelled', 'stopped', 'save_failed', 'pending', 'generating', 'streaming'].includes(
+                          msg.status
+                        ))
+                  );
+                  const persistenceLabel =
+                    msg.persistenceStatus === 'persisted' || (msg.status === 'completed' && !msg.persistenceError)
+                      ? 'Persisted'
+                      : msg.persistenceStatus === 'save_failed' || msg.status === 'save_failed'
+                      ? 'Save Failed'
+                      : msg.persistenceStatus === 'checkpointed'
+                      ? 'Incomplete (Checkpointed)'
+                      : msg.persistenceStatus === 'pending' || isFailedOrIncomplete
+                      ? 'Incomplete'
+                      : 'Not recorded';
+                  const syncLabel =
+                    msg.syncStatus === 'synced'
+                      ? 'Synced'
+                      : msg.syncStatus === 'pending'
+                      ? 'Pending'
+                      : msg.syncStatus === 'failed'
+                      ? 'Failed'
+                      : 'Not recorded';
+
                   return (
                     <div
                       key={msg.id}
                       className={`p-3.5 rounded-2xl v2-neu-inset border space-y-2 ${
-                        isFailed ? 'border-rose-500/40 bg-rose-950/20' : 'border-white/10'
+                        isUserMsg
+                          ? 'border-sky-500/35 bg-sky-950/15'
+                          : isFailedOrIncomplete
+                          ? 'border-rose-500/40 bg-rose-950/20'
+                          : 'border-purple-500/30 bg-purple-950/15'
                       }`}
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2 text-[10px]">
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <span
                             className={`font-bold uppercase px-2 py-0.5 rounded border ${
-                              isFailed
+                              isUserMsg
+                                ? 'bg-sky-950/80 border-sky-400/40 text-sky-200'
+                                : isFailedOrIncomplete
                                 ? 'bg-rose-950/80 border-rose-400/40 text-rose-200'
-                                : 'bg-sky-950/80 border-sky-400/30 text-sky-200'
+                                : 'bg-purple-950/80 border-purple-400/40 text-purple-200'
                             }`}
                           >
-                            {msg.role}
-                            {msg.isVoice ? ' (Voice)' : ''}
+                            {isUserMsg ? 'User Prompt' : msg.role === 'model' ? 'AI Response' : msg.role}
+                            {msg.isVoice ? ' · Voice' : ''}
                           </span>
-                          {msg.status && msg.status !== 'completed' && (
-                            <span className="px-1.5 py-0.5 rounded bg-amber-950/80 border border-amber-400/40 text-amber-200 uppercase font-semibold">
-                              {msg.status}
+
+                          {isUserMsg ? (
+                            <span
+                              className={`px-1.5 py-0.5 rounded border font-semibold ${
+                                syncLabel === 'Synced'
+                                  ? 'bg-emerald-950/70 border-emerald-400/35 text-emerald-200'
+                                  : syncLabel === 'Failed'
+                                  ? 'bg-rose-950/70 border-rose-400/35 text-rose-200'
+                                  : 'bg-slate-900 border-white/15 text-gray-300'
+                              }`}
+                            >
+                              Sync: {syncLabel}
+                            </span>
+                          ) : (
+                            <>
+                              <span
+                                className={`px-1.5 py-0.5 rounded border uppercase font-semibold ${
+                                  msg.status === 'completed'
+                                    ? 'bg-emerald-950/75 border-emerald-400/40 text-emerald-200'
+                                    : msg.status
+                                    ? 'bg-amber-950/80 border-amber-400/40 text-amber-200'
+                                    : 'bg-slate-900 border-white/15 text-gray-300'
+                                }`}
+                              >
+                                Status: {msg.status || 'Not recorded'}
+                              </span>
+                              <span
+                                className={`px-1.5 py-0.5 rounded border font-semibold ${
+                                  persistenceLabel === 'Persisted'
+                                    ? 'bg-emerald-950/75 border-emerald-400/40 text-emerald-200'
+                                    : persistenceLabel === 'Save Failed'
+                                    ? 'bg-orange-950/80 border-orange-400/40 text-orange-200'
+                                    : persistenceLabel.startsWith('Incomplete')
+                                    ? 'bg-amber-950/80 border-amber-400/40 text-amber-200'
+                                    : 'bg-slate-900 border-white/15 text-gray-300'
+                                }`}
+                              >
+                                Persistence: {persistenceLabel}
+                              </span>
+                              {msg.partialRecovered && (
+                                <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/40 text-amber-200 font-semibold">
+                                  Partial Recovered: Yes
+                                </span>
+                              )}
+                            </>
+                          )}
+
+                          {msg.isVoice && msg.voiceStatus && (
+                            <span className="px-1.5 py-0.5 rounded bg-indigo-950/70 border border-indigo-400/35 text-indigo-200">
+                              Voice Status: {msg.voiceStatus}
                             </span>
                           )}
-                          {msg.provider && (
-                            <span className="px-1.5 py-0.5 rounded bg-purple-950/80 border border-purple-400/30 text-purple-200 font-semibold">
-                              {msg.provider}
-                              {msg.modelUsed ? ` · ${msg.modelUsed}` : ''}
-                            </span>
-                          )}
-                          {msg.failoverOccurred && msg.fallbackFromProvider && (
-                            <span className="px-1.5 py-0.5 rounded bg-amber-950/70 border border-amber-500/30 text-amber-200">
-                              Failover from {msg.fallbackFromProvider}
-                            </span>
-                          )}
+
                           {typeof msg.latencyMs === 'number' && msg.latencyMs > 0 && (
                             <span className="text-emerald-300 font-mono">{msg.latencyMs}ms</span>
                           )}
@@ -1665,11 +2054,64 @@ export const OwnerControlPanel: React.FC<OwnerControlPanelProps> = ({
                         </span>
                       </div>
 
+                      {/* Provider, Model, Fallback, Request ID metadata row */}
+                      {(!isUserMsg || msg.requestId) && (
+                        <div className="flex flex-wrap gap-x-3 gap-y-1 text-[10px] text-gray-300 bg-black/25 px-2.5 py-1.5 rounded-lg border border-white/5">
+                          {!isUserMsg && (
+                            <>
+                              <span>
+                                <span className="text-gray-400">Provider: </span>
+                                <span className="font-semibold text-purple-200">
+                                  {msg.provider || 'Not recorded'}
+                                </span>
+                              </span>
+                              <span>
+                                <span className="text-gray-400">Model: </span>
+                                <span className="font-mono text-sky-200">
+                                  {msg.modelUsed || 'Not recorded'}
+                                </span>
+                              </span>
+                              {(msg.failoverOccurred || msg.fallbackFromProvider || msg.fallbackFromModel) && (
+                                <span>
+                                  <span className="text-amber-300 font-semibold">Fallback From: </span>
+                                  <span className="font-mono text-amber-200">
+                                    {msg.fallbackFromProvider || 'Not recorded'}
+                                    {msg.fallbackFromModel ? ` / ${msg.fallbackFromModel}` : ''}
+                                  </span>
+                                </span>
+                              )}
+                            </>
+                          )}
+                          <span>
+                            <span className="text-gray-400">Request ID: </span>
+                            <span className="font-mono text-gray-200">
+                              {msg.requestId || 'Not recorded'}
+                            </span>
+                          </span>
+                        </div>
+                      )}
+
+                      {/* Actual message content — never fabricated */}
                       <p className="text-gray-100 whitespace-pre-wrap break-words">
-                        {msg.content || (isFailed ? msg.errorMessage || 'AI generation failed before producing output.' : '')}
+                        {msg.content && msg.content.trim().length > 0
+                          ? msg.content
+                          : isUserMsg
+                          ? 'Not recorded'
+                          : 'No response received'}
                       </p>
-                      {isFailed && msg.errorMessage && msg.content && (
-                        <div className="text-[11px] text-rose-300">Error: {msg.errorMessage}</div>
+
+                      {(msg.failureReason || msg.errorMessage) && (
+                        <div className="text-[11px] text-rose-300 bg-rose-950/35 border border-rose-500/30 rounded-lg px-2.5 py-1.5">
+                          <span className="font-semibold">Failure / Interruption Reason: </span>
+                          <span>{msg.failureReason || msg.errorMessage}</span>
+                        </div>
+                      )}
+
+                      {msg.persistenceError && (
+                        <div className="text-[11px] text-orange-200 bg-orange-950/35 border border-orange-500/35 rounded-lg px-2.5 py-1.5">
+                          <span className="font-semibold">Persistence Error: </span>
+                          <span>{msg.persistenceError}</span>
+                        </div>
                       )}
 
                       {msg.attachmentName && (
@@ -1678,13 +2120,35 @@ export const OwnerControlPanel: React.FC<OwnerControlPanelProps> = ({
                         </div>
                       )}
 
-                      {msg.imageUrl && (
-                        <div className="mt-2">
-                          <img
-                            src={msg.imageUrl}
-                            alt="Reference or generated attachment"
-                            className="max-h-48 rounded-xl border border-white/20 object-cover"
-                          />
+                      {(msg.isGeneratedImage || msg.imageUrl) && (
+                        <div className="mt-2 space-y-1.5">
+                          {msg.isGeneratedImage && (
+                            <div className="text-[10px] text-purple-200 bg-purple-950/35 border border-purple-500/30 rounded-lg px-2.5 py-1.5 flex flex-wrap gap-x-3 gap-y-1">
+                              <span>
+                                <span className="text-gray-400">Image Prompt: </span>
+                                {msg.imagePrompt || 'Not recorded'}
+                              </span>
+                              <span>
+                                <span className="text-gray-400">Style: </span>
+                                {msg.imageStyle || 'Not recorded'}
+                              </span>
+                              <span>
+                                <span className="text-gray-400">Aspect: </span>
+                                {msg.imageAspectRatio || 'Not recorded'}
+                              </span>
+                              <span>
+                                <span className="text-gray-400">Image Model: </span>
+                                <span className="font-mono">{msg.modelUsed || 'Not recorded'}</span>
+                              </span>
+                            </div>
+                          )}
+                          {msg.imageUrl && (
+                            <img
+                              src={msg.imageUrl}
+                              alt={msg.imagePrompt || 'Reference or generated image attachment'}
+                              className="max-h-56 rounded-xl border border-white/20 object-cover"
+                            />
+                          )}
                         </div>
                       )}
 
@@ -1710,6 +2174,108 @@ export const OwnerControlPanel: React.FC<OwnerControlPanelProps> = ({
                     {loadingMoreMessages ? 'Loading more messages...' : 'Load More Messages'}
                   </button>
                 )}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* User Image-Generation & Voice Request Inspection Panels */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 text-xs">
+          <div className="v2-neu-card rounded-3xl p-4 border border-purple-500/30 space-y-2.5">
+            <div className="font-bold text-white border-b border-white/10 pb-2 flex items-center justify-between">
+              <span>Image-Generation Requests ({generatedImages.length})</span>
+              <span className="text-[10px] text-purple-300">Subcollection Metadata</span>
+            </div>
+            {detailLoading ? (
+              <div className="py-5 text-center text-sky-300">Loading image requests...</div>
+            ) : generatedImages.length === 0 ? (
+              <div className="py-5 text-center text-gray-500 italic">
+                No synced image-generation records for this user.
+              </div>
+            ) : (
+              <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+                {generatedImages.map((img) => {
+                  const ts = formatOwnerTimestamps(img.createdAt, activeUser?.timezone);
+                  return (
+                    <div
+                      key={img.id}
+                      className="p-3 rounded-xl v2-neu-inset border border-white/10 space-y-1"
+                    >
+                      <div className="flex items-center justify-between gap-2 text-[10px]">
+                        <span className="font-semibold text-purple-200 uppercase">
+                          {img.provider || 'Not recorded'} ·{' '}
+                          <span className="font-mono text-sky-200">
+                            {img.modelName || 'Not recorded'}
+                          </span>
+                        </span>
+                        <span className="text-gray-400 tabular-nums">{ts.local}</span>
+                      </div>
+                      <p className="text-gray-100">{img.prompt || 'Not recorded'}</p>
+                      <div className="text-[10px] text-gray-400 flex flex-wrap gap-x-3">
+                        <span>Style: {img.style || 'Not recorded'}</span>
+                        <span>Ratio: {img.aspectRatio || 'Not recorded'}</span>
+                        <span>Mode: {img.mode || 'Not recorded'}</span>
+                        <span>Storage: {img.storageLocation || 'Not recorded'}</span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <div className="v2-neu-card rounded-3xl p-4 border border-sky-500/30 space-y-2.5">
+            <div className="font-bold text-white border-b border-white/10 pb-2 flex items-center justify-between">
+              <span>Voice Requests &amp; Status ({voiceHistory.length})</span>
+              <span className="text-[10px] text-sky-300">Voice Studio &amp; Chat Voice</span>
+            </div>
+            {detailLoading ? (
+              <div className="py-5 text-center text-sky-300">Loading voice requests...</div>
+            ) : voiceHistory.length === 0 ? (
+              <div className="py-5 text-center text-gray-500 italic">
+                No synced voice request records for this user.
+              </div>
+            ) : (
+              <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+                {voiceHistory.map((vh) => {
+                  const ts = formatOwnerTimestamps(vh.timestamp, activeUser?.timezone);
+                  return (
+                    <div
+                      key={vh.id}
+                      className="p-3 rounded-xl v2-neu-inset border border-white/10 space-y-1"
+                    >
+                      <div className="flex items-center justify-between gap-2 text-[10px]">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="px-1.5 py-0.5 rounded bg-sky-950/80 border border-sky-400/30 text-sky-200 font-semibold uppercase">
+                            {vh.requestType || 'voice'}
+                          </span>
+                          <span
+                            className={`px-1.5 py-0.5 rounded border uppercase font-semibold ${
+                              vh.status === 'completed'
+                                ? 'bg-emerald-950/80 border-emerald-400/40 text-emerald-200'
+                                : vh.status === 'failed'
+                                ? 'bg-rose-950/80 border-rose-400/40 text-rose-200'
+                                : 'bg-amber-950/80 border-amber-400/40 text-amber-200'
+                            }`}
+                          >
+                            {vh.status || 'Not recorded'}
+                          </span>
+                        </div>
+                        <span className="text-gray-400 tabular-nums">{ts.local}</span>
+                      </div>
+                      <p className="text-gray-100">{vh.transcript || 'Not recorded'}</p>
+                      <div className="text-[10px] text-gray-400 flex flex-wrap gap-x-3">
+                        <span>Lang: {vh.language || 'Not recorded'}</span>
+                        <span>Provider: {vh.provider || 'Not recorded'}</span>
+                        <span>Model: {vh.modelUsed || 'Not recorded'}</span>
+                        <span>Duration: {vh.durationSeconds}s</span>
+                      </div>
+                      {vh.errorMessage && (
+                        <div className="text-[10px] text-rose-300">Error: {vh.errorMessage}</div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>
@@ -1799,6 +2365,8 @@ export const OwnerControlPanel: React.FC<OwnerControlPanelProps> = ({
 
   // ---------------- 6. SECURITY & AUDIT LOGS ----------------
   return (
+    <div className="space-y-4">
+      {renderFallbackNotice()}
     <div className="v2-neu-card rounded-3xl p-5 border border-purple-500/30 space-y-4 text-xs">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-white/10 pb-3">
         <div>
@@ -1891,6 +2459,7 @@ export const OwnerControlPanel: React.FC<OwnerControlPanelProps> = ({
           </div>
         )}
       </div>
+    </div>
     </div>
   );
 };

@@ -51,6 +51,7 @@ import {
   saveStoredFolders,
   saveStoredSettings,
   saveStoredUser,
+  getStoredVoiceHistory,
   saveStoredVoiceHistory,
   addVoiceHistoryEntry,
   recordLoginActivity,
@@ -152,6 +153,7 @@ import {
   clearAllMemoriesFromFirestore,
   saveConversationAndMessagesToFirestore,
   saveSingleMessageToFirestore,
+  saveVoiceHistoryEntryToFirestore,
   deleteConversationFromFirestore,
   recordUsageAnalyticsToFirestore,
   fetchUserUsageDatesFromFirestore,
@@ -165,6 +167,16 @@ import {
   getAuthHeaders,
   logOut,
 } from './utils/firebase';
+import {
+  applyAiGeneratingCheckpoint,
+  applyConfirmedAiCompletion,
+  applyTerminalPersistenceResult,
+  applyUserSyncOutcome,
+  buildCancelledAiResponse,
+  buildFailedOrInterruptedAiResponse,
+  createPromptAndPendingResponsePair,
+  reconcileUnfinishedSessions,
+} from './utils/chatPersistence';
 import {
   getStoredSuggestionAnalytics,
   mergeSuggestionAnalytics,
@@ -343,6 +355,7 @@ export default function App() {
   const isRecoveringStreakRef = useRef<boolean>(false);
   const activeChatAbortRef = useRef<AbortController | null>(null);
   const stopRequestedRef = useRef<boolean>(false);
+  const activeRequestIdsRef = useRef<Set<string>>(new Set());
   const activeFbUidRef = useRef<string | null>(null);
   const suggestionAnalyticsRef = useRef<SuggestionAnalyticsItem[]>(
     getStoredSuggestionAnalytics(getStoredUser().id)
@@ -1073,8 +1086,11 @@ export default function App() {
           }
         }
         const merged = Array.from(sessionMap.values());
+        const reconciled = reconcileUnfinishedSessions(merged, {
+          activeRequestIds: activeRequestIdsRef.current,
+        });
         const resolved = resolveReopenNewChat(
-          merged,
+          reconciled.sessions,
           settingsRef.current.defaultTargetLanguage,
           fbUser.uid
         );
@@ -1082,6 +1098,11 @@ export default function App() {
         saveStoredSessions(resolved.sessions, fbUser.uid);
         setCurrentSessionId(resolved.sessionId);
         setActiveTab('chat');
+        if (reconciled.reconciledCount > 0) {
+          for (const rs of reconciled.reconciledSessions) {
+            void saveConversationAndMessagesToFirestore(fbUser.uid, rs).catch(() => {});
+          }
+        }
       }
     } catch {}
   };
@@ -1146,7 +1167,24 @@ export default function App() {
 
   // Listen for browser online / offline events, platform announcement, and Firebase Auth state
   useEffect(() => {
-    const handleOnline = () => setIsBrowserOnline(true);
+    const handleOnline = () => {
+      setIsBrowserOnline(true);
+      setSessions((prev) => {
+        const reconciled = reconcileUnfinishedSessions(prev, {
+          activeRequestIds: activeRequestIdsRef.current,
+          reason: 'Connection was interrupted before response completion.',
+        });
+        if (reconciled.reconciledCount === 0) return prev;
+        const activeUser = userRef.current;
+        saveStoredSessions(reconciled.sessions, activeUser.id);
+        if (activeUser.isLoggedIn) {
+          for (const rs of reconciled.reconciledSessions) {
+            void saveConversationAndMessagesToFirestore(activeUser.id, rs).catch(() => {});
+          }
+        }
+        return reconciled.sessions;
+      });
+    };
     const handleOffline = () => setIsBrowserOnline(false);
 
     window.addEventListener('online', handleOnline);
@@ -1222,7 +1260,19 @@ export default function App() {
 
   // Sync session & folders when user account switches (redirect to New Chat on fresh reopen)
   useEffect(() => {
-    const userSessions = getStoredSessions(user.id);
+    const rawUserSessions = getStoredSessions(user.id);
+    const reconciled = reconcileUnfinishedSessions(rawUserSessions, {
+      activeRequestIds: activeRequestIdsRef.current,
+    });
+    const userSessions = reconciled.sessions;
+    if (reconciled.reconciledCount > 0) {
+      saveStoredSessions(userSessions, user.id);
+      if (user.isLoggedIn) {
+        for (const rs of reconciled.reconciledSessions) {
+          void saveConversationAndMessagesToFirestore(user.id, rs).catch(() => {});
+        }
+      }
+    }
     setSessionFolders(getStoredFolders(user.id));
     if (isFreshLaunchRef.current && !hasUserPickedSessionRef.current) {
       const resolved = resolveReopenNewChat(
@@ -2038,28 +2088,44 @@ export default function App() {
     activeChatAbortRef.current = requestController;
 
     const targetSessionId = currentSession.id;
-    const userMsgId = `usr-${Date.now()}`;
     const fallbackContent = params.imageData
       ? 'Shared a photograph for visual analysis'
       : params.attachmentName
       ? `Attached file: ${params.attachmentName}`
       : '';
 
-    const userMessage: ChatMessage = {
-      id: userMsgId,
-      role: 'user',
-      senderId: user.id,
-      senderName: user.name,
-      senderAvatarUrl: user.avatarUrl || undefined,
-      content: params.text || fallbackContent,
-      timestamp: Date.now(),
-      imageUrl: params.imageData,
-      attachmentName: params.attachmentName,
-      location: params.location,
-      isVoiceInput: params.isVoice,
-    };
+    const activeProviderId: AIProviderId = normalizeAIProviderId(settingsRef.current.aiProvider);
+    const activeRequestedModel =
+      activeProviderId === 'openrouter'
+        ? settingsRef.current.openRouterModel || settingsRef.current.aiModel
+        : settingsRef.current.aiModel;
+    const shouldStreamHint =
+      isOnline && settings.streamingResponses !== false && !params.imageData;
 
-    const updatedMessages = [...currentSession.messages, userMessage];
+    const { requestId, userMessage: initialUserMessage, aiPlaceholder: initialAiMessage } =
+      createPromptAndPendingResponsePair({
+        userId: user.id,
+        userName: user.name,
+        userAvatarUrl: user.avatarUrl || undefined,
+        content: params.text || fallbackContent,
+        imageUrl: params.imageData,
+        attachmentName: params.attachmentName,
+        location: params.location,
+        isVoice: params.isVoice,
+        provider: activeProviderId,
+        modelUsed: activeRequestedModel,
+        isStreaming: shouldStreamHint,
+      });
+
+    activeRequestIdsRef.current.add(requestId);
+    const userMsgId = initialUserMessage.id;
+    const modelMsgId = initialAiMessage.id;
+
+    let trackedUserMessage: ChatMessage = initialUserMessage;
+    let trackedAiMessage: ChatMessage = initialAiMessage;
+
+    const messagesWithUser = [...currentSession.messages, trackedUserMessage];
+    const updatedMessagesWithPending = [...messagesWithUser, trackedAiMessage];
 
     let sessionTitle = currentSession.title;
     if (currentSession.messages.length <= 1 && (params.text || params.attachmentName)) {
@@ -2071,37 +2137,82 @@ export default function App() {
       ...currentSession,
       title: sessionTitle,
       updatedAt: Date.now(),
-      messages: updatedMessages,
+      messages: updatedMessagesWithPending,
     };
 
-    const updatedSessions = sessions.map((s) => (s.id === targetSessionId ? updatedSession : s));
-    setSessions(updatedSessions);
-    saveStoredSessions(updatedSessions, user.id);
+    setSessions((prev) => {
+      const next = prev.map((s) => (s.id === targetSessionId ? updatedSession : s));
+      saveStoredSessions(next, user.id);
+      return next;
+    });
 
-    if (user.isLoggedIn) {
-      void saveConversationAndMessagesToFirestore(user.id, updatedSession).catch(() => {});
-    }
+    const replaceMessagePairInState = (nextUserMsg: ChatMessage, nextModelMsg: ChatMessage) => {
+      setSessions((prev) => {
+        const nextSessions = prev.map((s) => {
+          if (s.id !== targetSessionId) return s;
+          return {
+            ...s,
+            title: sessionTitle,
+            updatedAt: Date.now(),
+            messages: s.messages.map((m) =>
+              m.id === userMsgId ? nextUserMsg : m.id === modelMsgId ? nextModelMsg : m
+            ),
+          };
+        });
+        saveStoredSessions(nextSessions, user.id);
+        return nextSessions;
+      });
+    };
 
+    // Persist BOTH user prompt and initial 'pending' AI record immediately to Firestore
+    const initialPersistPromise = user.isLoggedIn
+      ? saveConversationAndMessagesToFirestore(user.id, updatedSession)
+          .then((outcome) => {
+            trackedUserMessage = applyUserSyncOutcome(trackedUserMessage, outcome);
+            if (outcome.ok) {
+              void saveSingleMessageToFirestore(user.id, targetSessionId, trackedUserMessage).catch(
+                () => {}
+              );
+            }
+            replaceMessagePairInState(trackedUserMessage, trackedAiMessage);
+            return outcome;
+          })
+          .catch((e: any) => {
+            const outcome = { ok: false, error: e?.message || 'Initial Firestore sync failed' };
+            trackedUserMessage = applyUserSyncOutcome(trackedUserMessage, outcome);
+            replaceMessagePairInState(trackedUserMessage, trackedAiMessage);
+            return outcome;
+          })
+      : Promise.resolve({ ok: true, syncedMessagesCount: 2 });
+
+    // Do not block forever on flaky networks, but await brief initial write so prompt + pending AI doc exist
+    await Promise.race([
+      initialPersistPromise,
+      new Promise<void>((resolve) => window.setTimeout(resolve, 900)),
+    ]);
+
+    let voiceHistoryEntry = null as ReturnType<typeof addVoiceHistoryEntry> | null;
     if (params.isVoice && params.text) {
-      addVoiceHistoryEntry(
+      voiceHistoryEntry = addVoiceHistoryEntry(
         {
           transcript: params.text,
           language: settings.uiLanguage,
           durationSeconds: Math.max(2, Math.round(params.text.split(' ').length / 2.5)),
+          requestType: 'voice_chat',
+          status: 'processing',
+          provider: activeProviderId,
+          modelUsed: activeRequestedModel,
         },
         user.id
       );
+      if (user.isLoggedIn) {
+        void saveVoiceHistoryEntryToFirestore(user.id, voiceHistoryEntry).catch(() => {});
+      }
     }
 
     setIsLoading(true);
     const startTime = Date.now();
-    const modelMsgId = `mod-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     let reply = '';
-    const activeProviderId: AIProviderId = normalizeAIProviderId(settingsRef.current.aiProvider);
-    const activeRequestedModel =
-      activeProviderId === 'openrouter'
-        ? settingsRef.current.openRouterModel || settingsRef.current.aiModel
-        : settingsRef.current.aiModel;
 
     const lastNonErrorMsgContent = [...currentSession.messages]
       .reverse()
@@ -2113,31 +2224,46 @@ export default function App() {
         : null;
 
     const finishLocalMemoryResponse = async (replyText: string) => {
-      const localModelMsg: ChatMessage = {
-        id: modelMsgId,
-        role: 'model',
-        senderName: 'Aadesh AI',
+      const candidateLocalMsg: ChatMessage = {
+        ...trackedAiMessage,
         content: replyText,
         timestamp: Date.now(),
         provider: activeProviderId,
         modelUsed: 'power-memory',
-        status: 'completed',
+        status: 'generating',
+        persistenceStatus: 'pending',
         isOffline: !isOnline,
+        isStreaming: false,
         latencyMs: Math.max(10, Date.now() - startTime),
       };
-      const localFinalSession: ChatSession = {
-        ...updatedSession,
-        updatedAt: Date.now(),
-        messages: [...updatedMessages, localModelMsg],
-      };
-      setSessions((prev) => {
-        const nextSessions = prev.map((s) => (s.id === targetSessionId ? localFinalSession : s));
-        saveStoredSessions(nextSessions, user.id);
-        return nextSessions;
-      });
-      if (user.isLoggedIn) {
-        saveConversationAndMessagesToFirestore(user.id, localFinalSession).catch(() => {});
+      let confirmedLocalMsg = candidateLocalMsg;
+      if (user.isLoggedIn && isOnline) {
+        const confirmAttemptMsg: ChatMessage = {
+          ...candidateLocalMsg,
+          status: 'completed',
+          persistenceStatus: 'persisted',
+          completedAt: new Date().toISOString(),
+        };
+        const persistSession: ChatSession = {
+          ...updatedSession,
+          updatedAt: Date.now(),
+          messages: [...messagesWithUser.map((m) => (m.id === userMsgId ? trackedUserMessage : m)), confirmAttemptMsg],
+        };
+        const saveRes = await saveConversationAndMessagesToFirestore(user.id, persistSession).catch((e: any) => ({
+          ok: false,
+          syncedMessagesCount: 0,
+          error: e?.message || 'Firestore persistence failed',
+        }));
+        confirmedLocalMsg = applyConfirmedAiCompletion(candidateLocalMsg, saveRes);
+      } else {
+        confirmedLocalMsg = applyConfirmedAiCompletion(candidateLocalMsg, {
+          ok: !user.isLoggedIn,
+          error: user.isLoggedIn ? 'Offline mode: response saved locally awaiting cloud sync.' : undefined,
+        });
       }
+      trackedAiMessage = confirmedLocalMsg;
+      replaceMessagePairInState(trackedUserMessage, confirmedLocalMsg);
+      activeRequestIdsRef.current.delete(requestId);
       isSendingRef.current = false;
       activeChatAbortRef.current = null;
       setIsLoading(false);
@@ -2221,7 +2347,7 @@ export default function App() {
       settingsRef.current.aiMemoryEnabled !== false
         ? retrieveRelevantMemories({
             queryText: params.text || '',
-            recentMessages: updatedMessages.map((m) => ({ role: m.role, content: m.content })),
+            recentMessages: messagesWithUser.map((m) => ({ role: m.role, content: m.content })),
             memories: memoriesRef.current,
             maxItems: 6,
           }).formattedContext
@@ -2231,6 +2357,7 @@ export default function App() {
     let actualProviderUsed: AIProviderId = activeProviderId;
     let failoverOccurred = false;
     let fallbackFromProvider: AIProviderId | undefined = undefined;
+    let fallbackFromModel: string | undefined = undefined;
 
     try {
       let translation = '';
@@ -2282,24 +2409,16 @@ export default function App() {
         sentiment = 'neutral';
         suggestedQuestions = ['Explain in more detail', 'Give example', 'Summarize'];
       } else if (shouldStream) {
-        // Insert live streaming placeholder bubble
-        const streamingPlaceholder: ChatMessage = {
-          id: modelMsgId,
-          role: 'model',
-          senderName: 'Aadesh AI',
-          content: '',
-          timestamp: Date.now(),
-          isStreaming: true,
+        // Transition AI placeholder from 'pending' -> 'generating'
+        trackedAiMessage = applyAiGeneratingCheckpoint(trackedAiMessage, {
           provider: activeProviderId,
           modelUsed: activeRequestedModel,
-        };
-        setSessions((prev) =>
-          prev.map((s) =>
-            s.id === targetSessionId
-              ? { ...s, title: sessionTitle, updatedAt: Date.now(), messages: [...updatedMessages, streamingPlaceholder] }
-              : s
-          )
-        );
+          isStreaming: true,
+        });
+        replaceMessagePairInState(trackedUserMessage, trackedAiMessage);
+        if (user.isLoggedIn) {
+          void saveSingleMessageToFirestore(user.id, targetSessionId, trackedAiMessage).catch(() => {});
+        }
 
         const headers = await getAuthHeaders({
           'Content-Type': 'application/json',
@@ -2310,7 +2429,8 @@ export default function App() {
           headers,
           signal: requestController.signal,
           body: JSON.stringify({
-            messages: updatedMessages
+            requestId,
+            messages: messagesWithUser
               .filter((m) => !m.isError)
               .map((m) => ({ role: m.role, content: m.content })),
             currentMessage: params.text,
@@ -2341,12 +2461,93 @@ export default function App() {
 
         if (!streamRes.ok || !streamRes.body) {
           const errData = await streamRes.json().catch(() => ({}));
-          throw new Error(errData.error || `Streaming error (${streamRes.status})`);
+          const streamErr: any = new Error(errData.error || `Streaming error (${streamRes.status})`);
+          streamErr.status = streamRes.status;
+          throw streamErr;
         }
 
         const reader = streamRes.body.getReader();
         const decoder = new TextDecoder('utf-8');
         let sseBuffer = '';
+        let lastFirestoreCheckpointAt = 0;
+        let lastLocalCheckpointAt = 0;
+        let checkpointInFlight = false;
+
+        const maybeCheckpointStreaming = (forceLocal = false) => {
+          const nowTs = Date.now();
+          trackedAiMessage = applyAiGeneratingCheckpoint(trackedAiMessage, {
+            content: reply,
+            provider: actualProviderUsed,
+            modelUsed: modelUsed || activeRequestedModel,
+            failoverOccurred,
+            fallbackFromProvider,
+            fallbackFromModel,
+            isStreaming: true,
+          });
+          setSessions((prev) => {
+            const nextSessions = prev.map((s) =>
+              s.id === targetSessionId
+                ? {
+                    ...s,
+                    messages: s.messages.map((m) => (m.id === modelMsgId ? trackedAiMessage : m)),
+                  }
+                : s
+            );
+            if (forceLocal || nowTs - lastLocalCheckpointAt >= 450) {
+              lastLocalCheckpointAt = nowTs;
+              saveStoredSessions(nextSessions, user.id);
+            }
+            return nextSessions;
+          });
+          if (
+            user.isLoggedIn &&
+            reply.trim().length > 0 &&
+            !checkpointInFlight &&
+            (lastFirestoreCheckpointAt === 0 || nowTs - lastFirestoreCheckpointAt >= 1500)
+          ) {
+            lastFirestoreCheckpointAt = nowTs;
+            checkpointInFlight = true;
+            void saveSingleMessageToFirestore(user.id, targetSessionId, trackedAiMessage)
+              .catch(() => {})
+              .finally(() => {
+                checkpointInFlight = false;
+              });
+          }
+        };
+
+        const handleSsePayload = (payload: any) => {
+          if (payload.error) {
+            throw new Error(payload.error);
+          }
+          if (payload.provider) {
+            actualProviderUsed = normalizeAIProviderId(payload.provider);
+          }
+          if (payload.modelUsed) {
+            modelUsed = payload.modelUsed;
+          }
+          if (payload.failoverOccurred && payload.provider) {
+            failoverOccurred = true;
+            fallbackFromProvider = normalizeAIProviderId(payload.originalProvider || activeProviderId);
+            applyProviderFailoverNotice({
+              fromProvider: fallbackFromProvider,
+              toProvider: actualProviderUsed,
+              toModel: payload.modelUsed,
+              reasonCode: payload.failoverReasonCode,
+            });
+          }
+          if (payload.fallbackSwitched || payload.fallbackUsed) {
+            fallbackFromModel = payload.fallbackFromModel || activeRequestedModel;
+            applyGeminiFallbackSwitch({
+              fromModel: fallbackFromModel,
+              toModel: payload.modelUsed || GEMINI_QUOTA_FALLBACK_MODEL,
+              reason: payload.fallbackReason || 'quota',
+            });
+          }
+          if (typeof payload.chunk === 'string' && payload.chunk.length > 0) {
+            reply += payload.chunk;
+            maybeCheckpointStreaming(reply.length === payload.chunk.length);
+          }
+        };
 
         while (true) {
           const { value, done } = await reader.read();
@@ -2367,58 +2568,7 @@ export default function App() {
             if (!jsonStr || jsonStr === '[DONE]') continue;
             try {
               const payload = JSON.parse(jsonStr);
-              if (payload.error) {
-                throw new Error(payload.error);
-              }
-              if (payload.provider) {
-                actualProviderUsed = normalizeAIProviderId(payload.provider);
-              }
-              if (payload.modelUsed) {
-                modelUsed = payload.modelUsed;
-              }
-              if (payload.failoverOccurred && payload.provider) {
-                failoverOccurred = true;
-                fallbackFromProvider = normalizeAIProviderId(payload.originalProvider || activeProviderId);
-                applyProviderFailoverNotice({
-                  fromProvider: fallbackFromProvider,
-                  toProvider: actualProviderUsed,
-                  toModel: payload.modelUsed,
-                  reasonCode: payload.failoverReasonCode,
-                });
-              }
-              if (typeof payload.chunk === 'string' && payload.chunk.length > 0) {
-                reply += payload.chunk;
-                setSessions((prev) =>
-                  prev.map((s) =>
-                    s.id === targetSessionId
-                      ? {
-                          ...s,
-                          messages: s.messages.map((m) =>
-                            m.id === modelMsgId
-                              ? {
-                                  ...m,
-                                  content: reply,
-                                  isStreaming: true,
-                                  provider: actualProviderUsed,
-                                  modelUsed: modelUsed || activeRequestedModel,
-                                  ...(failoverOccurred
-                                    ? { failoverOccurred: true, fallbackFromProvider }
-                                    : {}),
-                                }
-                              : m
-                          ),
-                        }
-                      : s
-                  )
-                );
-              }
-              if (payload.fallbackSwitched || payload.fallbackUsed) {
-                applyGeminiFallbackSwitch({
-                  fromModel: payload.fallbackFromModel || activeRequestedModel,
-                  toModel: payload.modelUsed || GEMINI_QUOTA_FALLBACK_MODEL,
-                  reason: payload.fallbackReason || 'quota',
-                });
-              }
+              handleSsePayload(payload);
             } catch (parseErr: any) {
               if (parseErr instanceof SyntaxError) continue;
               throw parseErr;
@@ -2435,55 +2585,11 @@ export default function App() {
             if (!jsonStr || jsonStr === '[DONE]') continue;
             try {
               const payload = JSON.parse(jsonStr);
-              if (payload.error) throw new Error(payload.error);
-              if (payload.provider) {
-                actualProviderUsed = normalizeAIProviderId(payload.provider);
-              }
-              if (payload.modelUsed) modelUsed = payload.modelUsed;
-              if (payload.failoverOccurred && payload.provider) {
-                failoverOccurred = true;
-                fallbackFromProvider = normalizeAIProviderId(payload.originalProvider || activeProviderId);
-                applyProviderFailoverNotice({
-                  fromProvider: fallbackFromProvider,
-                  toProvider: actualProviderUsed,
-                  toModel: payload.modelUsed,
-                  reasonCode: payload.failoverReasonCode,
-                });
-              }
-              if (typeof payload.chunk === 'string' && payload.chunk.length > 0) {
-                reply += payload.chunk;
-                setSessions((prev) =>
-                  prev.map((s) =>
-                    s.id === targetSessionId
-                      ? {
-                          ...s,
-                          messages: s.messages.map((m) =>
-                            m.id === modelMsgId
-                              ? {
-                                  ...m,
-                                  content: reply,
-                                  isStreaming: true,
-                                  provider: actualProviderUsed,
-                                  modelUsed: modelUsed || activeRequestedModel,
-                                  ...(failoverOccurred
-                                    ? { failoverOccurred: true, fallbackFromProvider }
-                                    : {}),
-                                }
-                              : m
-                          ),
-                        }
-                      : s
-                  )
-                );
-              }
-              if (payload.fallbackSwitched || payload.fallbackUsed) {
-                applyGeminiFallbackSwitch({
-                  fromModel: payload.fallbackFromModel || activeRequestedModel,
-                  toModel: payload.modelUsed || GEMINI_QUOTA_FALLBACK_MODEL,
-                  reason: payload.fallbackReason || 'quota',
-                });
-              }
-            } catch {}
+              handleSsePayload(payload);
+            } catch (parseErr: any) {
+              if (parseErr instanceof SyntaxError) continue;
+              throw parseErr;
+            }
           }
         }
 
@@ -2536,6 +2642,17 @@ export default function App() {
           error: undefined,
         }));
       } else {
+        // Non-streaming /api/chat: mark AI record 'generating' before calling backend
+        trackedAiMessage = applyAiGeneratingCheckpoint(trackedAiMessage, {
+          provider: activeProviderId,
+          modelUsed: activeRequestedModel,
+          isStreaming: false,
+        });
+        replaceMessagePairInState(trackedUserMessage, trackedAiMessage);
+        if (user.isLoggedIn) {
+          void saveSingleMessageToFirestore(user.id, targetSessionId, trackedAiMessage).catch(() => {});
+        }
+
         const headers = await getAuthHeaders({
           'Content-Type': 'application/json',
         });
@@ -2545,7 +2662,8 @@ export default function App() {
           headers,
           signal: requestController.signal,
           body: JSON.stringify({
-            messages: updatedMessages
+            requestId,
+            messages: messagesWithUser
               .filter((m) => !m.isError)
               .map((m) => ({ role: m.role, content: m.content })),
             currentMessage: params.text,
@@ -2581,7 +2699,9 @@ export default function App() {
 
         if (!res.ok) {
           const errData = await res.json().catch(() => ({}));
-          throw new Error(errData.error || `Server returned ${res.status}`);
+          const httpErr: any = new Error(errData.error || `Server returned ${res.status}`);
+          httpErr.status = res.status;
+          throw httpErr;
         }
 
         const data = await res.json();
@@ -2612,8 +2732,9 @@ export default function App() {
         }
 
         if (data.fallbackUsed) {
+          fallbackFromModel = data.fallbackFromModel || activeRequestedModel;
           applyGeminiFallbackSwitch({
-            fromModel: data.fallbackFromModel || activeRequestedModel,
+            fromModel: fallbackFromModel,
             toModel: data.modelUsed || GEMINI_QUOTA_FALLBACK_MODEL,
             reason: data.fallbackReason || 'quota',
           });
@@ -2645,8 +2766,11 @@ export default function App() {
         }
       }
 
-      const modelMessage: ChatMessage = {
+      // Build candidate message STILL in 'generating' until Firestore confirms persistence!
+      const candidateModelMessage: ChatMessage = {
+        ...trackedAiMessage,
         id: modelMsgId,
+        requestId,
         role: 'model',
         senderName: 'Aadesh AI',
         content: reply,
@@ -2663,17 +2787,15 @@ export default function App() {
         provider: actualProviderUsed,
         modelUsed,
         ...(failoverOccurred ? { failoverOccurred: true, fallbackFromProvider } : {}),
-        status: 'completed',
+        ...(fallbackFromModel ? { fallbackFromModel } : {}),
+        status: 'generating',
+        persistenceStatus: 'pending',
+        partialRecovered: false,
         timestamp: Date.now(),
         isOffline: !isOnline,
         isStreaming: false,
+        isError: false,
         latencyMs,
-      };
-
-      const finalSession: ChatSession = {
-        ...updatedSession,
-        updatedAt: Date.now(),
-        messages: [...updatedMessages, modelMessage],
       };
 
       if (isOnline && !cachedResponse && cachePromptKey && reply.trim()) {
@@ -2694,11 +2816,89 @@ export default function App() {
         );
       }
 
-      setSessions((prev) => {
-        const nextSessions = prev.map((s) => (s.id === targetSessionId ? finalSession : s));
-        saveStoredSessions(nextSessions, user.id);
-        return nextSessions;
-      });
+      const currentActiveUser = userRef.current;
+      const effectiveStreakTz = resolveEffectiveStreakTimezone(currentActiveUser.timezone);
+
+      let confirmedModelMessage: ChatMessage;
+      if (user.isLoggedIn) {
+        if (!isOnline) {
+          confirmedModelMessage = applyConfirmedAiCompletion(candidateModelMessage, {
+            ok: false,
+            error: 'Browser went offline before Firestore could confirm persistence.',
+          });
+        } else {
+          const completedIso = new Date().toISOString();
+          const firestoreCandidateMsg: ChatMessage = {
+            ...candidateModelMessage,
+            status: 'completed',
+            persistenceStatus: 'persisted',
+            completedAt: completedIso,
+            ...(candidateModelMessage.isVoiceInput ? { voiceStatus: 'completed' as const } : {}),
+          };
+          const firestoreCandidateSession: ChatSession = {
+            ...updatedSession,
+            updatedAt: Date.now(),
+            messages: [
+              ...messagesWithUser.map((m) =>
+                m.id === userMsgId ? { ...trackedUserMessage, syncStatus: 'synced' as const } : m
+              ),
+              firestoreCandidateMsg,
+            ],
+          };
+          const persistOutcome = await saveConversationAndMessagesToFirestore(
+            user.id,
+            firestoreCandidateSession
+          ).catch((e: any) => ({
+            ok: false,
+            syncedMessagesCount: 0,
+            error: e?.message || 'Firestore write failed.',
+          }));
+          if (persistOutcome.ok) {
+            trackedUserMessage = applyUserSyncOutcome(trackedUserMessage, { ok: true });
+          }
+          confirmedModelMessage = applyConfirmedAiCompletion(
+            candidateModelMessage,
+            persistOutcome,
+            completedIso
+          );
+        }
+
+        if (confirmedModelMessage.persistenceStatus === 'persisted') {
+          recordUsageAnalyticsToFirestore({
+            eventType: params.isVoice
+              ? 'voice'
+              : params.imageData
+              ? 'image'
+              : params.attachmentName
+              ? 'file'
+              : 'chat',
+            language: params.targetLanguage,
+            latencyMs,
+            timeZone: effectiveStreakTz,
+          }).catch(() => {});
+        }
+      } else {
+        confirmedModelMessage = applyConfirmedAiCompletion(candidateModelMessage, { ok: true });
+      }
+
+      trackedAiMessage = confirmedModelMessage;
+      replaceMessagePairInState(trackedUserMessage, confirmedModelMessage);
+
+      if (voiceHistoryEntry) {
+        const finalizedVoice = {
+          ...voiceHistoryEntry,
+          status: 'completed' as const,
+          provider: actualProviderUsed,
+          modelUsed: modelUsed || activeRequestedModel,
+        };
+        const currentVh = getStoredVoiceHistory(user.id).map((v) =>
+          v.id === voiceHistoryEntry!.id ? finalizedVoice : v
+        );
+        saveStoredVoiceHistory(currentVh, user.id);
+        if (user.isLoggedIn) {
+          void saveVoiceHistoryEntryToFirestore(user.id, finalizedVoice).catch(() => {});
+        }
+      }
 
       if (settings.soundEffects !== false) {
         playSoftNotificationChime();
@@ -2706,6 +2906,9 @@ export default function App() {
 
       // Dedicated backend call for context-aware suggested reply buttons ONLY when not already included
       if (isOnline && suggestedQuestions.length === 0) {
+        if (confirmedModelMessage.status !== 'completed') {
+          // Skip fetching suggestions until DB persistence confirms completion
+        } else {
         const suggestHeaders = await getAuthHeaders({
           'Content-Type': 'application/json',
         });
@@ -2715,7 +2918,7 @@ export default function App() {
           body: JSON.stringify({
             userMessage: params.text || fallbackContent,
             aiReply: reply,
-            recentMessages: updatedMessages
+            recentMessages: messagesWithUser
               .slice(-4)
               .filter((m) => !m.isError)
               .map((m) => ({ role: m.role, content: m.content })),
@@ -2754,32 +2957,13 @@ export default function App() {
 
             if (user.isLoggedIn) {
               saveSingleMessageToFirestore(user.id, targetSessionId, {
-                ...modelMessage,
+                ...confirmedModelMessage,
                 suggestedQuestions: nextSuggestions,
               }).catch(() => {});
             }
           })
           .catch(() => {});
-      }
-
-      const currentActiveUser = userRef.current;
-      const effectiveStreakTz = resolveEffectiveStreakTimezone(currentActiveUser.timezone);
-
-      // Sync conversation & usage telemetry to Firestore when signed in
-      if (user.isLoggedIn) {
-        saveConversationAndMessagesToFirestore(user.id, finalSession).catch(() => {});
-        recordUsageAnalyticsToFirestore({
-          eventType: params.isVoice
-            ? 'voice'
-            : params.imageData
-            ? 'image'
-            : params.attachmentName
-            ? 'file'
-            : 'chat',
-          language: params.targetLanguage,
-          latencyMs,
-          timeZone: effectiveStreakTz,
-        }).catch(() => {});
+        }
       }
 
       const { updatedUser, newBadgeUnlocked } = recordGamificationActivity(
@@ -2795,8 +2979,6 @@ export default function App() {
       saveStoredUser(updatedUser);
       if (updatedUser.isLoggedIn && !isStreakLoadingRef.current) {
         const activityNowMs = Date.now();
-        // Immediately persist per-UID streak + XP backup BEFORE async Firestore tx settles
-        // so refreshing the browser immediately after chatting never resets streak to 0.
         saveStoredUserStreakBackup(updatedUser.id, {
           currentStreak: updatedUser.currentStreak ?? updatedUser.streakDays ?? 0,
           longestStreak: updatedUser.longestStreak ?? updatedUser.streakDays ?? 0,
@@ -2923,8 +3105,6 @@ export default function App() {
         Boolean(settingsRef.current.analyticsConsent)
       );
 
-      // Fast voice speaking: When autoSpeakAIResponses is ON or params.isVoice is true,
-      // start reading the AI response immediately (within 1 second)
       if ((params.isVoice || settings.autoSpeakAIResponses) && !params.handledByVoiceView) {
         const textToRead = translation || reply;
         const speechCode = resolveSpeechCodeForText(textToRead, params.targetLanguage || settings.uiLanguage);
@@ -2989,45 +3169,37 @@ export default function App() {
 
       return { reply, translation };
     } catch (err: any) {
-      if (err?.name === 'AbortError' || stopRequestedRef.current) {
-        if (reply.trim()) {
-          const stoppedMessage: ChatMessage = {
-            id: modelMsgId,
-            role: 'model',
-            senderName: 'Aadesh AI',
-            content: `${reply.trim()}\n\n*(Response stopped)*`,
-            provider: actualProviderUsed,
-            modelUsed: modelUsed || activeRequestedModel,
-            ...(failoverOccurred ? { failoverOccurred: true, fallbackFromProvider } : {}),
-            status: 'stopped',
-            timestamp: Date.now(),
-            isStreaming: false,
-            latencyMs: Date.now() - startTime,
-          };
-          const stoppedSession: ChatSession = {
+      if (stopRequestedRef.current || (err?.name === 'AbortError' && stopRequestedRef.current)) {
+        const cancelledMsg = buildCancelledAiResponse(trackedAiMessage, {
+          partialContent: reply,
+          provider: actualProviderUsed,
+          modelUsed: modelUsed || activeRequestedModel,
+          failoverOccurred,
+          fallbackFromProvider,
+          fallbackFromModel,
+          latencyMs: Date.now() - startTime,
+        });
+        trackedAiMessage = cancelledMsg;
+        replaceMessagePairInState(trackedUserMessage, cancelledMsg);
+
+        if (user.isLoggedIn) {
+          const cancelledSession: ChatSession = {
             ...updatedSession,
             updatedAt: Date.now(),
-            messages: [...updatedMessages, stoppedMessage],
+            messages: [
+              ...messagesWithUser.map((m) => (m.id === userMsgId ? trackedUserMessage : m)),
+              cancelledMsg,
+            ],
           };
-          setSessions((prev) => {
-            const nextSessions = prev.map((s) => (s.id === targetSessionId ? stoppedSession : s));
-            saveStoredSessions(nextSessions, user.id);
-            return nextSessions;
-          });
-          if (user.isLoggedIn) {
-            saveConversationAndMessagesToFirestore(user.id, stoppedSession).catch(() => {});
-          }
-          return { reply };
+          const saveOutcome = await saveConversationAndMessagesToFirestore(
+            user.id,
+            cancelledSession
+          ).catch((e: any) => ({ ok: false, error: e?.message || 'Firestore save failed' }));
+          const finalizedCancelled = applyTerminalPersistenceResult(cancelledMsg, saveOutcome);
+          trackedAiMessage = finalizedCancelled;
+          replaceMessagePairInState(trackedUserMessage, finalizedCancelled);
         }
-        // Clean up empty streaming placeholder if stopped before first chunk
-        setSessions((prev) =>
-          prev.map((s) =>
-            s.id === targetSessionId
-              ? { ...s, messages: s.messages.filter((m) => m.id !== modelMsgId) }
-              : s
-          )
-        );
-        return;
+        return reply.trim() ? { reply } : undefined;
       }
 
       const errMsg = String(err?.message || 'Connection error');
@@ -3053,42 +3225,102 @@ export default function App() {
         checkedAt: Date.now(),
         error: errMsg,
       }));
-      const modelErrorMsg: ChatMessage = {
-        id: `mod-err-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        role: 'model',
-        senderName: 'Aadesh AI',
-        content: err?.message || 'Unable to reach this AI provider right now. Check provider status or switch models.',
+
+      const failedOrInterruptedMsg = buildFailedOrInterruptedAiResponse(trackedAiMessage, {
+        partialContent: reply,
+        error: err,
+        isOffline: !isOnline || isNetworkFailure,
         provider: actualProviderUsed || activeProviderId,
         modelUsed: modelUsed || activeRequestedModel,
-        ...(failoverOccurred ? { failoverOccurred: true, fallbackFromProvider } : {}),
-        timestamp: Date.now(),
-        sentiment: 'urgent',
-        isError: true,
-        errorMessage: errMsg.slice(0, 950),
-        status: 'failed',
+        failoverOccurred,
+        fallbackFromProvider,
+        fallbackFromModel,
         latencyMs: Date.now() - startTime,
-        isStreaming: false,
-      };
-      const finalSession: ChatSession = {
-        ...updatedSession,
-        updatedAt: Date.now(),
-        messages: [...updatedMessages, modelErrorMsg],
-      };
-      setSessions((prev) => {
-        const nextSessions = prev.map((s) => (s.id === targetSessionId ? finalSession : s));
-        saveStoredSessions(nextSessions, user.id);
-        return nextSessions;
       });
+
+      trackedAiMessage = failedOrInterruptedMsg;
+      replaceMessagePairInState(trackedUserMessage, failedOrInterruptedMsg);
+
+      if (voiceHistoryEntry) {
+        const failedVoice = {
+          ...voiceHistoryEntry,
+          status: 'failed' as const,
+          provider: actualProviderUsed || activeProviderId,
+          modelUsed: modelUsed || activeRequestedModel,
+          errorMessage: failedOrInterruptedMsg.failureReason?.slice(0, 480),
+        };
+        const currentVh = getStoredVoiceHistory(user.id).map((v) =>
+          v.id === voiceHistoryEntry!.id ? failedVoice : v
+        );
+        saveStoredVoiceHistory(currentVh, user.id);
+        if (user.isLoggedIn) {
+          void saveVoiceHistoryEntryToFirestore(user.id, failedVoice).catch(() => {});
+        }
+      }
+
       if (user.isLoggedIn) {
-        saveConversationAndMessagesToFirestore(user.id, finalSession).catch(() => {});
+        const failedSession: ChatSession = {
+          ...updatedSession,
+          updatedAt: Date.now(),
+          messages: [
+            ...messagesWithUser.map((m) => (m.id === userMsgId ? trackedUserMessage : m)),
+            failedOrInterruptedMsg,
+          ],
+        };
+        const saveOutcome = await saveConversationAndMessagesToFirestore(
+          user.id,
+          failedSession
+        ).catch((e: any) => ({ ok: false, error: e?.message || 'Firestore save failed' }));
+        const finalizedFailure = applyTerminalPersistenceResult(failedOrInterruptedMsg, saveOutcome);
+        trackedAiMessage = finalizedFailure;
+        replaceMessagePairInState(trackedUserMessage, finalizedFailure);
       }
       throw err;
     } finally {
+      activeRequestIdsRef.current.delete(requestId);
       activeChatAbortRef.current = null;
       stopRequestedRef.current = false;
       isSendingRef.current = false;
       setIsLoading(false);
     }
+  };
+
+  const handleRetryPersistMessage = async (messageId: string) => {
+    const activeSess = sessions.find((s) => s.id === currentSessionId) || currentSession;
+    const targetMsg = activeSess.messages.find((m) => m.id === messageId);
+    if (!targetMsg || targetMsg.role !== 'model') return;
+    if (!user.isLoggedIn) return;
+
+    const completedIso = targetMsg.completedAt || new Date().toISOString();
+    const candidateForSave: ChatMessage = {
+      ...targetMsg,
+      status: targetMsg.content.trim() ? 'completed' : targetMsg.status === 'save_failed' ? 'failed' : targetMsg.status,
+      persistenceStatus: 'persisted',
+      completedAt: targetMsg.content.trim() ? completedIso : targetMsg.completedAt,
+      persistenceError: undefined,
+    };
+
+    const outcome = await saveSingleMessageToFirestore(user.id, activeSess.id, candidateForSave).catch(
+      (e: any) => ({ ok: false, error: e?.message || 'Firestore write failed.' })
+    );
+
+    const updatedMsg: ChatMessage = targetMsg.content.trim()
+      ? applyConfirmedAiCompletion(targetMsg, outcome, completedIso)
+      : applyTerminalPersistenceResult(targetMsg, outcome);
+
+    setSessions((prev) => {
+      const nextSessions = prev.map((s) =>
+        s.id === activeSess.id
+          ? {
+              ...s,
+              updatedAt: Date.now(),
+              messages: s.messages.map((m) => (m.id === messageId ? updatedMsg : m)),
+            }
+          : s
+      );
+      saveStoredSessions(nextSessions, user.id);
+      return nextSessions;
+    });
   };
 
   const handleUpdateUser = (updatedUser: UserProfile) => {
@@ -3938,6 +4170,7 @@ export default function App() {
               await handleSendMessage(params);
             }}
             onStopGeneration={handleStopGeneration}
+            onRetryPersistMessage={handleRetryPersistMessage}
             onUpdateSessionTargetLang={handleUpdateSessionTargetLang}
             onTranslateMessage={handleTranslateMessage}
             onFeedbackMessage={handleFeedbackMessage}

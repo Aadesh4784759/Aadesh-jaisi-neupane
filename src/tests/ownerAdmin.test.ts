@@ -5,6 +5,7 @@ import path from 'node:path';
 import {
   buildUserActivityTimeline,
   formatOwnerTimestamps,
+  isAdminSdkFallbackCondition,
   OWNER_COUNTRY_PRESETS,
   OwnerManagedUser,
   SOLE_OWNER_EMAIL,
@@ -340,4 +341,32 @@ test('O7. Inspected conversation ordering preserves user, completed/stopped AI, 
   assert.ok(blueprint.entities.Conversation.properties.supportConsent);
   assert.ok(rules.includes('isValidSupportConsentMap'));
 });
+
+test('O8. Owner Dashboard falls back cleanly to Client Firestore SDK on Admin SDK 503/IAM errors and ErrorBoundary wraps App', () => {
+  assert.equal(isAdminSdkFallbackCondition(503, 'ADMIN_SDK_PERMISSION_ERROR'), true);
+  assert.equal(isAdminSdkFallbackCondition(503, 'ADMIN_SDK_CONFIG_ERROR'), true);
+  assert.equal(isAdminSdkFallbackCondition(403, 'SUPPORT_CONSENT_REQUIRED'), false);
+  assert.equal(isAdminSdkFallbackCondition(401, 'UNAUTHORIZED'), false);
+
+  const adminViewSrc = fs.readFileSync(path.join(ROOT_DIR, 'src/components/AdminDashboardView.tsx'), 'utf-8');
+  const ownerPanelSrc = fs.readFileSync(path.join(ROOT_DIR, 'src/components/OwnerControlPanel.tsx'), 'utf-8');
+  const mainSrc = fs.readFileSync(path.join(ROOT_DIR, 'src/main.tsx'), 'utf-8');
+  const ebSrc = fs.readFileSync(path.join(ROOT_DIR, 'src/components/ErrorBoundary.tsx'), 'utf-8');
+
+  assert.ok(adminViewSrc.includes('fetchOwnerManagedUsersFromFirestore'));
+  assert.ok(adminViewSrc.includes('fetchOwnerAuditLogsFromFirestore'));
+  assert.ok(adminViewSrc.includes('inspectOwnerConversationMessagesInFirestore'));
+  assert.ok(adminViewSrc.includes('clientFallbackNotice={ownerFallbackNotice}'));
+
+  assert.ok(ownerPanelSrc.includes('fetchOwnerUserDetailFromFirestore'));
+  assert.ok(ownerPanelSrc.includes('inspectOwnerConversationMessagesInFirestore'));
+  assert.ok(ownerPanelSrc.includes('searchOwnerConversationsInFirestore'));
+  assert.ok(ownerPanelSrc.includes('updateOwnerUserProfileInFirestore'));
+  assert.ok(ownerPanelSrc.includes('updateOwnerUserStreakInFirestore'));
+
+  assert.ok(mainSrc.includes('ErrorBoundary'));
+  assert.ok(ebSrc.includes('parseFirestoreErrorPayload'));
+  assert.ok(ebSrc.includes('Try Again'));
+});
+
 

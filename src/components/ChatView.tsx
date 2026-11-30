@@ -153,6 +153,7 @@ interface ChatViewProps {
     handledByVoiceView?: boolean;
   }) => Promise<{ reply: string; translation?: string } | void>;
   onStopGeneration?: () => void;
+  onRetryPersistMessage?: (messageId: string) => Promise<void> | void;
   onUpdateSessionTargetLang: (lang: string) => void;
   onTranslateMessage?: (messageId: string, targetLangCode: string) => Promise<string>;
   onFeedbackMessage?: (messageId: string, feedback: 'up' | 'down') => void;
@@ -262,6 +263,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onClearCurrentSession,
   onSendMessage,
   onStopGeneration,
+  onRetryPersistMessage,
   onUpdateSessionTargetLang,
   onTranslateMessage,
   onFeedbackMessage,
@@ -328,6 +330,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [playbackState, setPlaybackState] = useState<VoicePlaybackState>(() => voiceAssistant.getPlaybackState());
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [chatError, setChatError] = useState<string | null>(null);
+  const [retryingPersistId, setRetryingPersistId] = useState<string | null>(null);
   const [translatingMsgId, setTranslatingMsgId] = useState<string | null>(null);
   const [translationErrors, setTranslationErrors] = useState<Record<string, string>>({});
   const [selectedTranslateLangs, setSelectedTranslateLangs] = useState<Record<string, string>>({});
@@ -3311,6 +3314,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
                           {senderDisplayName}
                         </span>
                         <div className="flex items-center gap-1.5 shrink-0">
+                          {msg.syncStatus === 'pending' && (
+                            <span className="text-[10px] font-semibold px-1.5 py-0.2 rounded bg-sky-500/20 text-sky-100 border border-sky-300/30 shrink-0">
+                              Syncing
+                            </span>
+                          )}
+                          {msg.syncStatus === 'failed' && (
+                            <span className="text-[10px] font-semibold px-1.5 py-0.2 rounded bg-amber-500/25 text-amber-100 border border-amber-300/40 shrink-0">
+                              Local only
+                            </span>
+                          )}
                           {hasGeotagContext && (
                             <span
                               data-context-badge="true"
@@ -3348,7 +3361,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
                             <span
                               title={
                                 msg.failoverOccurred && msg.fallbackFromProvider
-                                  ? `Auto-failover from ${AI_PROVIDER_METADATA[msg.fallbackFromProvider]?.name || msg.fallbackFromProvider}${msg.modelUsed ? ` · Model: ${msg.modelUsed}` : ''}`
+                                  ? `Auto-failover from ${AI_PROVIDER_METADATA[msg.fallbackFromProvider]?.name || msg.fallbackFromProvider}${msg.fallbackFromModel ? ` (${msg.fallbackFromModel})` : ''}${msg.modelUsed ? ` · Model: ${msg.modelUsed}` : ''}`
+                                  : msg.fallbackFromModel
+                                  ? `Fallback from model ${msg.fallbackFromModel}${msg.modelUsed ? ` · Model: ${msg.modelUsed}` : ''}`
                                   : msg.modelUsed
                                   ? `Model: ${msg.modelUsed}`
                                   : undefined
@@ -3365,11 +3380,48 @@ export const ChatView: React.FC<ChatViewProps> = ({
                                   (Failover from {AI_PROVIDER_METADATA[msg.fallbackFromProvider]?.shortName || msg.fallbackFromProvider})
                                 </span>
                               )}
+                              {!msg.failoverOccurred && msg.fallbackFromModel && (
+                                <span className="text-amber-300 font-sans font-semibold">
+                                  (Fallback from {msg.fallbackFromModel})
+                                </span>
+                              )}
                               {msg.modelUsed && (
                                 <span className="text-gray-400 truncate max-w-[120px]">
                                   · {msg.modelUsed}
                                 </span>
                               )}
+                            </span>
+                          )}
+                          {isAI && msg.status && msg.status !== 'completed' && (
+                            <span
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-bold uppercase tracking-wider shrink-0 ${
+                                msg.status === 'pending' || msg.status === 'generating' || msg.status === 'streaming'
+                                  ? 'bg-sky-500/20 border-sky-400/45 text-sky-200'
+                                  : msg.status === 'save_failed'
+                                  ? 'bg-orange-500/20 border-orange-400/45 text-orange-200'
+                                  : msg.status === 'cancelled' || msg.status === 'stopped'
+                                  ? 'bg-slate-500/25 border-slate-400/45 text-slate-200'
+                                  : msg.status === 'interrupted'
+                                  ? 'bg-amber-500/25 border-amber-400/45 text-amber-200'
+                                  : 'bg-rose-500/20 border-rose-400/45 text-rose-200'
+                              }`}
+                            >
+                              {msg.status === 'save_failed'
+                                ? 'Save Failed'
+                                : msg.status === 'pending'
+                                ? 'Pending'
+                                : msg.status === 'generating' || msg.status === 'streaming'
+                                ? 'Generating'
+                                : msg.status === 'interrupted'
+                                ? 'Interrupted'
+                                : msg.status === 'cancelled' || msg.status === 'stopped'
+                                ? 'Cancelled'
+                                : 'Failed'}
+                            </span>
+                          )}
+                          {isAI && msg.partialRecovered && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-400/35 text-[10px] font-semibold text-amber-200 shrink-0">
+                              Partial Recovered
                             </span>
                           )}
                           {hasGeotagContext && (
@@ -3493,11 +3545,76 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       </div>
                     ) : (
                       <div className="space-y-2">
-                        <MarkdownRenderer
-                          content={msg.content || (msg.isStreaming ? '...' : '')}
-                          rtl={isRtlLanguage(msg.detectedLanguage, msg.content)}
-                          highlightQuery={trimmedSearch}
-                        />
+                        {msg.content && msg.content.trim().length > 0 ? (
+                          <MarkdownRenderer
+                            content={msg.content}
+                            rtl={isRtlLanguage(msg.detectedLanguage, msg.content)}
+                            highlightQuery={trimmedSearch}
+                          />
+                        ) : msg.isStreaming || msg.status === 'pending' || msg.status === 'generating' ? (
+                          <p className="text-xs text-purple-200/80 italic">
+                            {msg.status === 'pending' ? 'Preparing request...' : 'Waiting for response...'}
+                          </p>
+                        ) : (
+                          <div className="rounded-xl border border-amber-400/35 bg-amber-950/35 px-3 py-2 text-xs text-amber-100 space-y-1">
+                            <p className="font-semibold">
+                              {msg.status === 'cancelled' || msg.status === 'stopped'
+                                ? 'Generation cancelled — No response received.'
+                                : msg.status === 'interrupted'
+                                ? 'Generation interrupted — No response received.'
+                                : 'No response received.'}
+                            </p>
+                            {(msg.failureReason || msg.errorMessage) && (
+                              <p className="text-amber-200/85">
+                                {msg.failureReason || msg.errorMessage}
+                              </p>
+                            )}
+                          </div>
+                        )}
+                        {msg.content?.trim() && (msg.partialRecovered || msg.status === 'interrupted' || msg.status === 'cancelled' || (msg.status === 'failed' && msg.isError)) && (
+                          <div className="rounded-xl border border-amber-400/35 bg-amber-950/30 px-3 py-2 text-xs text-amber-100 space-y-0.5">
+                            <p className="font-semibold">
+                              {msg.status === 'cancelled' || msg.status === 'stopped'
+                                ? 'Partial response preserved before cancellation.'
+                                : msg.status === 'interrupted'
+                                ? 'Partial response preserved before interruption.'
+                                : 'Partial response preserved before failure.'}
+                            </p>
+                            {(msg.failureReason || msg.errorMessage) && (
+                              <p className="text-amber-200/85">
+                                {msg.failureReason || msg.errorMessage}
+                              </p>
+                            )}
+                          </div>
+                        )}
+                        {(msg.status === 'save_failed' || msg.persistenceStatus === 'save_failed') && (
+                          <div className="rounded-xl border border-orange-400/40 bg-orange-950/35 px-3 py-2 text-xs text-orange-100 flex flex-wrap items-center justify-between gap-2">
+                            <div className="space-y-0.5">
+                              <p className="font-semibold">Response generated, but cloud database save failed.</p>
+                              <p className="text-orange-200/85">
+                                {msg.persistenceError || 'Saved locally on this device. Retry saving to sync to Firestore.'}
+                              </p>
+                            </div>
+                            {onRetryPersistMessage && (
+                              <button
+                                type="button"
+                                disabled={retryingPersistId === msg.id}
+                                onClick={async () => {
+                                  setRetryingPersistId(msg.id);
+                                  try {
+                                    await onRetryPersistMessage(msg.id);
+                                  } finally {
+                                    setRetryingPersistId(null);
+                                  }
+                                }}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-orange-500/25 hover:bg-orange-500/35 border border-orange-300/45 text-orange-100 text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                              >
+                                <RefreshCw className={`w-3 h-3 ${retryingPersistId === msg.id ? 'animate-spin' : ''}`} />
+                                <span>{retryingPersistId === msg.id ? 'Saving...' : 'Retry Save'}</span>
+                              </button>
+                            )}
+                          </div>
+                        )}
                         {msg.isStreaming && (
                           <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-purple-300 animate-pulse">
                             <span className="w-1.5 h-1.5 rounded-full bg-purple-400" />
@@ -3508,8 +3625,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     )
                   )}
 
-                  {/* Compact Actionable Error Controls for Failed Requests */}
-                  {!isUser && msg.isError && (
+                  {/* Compact Actionable Error Controls for Failed / Interrupted / Cancelled Requests */}
+                  {!isUser && (msg.isError || msg.status === 'failed' || msg.status === 'interrupted' || msg.status === 'cancelled') && (
                     <div className="pt-2 border-t border-amber-400/20 flex flex-wrap items-center gap-2">
                       <button
                         type="button"

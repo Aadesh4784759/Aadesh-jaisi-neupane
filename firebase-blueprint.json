@@ -387,6 +387,16 @@
           "type": "boolean",
           "description": "Whether message originated via voice"
         },
+        "requestId": {
+          "type": "string",
+          "description": "Unique client request ID linking user prompt and AI response",
+          "maxLength": 128
+        },
+        "syncStatus": {
+          "type": "string",
+          "description": "Synchronization status of the prompt/record to Firestore",
+          "enum": ["pending", "synced", "failed"]
+        },
         "isError": {
           "type": "boolean",
           "description": "Whether this AI message represents a failed generation/error state"
@@ -399,7 +409,41 @@
         "status": {
           "type": "string",
           "description": "Lifecycle status of the message",
-          "enum": ["pending", "streaming", "completed", "failed", "stopped"]
+          "enum": ["pending", "generating", "streaming", "completed", "failed", "interrupted", "cancelled", "stopped", "save_failed"]
+        },
+        "persistenceStatus": {
+          "type": "string",
+          "description": "Database persistence confirmation state",
+          "enum": ["pending", "checkpointed", "persisted", "save_failed"]
+        },
+        "persistenceError": {
+          "type": "string",
+          "description": "Sanitized database persistence failure message",
+          "maxLength": 500
+        },
+        "failureReason": {
+          "type": "string",
+          "description": "Sanitized reason for generation failure, timeout, cancellation, or interruption",
+          "maxLength": 1000
+        },
+        "partialRecovered": {
+          "type": "boolean",
+          "description": "Whether partial streamed AI content was preserved after failure or interruption"
+        },
+        "checkpointedAt": {
+          "type": "string",
+          "description": "ISO timestamp of most recent streaming checkpoint",
+          "maxLength": 50
+        },
+        "completedAt": {
+          "type": "string",
+          "description": "ISO timestamp when response was finalized and confirmed persisted",
+          "maxLength": 50
+        },
+        "voiceStatus": {
+          "type": "string",
+          "description": "Voice request processing state",
+          "enum": ["recorded", "transcribing", "transcribed", "processing", "completed", "failed"]
         },
         "latencyMs": {
           "type": "number",
@@ -413,6 +457,11 @@
           "type": "string",
           "description": "Original provider that triggered failover",
           "enum": ["gemini", "groq", "openrouter", "cloudflare"]
+        },
+        "fallbackFromModel": {
+          "type": "string",
+          "description": "Original model identifier replaced during fallback",
+          "maxLength": 120
         },
         "provider": {
           "type": "string",
@@ -504,6 +553,31 @@
         "durationSeconds": {
           "type": "number",
           "description": "Estimated audio recording duration in seconds"
+        },
+        "requestType": {
+          "type": "string",
+          "description": "Voice operation mode",
+          "enum": ["voice_chat", "stt", "tts", "translator"]
+        },
+        "status": {
+          "type": "string",
+          "description": "Voice processing status",
+          "enum": ["processing", "completed", "failed"]
+        },
+        "provider": {
+          "type": "string",
+          "description": "Voice processing provider",
+          "maxLength": 40
+        },
+        "modelUsed": {
+          "type": "string",
+          "description": "Voice processing model identifier",
+          "maxLength": 120
+        },
+        "errorMessage": {
+          "type": "string",
+          "description": "Sanitized failure reason if voice processing failed",
+          "maxLength": 500
         },
         "timestamp": {
           "type": "string",

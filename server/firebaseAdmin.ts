@@ -627,6 +627,33 @@ export async function getMergedOwnerUserDetail(rawUid: string): Promise<{
     updatedAt?: string;
     lastAiProviderUsed?: AIProviderId | null;
   }>;
+  generatedImages: Array<{
+    id: string;
+    prompt: string;
+    revisedPrompt?: string;
+    style?: string;
+    aspectRatio?: string;
+    resolution?: string;
+    provider?: AIProviderId;
+    mode?: string;
+    modelName?: string;
+    mimeType?: string;
+    storageLocation?: string;
+    latencyMs?: number;
+    createdAt?: string;
+  }>;
+  voiceHistory: Array<{
+    id: string;
+    transcript: string;
+    language: string;
+    durationSeconds: number;
+    requestType?: string;
+    status?: string;
+    provider?: string;
+    modelUsed?: string;
+    errorMessage?: string;
+    timestamp?: string;
+  }>;
   analyticsEvents: Array<{
     id: string;
     eventType: string;
@@ -650,11 +677,27 @@ export async function getMergedOwnerUserDetail(rawUid: string): Promise<{
     }
   }
 
-  const [userDoc, convSnap, analyticsSnap, auditSnap] = await Promise.all([
+  const [userDoc, convSnap, analyticsSnap, auditSnap, genImgSnap, voiceHistSnap] = await Promise.all([
     db.collection('users').doc(uid).get(),
     db.collection('users').doc(uid).collection('conversations').orderBy('updatedAt', 'desc').limit(50).get(),
     db.collection('usage_analytics').where('userId', '==', uid).limit(100).get(),
     db.collection('owner_audit_logs').where('targetUid', '==', uid).limit(100).get(),
+    db
+      .collection('users')
+      .doc(uid)
+      .collection('generatedImages')
+      .orderBy('createdAt', 'desc')
+      .limit(50)
+      .get()
+      .catch(() => db.collection('users').doc(uid).collection('generatedImages').limit(50).get().catch(() => null)),
+    db
+      .collection('users')
+      .doc(uid)
+      .collection('voiceHistory')
+      .orderBy('timestamp', 'desc')
+      .limit(50)
+      .get()
+      .catch(() => db.collection('users').doc(uid).collection('voiceHistory').limit(50).get().catch(() => null)),
   ]);
 
   const fsData = userDoc.exists ? userDoc.data() || null : null;
@@ -690,6 +733,49 @@ export async function getMergedOwnerUserDetail(rawUid: string): Promise<{
     };
   });
 
+  const generatedImages = genImgSnap
+    ? genImgSnap.docs
+        .map((d) => {
+          const data = d.data() || {};
+          return {
+            id: String(data.id || d.id),
+            prompt: String(data.prompt || ''),
+            revisedPrompt: typeof data.revisedPrompt === 'string' ? data.revisedPrompt : undefined,
+            style: typeof data.style === 'string' ? data.style : undefined,
+            aspectRatio: typeof data.aspectRatio === 'string' ? data.aspectRatio : undefined,
+            resolution: typeof data.resolution === 'string' ? data.resolution : undefined,
+            provider: data.provider ? normalizeAIProviderId(data.provider) : undefined,
+            mode: typeof data.mode === 'string' ? data.mode : undefined,
+            modelName: typeof data.modelName === 'string' ? data.modelName : undefined,
+            mimeType: typeof data.mimeType === 'string' ? data.mimeType : undefined,
+            storageLocation: typeof data.storageLocation === 'string' ? data.storageLocation : undefined,
+            latencyMs: typeof data.latencyMs === 'number' ? data.latencyMs : undefined,
+            createdAt: safeIso(data.createdAt) || undefined,
+          };
+        })
+        .sort((a, b) => (Date.parse(b.createdAt || '') || 0) - (Date.parse(a.createdAt || '') || 0))
+    : [];
+
+  const voiceHistory = voiceHistSnap
+    ? voiceHistSnap.docs
+        .map((d) => {
+          const data = d.data() || {};
+          return {
+            id: String(data.id || d.id),
+            transcript: String(data.transcript || ''),
+            language: String(data.language || 'en'),
+            durationSeconds: typeof data.durationSeconds === 'number' ? data.durationSeconds : 0,
+            requestType: typeof data.requestType === 'string' ? data.requestType : undefined,
+            status: typeof data.status === 'string' ? data.status : undefined,
+            provider: typeof data.provider === 'string' ? data.provider : undefined,
+            modelUsed: typeof data.modelUsed === 'string' ? data.modelUsed : undefined,
+            errorMessage: typeof data.errorMessage === 'string' ? data.errorMessage : undefined,
+            timestamp: safeIso(data.timestamp) || undefined,
+          };
+        })
+        .sort((a, b) => (Date.parse(b.timestamp || '') || 0) - (Date.parse(a.timestamp || '') || 0))
+    : [];
+
   const auditLogs: OwnerAuditLogRecord[] = auditSnap.docs
     .map((d) => d.data() as OwnerAuditLogRecord)
     .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
@@ -720,6 +806,8 @@ export async function getMergedOwnerUserDetail(rawUid: string): Promise<{
   return {
     user,
     conversations,
+    generatedImages,
+    voiceHistory,
     analyticsEvents,
     auditLogs,
     timeline,
@@ -921,6 +1009,7 @@ export async function listOwnerUserConversations(rawUid: string) {
 
 export interface NormalizedInspectedMessage {
   id: string;
+  requestId?: string;
   role: 'user' | 'model' | 'participant' | 'system';
   senderName?: string;
   content: string;
@@ -932,11 +1021,29 @@ export interface NormalizedInspectedMessage {
   videoUrl?: string;
   attachmentName?: string;
   isVoice?: boolean;
+  voiceStatus?: 'processing' | 'completed' | 'failed';
   isError?: boolean;
   errorMessage?: string;
-  status?: 'pending' | 'streaming' | 'completed' | 'failed' | 'stopped';
+  failureReason?: string;
+  status?:
+    | 'pending'
+    | 'generating'
+    | 'streaming'
+    | 'completed'
+    | 'failed'
+    | 'interrupted'
+    | 'cancelled'
+    | 'stopped'
+    | 'save_failed';
+  syncStatus?: 'pending' | 'synced' | 'failed';
+  persistenceStatus?: 'pending' | 'checkpointed' | 'persisted' | 'save_failed';
+  persistenceError?: string;
+  partialRecovered?: boolean;
+  checkpointedAt?: string;
+  completedAt?: string;
   failoverOccurred?: boolean;
   fallbackFromProvider?: ReturnType<typeof normalizeAIProviderId>;
+  fallbackFromModel?: string;
   latencyMs?: number;
   timestamp: string;
   isGeneratedImage?: boolean;
@@ -945,6 +1052,18 @@ export interface NormalizedInspectedMessage {
   imageStyle?: string;
   generatedAt?: string;
 }
+
+const ALLOWED_INSPECTED_STATUSES = new Set([
+  'pending',
+  'generating',
+  'streaming',
+  'completed',
+  'failed',
+  'interrupted',
+  'cancelled',
+  'stopped',
+  'save_failed',
+]);
 
 export function normalizeAndOrderInspectedMessages(
   rawDocs: Array<{ id: string; data: Record<string, any> }>
@@ -963,15 +1082,37 @@ export function normalizeAndOrderInspectedMessages(
         ? 'system'
         : 'model';
     const rawStatus = typeof data.status === 'string' ? data.status : undefined;
+    // Do NOT fabricate 'completed' when historical records omit status
     const validStatus =
-      rawStatus && ['pending', 'streaming', 'completed', 'failed', 'stopped'].includes(rawStatus)
+      rawStatus && ALLOWED_INSPECTED_STATUSES.has(rawStatus)
         ? (rawStatus as NormalizedInspectedMessage['status'])
         : data.isError
         ? 'failed'
-        : 'completed';
+        : undefined;
+
+    const rawSyncStatus = typeof data.syncStatus === 'string' ? data.syncStatus : undefined;
+    const validSyncStatus =
+      rawSyncStatus && ['pending', 'synced', 'failed'].includes(rawSyncStatus)
+        ? (rawSyncStatus as NormalizedInspectedMessage['syncStatus'])
+        : undefined;
+
+    const rawPersistStatus =
+      typeof data.persistenceStatus === 'string' ? data.persistenceStatus : undefined;
+    const validPersistStatus =
+      rawPersistStatus &&
+      ['pending', 'checkpointed', 'persisted', 'save_failed'].includes(rawPersistStatus)
+        ? (rawPersistStatus as NormalizedInspectedMessage['persistenceStatus'])
+        : undefined;
+
+    const rawVoiceStatus = typeof data.voiceStatus === 'string' ? data.voiceStatus : undefined;
+    const validVoiceStatus =
+      rawVoiceStatus && ['processing', 'completed', 'failed'].includes(rawVoiceStatus)
+        ? (rawVoiceStatus as NormalizedInspectedMessage['voiceStatus'])
+        : undefined;
 
     byId.set(id, {
       id,
+      requestId: typeof data.requestId === 'string' ? data.requestId : undefined,
       role,
       senderName: typeof data.senderName === 'string' ? data.senderName : undefined,
       content: String(data.content || ''),
@@ -984,14 +1125,26 @@ export function normalizeAndOrderInspectedMessages(
       videoUrl: typeof data.videoUrl === 'string' ? data.videoUrl : undefined,
       attachmentName: typeof data.attachmentName === 'string' ? data.attachmentName : undefined,
       isVoice: typeof data.isVoice === 'boolean' ? data.isVoice : undefined,
+      voiceStatus: validVoiceStatus,
       isError: typeof data.isError === 'boolean' ? data.isError : undefined,
       errorMessage: typeof data.errorMessage === 'string' ? data.errorMessage : undefined,
+      failureReason: typeof data.failureReason === 'string' ? data.failureReason : undefined,
       status: validStatus,
+      syncStatus: validSyncStatus,
+      persistenceStatus: validPersistStatus,
+      persistenceError:
+        typeof data.persistenceError === 'string' ? data.persistenceError : undefined,
+      partialRecovered:
+        typeof data.partialRecovered === 'boolean' ? data.partialRecovered : undefined,
+      checkpointedAt: safeIso(data.checkpointedAt) || undefined,
+      completedAt: safeIso(data.completedAt) || undefined,
       failoverOccurred:
         typeof data.failoverOccurred === 'boolean' ? data.failoverOccurred : undefined,
       fallbackFromProvider: data.fallbackFromProvider
         ? normalizeAIProviderId(data.fallbackFromProvider)
         : undefined,
+      fallbackFromModel:
+        typeof data.fallbackFromModel === 'string' ? data.fallbackFromModel : undefined,
       latencyMs: typeof data.latencyMs === 'number' ? data.latencyMs : undefined,
       timestamp: safeIso(data.timestamp, new Date(0).toISOString()),
       isGeneratedImage:
@@ -999,7 +1152,7 @@ export function normalizeAndOrderInspectedMessages(
       imagePrompt: typeof data.imagePrompt === 'string' ? data.imagePrompt : undefined,
       imageAspectRatio: typeof data.imageAspectRatio === 'string' ? data.imageAspectRatio : undefined,
       imageStyle: typeof data.imageStyle === 'string' ? data.imageStyle : undefined,
-      generatedAt: typeof data.generatedAt === 'string' ? data.generatedAt : undefined,
+      generatedAt: safeIso(data.generatedAt) || undefined,
     });
   }
 
@@ -1118,6 +1271,7 @@ export async function inspectUserConversationMessagesAudit(params: {
       userEmail: userEmail || undefined,
       userId: uid,
       conversationId: convId,
+      conversationTitle: typeof convData?.title === 'string' ? convData.title : 'Untitled Conversation',
       supportConsent: storedConsent
         ? {
             granted: Boolean(storedConsent.granted),
@@ -1160,14 +1314,23 @@ export async function inspectUserConversationMessagesAudit(params: {
       messageCount: number;
       updatedAt?: string;
     }> = [];
+    const seen = new Set<string>();
 
-    if (cleanEmail) {
+    const pushResult = (row: (typeof results)[number]) => {
+      const key = `${row.userId}::${row.id}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      results.push(row);
+    };
+
+    if (cleanEmail && cleanEmail.includes('@')) {
       const userSnap = await db.collection('users').where('email', '==', cleanEmail).limit(5).get();
       for (const uDoc of userSnap.docs) {
         const uData = uDoc.data();
         const convs = await listOwnerUserConversations(uDoc.id);
         for (const c of convs) {
-          results.push({
+          if (cleanConvId && !c.id.toLowerCase().includes(cleanConvId.toLowerCase())) continue;
+          pushResult({
             id: c.id,
             userId: uDoc.id,
             userEmail: String(uData.email || cleanEmail),
@@ -1179,15 +1342,20 @@ export async function inspectUserConversationMessagesAudit(params: {
           });
         }
       }
-      return results.slice(0, safeLimit);
+      if (results.length > 0) {
+        return results.slice(0, safeLimit);
+      }
     }
 
     const recentUsersSnap = await db
       .collection('users')
       .orderBy('lastActiveAt', 'desc')
-      .limit(25)
+      .limit(150)
       .get()
-      .catch(() => db.collection('users').limit(25).get());
+      .catch(() => db.collection('users').limit(150).get());
+
+    const emailTerm = cleanEmail || cleanQuery;
+    const convTerm = (cleanConvId || cleanQuery).toLowerCase();
 
     for (const uDoc of recentUsersSnap.docs) {
       if (results.length >= safeLimit) break;
@@ -1195,15 +1363,40 @@ export async function inspectUserConversationMessagesAudit(params: {
       const uEmail = String(uData.email || '').toLowerCase();
       const uName = String(uData.displayName || uData.name || 'User');
       const userMatches =
-        !cleanQuery || uEmail.includes(cleanQuery) || uName.toLowerCase().includes(cleanQuery);
+        (!cleanEmail && !cleanQuery) ||
+        (Boolean(emailTerm) && (uEmail.includes(emailTerm) || uName.toLowerCase().includes(emailTerm)));
 
       try {
+        // Direct exact conversation doc lookup when searching by conversation ID
+        if (convTerm && /^[a-zA-Z0-9._:-]+$/.test(convTerm) && !convTerm.includes('@')) {
+          const exactConvSnap = await db
+            .collection('users')
+            .doc(uDoc.id)
+            .collection('conversations')
+            .doc(cleanConvId || String(params.query || '').trim())
+            .get()
+            .catch(() => null);
+          if (exactConvSnap?.exists) {
+            const cData = exactConvSnap.data() || {};
+            pushResult({
+              id: String(cData.id || exactConvSnap.id),
+              userId: uDoc.id,
+              userEmail: uEmail,
+              userName: uName,
+              title: String(cData.title || 'Untitled Conversation'),
+              language: String(cData.language || 'en'),
+              messageCount: Number(cData.messageCount || 0) || 0,
+              updatedAt: safeIso(cData.updatedAt),
+            });
+          }
+        }
+
         const convSnap = await db
           .collection('users')
           .doc(uDoc.id)
           .collection('conversations')
           .orderBy('updatedAt', 'desc')
-          .limit(10)
+          .limit(20)
           .get();
 
         for (const cDoc of convSnap.docs) {
@@ -1211,7 +1404,10 @@ export async function inspectUserConversationMessagesAudit(params: {
           const cid = String(cData.id || cDoc.id);
           const title = String(cData.title || 'Untitled Conversation');
 
-          if (cleanConvId && cid !== cleanConvId && !cid.toLowerCase().includes(cleanConvId.toLowerCase())) {
+          if (cleanConvId && !cid.toLowerCase().includes(cleanConvId.toLowerCase())) {
+            continue;
+          }
+          if (cleanEmail && !uEmail.includes(cleanEmail)) {
             continue;
           }
           if (
@@ -1223,7 +1419,7 @@ export async function inspectUserConversationMessagesAudit(params: {
             continue;
           }
 
-          results.push({
+          pushResult({
             id: cid,
             userId: uDoc.id,
             userEmail: uEmail,

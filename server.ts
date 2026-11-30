@@ -66,6 +66,7 @@ import {
   atomicReserveAndExecuteQuota,
   checkAndRecordIdempotency,
   getDailyQuotaStatus,
+  resolveQuotaStore,
 } from './server/aiQuotaService';
 import {
   assessServerVoiceCapabilities,
@@ -544,6 +545,15 @@ export function validateChatPayloadBounds(body: any): { ok: true } | { ok: false
     }
     if (body.messages.length > 120) {
       return { ok: false, error: 'Conversation history slice exceeds maximum limit.' };
+    }
+  }
+  if (body.requestId !== undefined) {
+    if (typeof body.requestId !== 'string') {
+      return { ok: false, error: 'requestId must be a string.' };
+    }
+    const cleanReqId = body.requestId.trim();
+    if (cleanReqId.length > 128 || (cleanReqId.length > 0 && !/^[a-zA-Z0-9._:-]+$/.test(cleanReqId))) {
+      return { ok: false, error: 'Invalid requestId format.' };
     }
   }
   return { ok: true };
@@ -2720,6 +2730,69 @@ app.post('/api/chat', requireAuthenticatedUser, async (req: Request, res: Respon
     return;
   }
 
+  const authUser = (req as Request & { authUser?: AuthenticatedFirebaseUser }).authUser;
+  const rawRequestId = typeof req.body?.requestId === 'string' ? req.body.requestId.trim() : '';
+  const cleanRequestId = rawRequestId.length >= 4 ? rawRequestId.replace(/[^a-zA-Z0-9._:-]/g, '_').slice(0, 96) : '';
+  const idempotencyDocId = cleanRequestId
+    ? `${String(authUser?.uid || 'anon').replace(/[^a-zA-Z0-9_-]/g, '_')}_chat_${cleanRequestId}`
+    : '';
+  let idempotencyAcquired = false;
+
+  if (idempotencyDocId) {
+    try {
+      const lock = await resolveQuotaStore().acquireIdempotency({
+        docId: idempotencyDocId,
+        uid: String(authUser?.uid || 'anon'),
+        key: cleanRequestId,
+        scope: 'chat',
+      });
+      if (lock.state === 'completed' && lock.result && typeof lock.result === 'object') {
+        res.json({
+          ...(lock.result as Record<string, any>),
+          requestId: cleanRequestId,
+          idempotentReplay: true,
+        });
+        return;
+      }
+      if (lock.state === 'pending') {
+        res.status(409).json({
+          ok: false,
+          code: 'DUPLICATE_REQUEST_IN_PROGRESS',
+          error: 'Duplicate request is already in progress. Please wait for it to finish.',
+          requestId: cleanRequestId,
+          retryable: true,
+        });
+        return;
+      }
+      idempotencyAcquired = true;
+    } catch {
+      // Non-fatal if idempotency store is unavailable
+    }
+  }
+
+  const sendChatSuccess = async (payload: Record<string, any>) => {
+    const finalPayload = {
+      ...payload,
+      ...(cleanRequestId ? { requestId: cleanRequestId } : {}),
+    };
+    if (idempotencyAcquired && idempotencyDocId) {
+      await resolveQuotaStore()
+        .completeIdempotency({ docId: idempotencyDocId, result: finalPayload })
+        .catch(() => {});
+      idempotencyAcquired = false;
+    }
+    res.json(finalPayload);
+  };
+
+  const releaseChatIdempotency = async (reason: string) => {
+    if (idempotencyAcquired && idempotencyDocId) {
+      idempotencyAcquired = false;
+      await resolveQuotaStore()
+        .failIdempotency({ docId: idempotencyDocId, error: reason })
+        .catch(() => {});
+    }
+  };
+
   try {
     const {
       messages = [],
@@ -2820,6 +2893,7 @@ Tone requirement: ${personaInstruction}${memoryBlock}`;
 
     if (orderedCandidates.length === 0) {
       const meta = AI_PROVIDER_METADATA[requestedProvider];
+      await releaseChatIdempotency(`${meta.name} not configured`);
       res.status(400).json({
         error: `${meta.name} is not configured on the server. Set ${meta.envVarName} in environment variables.`,
         provider: requestedProvider,
@@ -2924,7 +2998,7 @@ Return valid JSON matching this schema:
             parsed = extractJsonText(cfResult.text);
           } catch {}
 
-          res.json({
+          await sendChatSuccess({
             reply: parsed.reply || cfResult.text,
             translation: shouldGenerateTranslation ? (parsed.translation || '') : '',
             detectedLanguage: parsed.detectedLanguage || effectiveResponseLang,
@@ -3078,7 +3152,7 @@ Return valid JSON matching this schema:
             parsed = extractJsonText(rawText);
           } catch {}
 
-          res.json({
+          await sendChatSuccess({
             reply: parsed.reply || rawText,
             translation: shouldGenerateTranslation ? (parsed.translation || '') : '',
             detectedLanguage: parsed.detectedLanguage || effectiveResponseLang,
@@ -3344,7 +3418,7 @@ Return valid JSON matching this schema:
           } catch {}
         }
 
-        res.json({
+        await sendChatSuccess({
           reply: parsed.reply || rawText,
           translation: shouldGenerateTranslation ? (parsed.translation || '') : '',
           detectedLanguage: parsed.detectedLanguage || effectiveResponseLang,
@@ -3426,6 +3500,7 @@ Return valid JSON matching this schema:
       }
     }
 
+    await releaseChatIdempotency('ALL_PROVIDERS_UNAVAILABLE');
     res.status(429).json({
       error: 'All configured AI providers are temporarily unavailable due to rate limits or high demand. Please try again shortly.',
       code: 'ALL_PROVIDERS_UNAVAILABLE',
@@ -3437,6 +3512,7 @@ Return valid JSON matching this schema:
     return;
   } catch (err: any) {
     const safeError = sanitizeErrorMessage(err);
+    await releaseChatIdempotency(safeError);
     recordServerError('/api/chat', safeError);
     console.error(`Error in /api/chat (${requestedProvider}):`, safeError);
     const classified = classifyProviderError(
@@ -3474,6 +3550,90 @@ app.post('/api/chat/stream', requireAuthenticatedUser, async (req: Request, res:
     res.status(400).json({ ok: false, code: 'INVALID_INPUT', error: payloadCheck.error, provider: requestedProvider });
     return;
   }
+
+  const streamAuthUser = (req as Request & { authUser?: AuthenticatedFirebaseUser }).authUser;
+  const rawStreamRequestId = typeof req.body?.requestId === 'string' ? req.body.requestId.trim() : '';
+  const cleanStreamRequestId =
+    rawStreamRequestId.length >= 4
+      ? rawStreamRequestId.replace(/[^a-zA-Z0-9._:-]/g, '_').slice(0, 96)
+      : '';
+  const streamIdempotencyDocId = cleanStreamRequestId
+    ? `${String(streamAuthUser?.uid || 'anon').replace(/[^a-zA-Z0-9_-]/g, '_')}_chat_stream_${cleanStreamRequestId}`
+    : '';
+  let streamIdempotencyAcquired = false;
+
+  if (streamIdempotencyDocId) {
+    try {
+      const lock = await resolveQuotaStore().acquireIdempotency({
+        docId: streamIdempotencyDocId,
+        uid: String(streamAuthUser?.uid || 'anon'),
+        key: cleanStreamRequestId,
+        scope: 'chat_stream',
+      });
+      if (lock.state === 'pending') {
+        res.status(409).json({
+          ok: false,
+          code: 'DUPLICATE_REQUEST_IN_PROGRESS',
+          error: 'Duplicate stream request is already in progress. Please wait for it to finish.',
+          requestId: cleanStreamRequestId,
+          retryable: true,
+        });
+        return;
+      }
+      if (lock.state === 'completed' && lock.result && typeof lock.result === 'object') {
+        const cached = lock.result as Record<string, any>;
+        res.setHeader('Content-Type', 'text/event-stream');
+        res.setHeader('Cache-Control', 'no-cache, no-transform');
+        res.setHeader('Connection', 'keep-alive');
+        res.setHeader('X-Accel-Buffering', 'no');
+        res.flushHeaders?.();
+        if (typeof cached.reply === 'string' && cached.reply.length > 0) {
+          res.write(`data: ${JSON.stringify({ chunk: cached.reply })}\n\n`);
+        }
+        res.write(
+          `data: ${JSON.stringify({
+            done: true,
+            idempotentReplay: true,
+            requestId: cleanStreamRequestId,
+            modelUsed: cached.modelUsed,
+            provider: cached.provider || requestedProvider,
+            status: 'completed',
+          })}\n\n`
+        );
+        res.end();
+        return;
+      }
+      streamIdempotencyAcquired = true;
+    } catch {
+      // Non-fatal if idempotency store is unavailable
+    }
+  }
+
+  let streamedReplyBuffer = '';
+  const completeStreamIdempotency = async (meta: { provider: AIProviderId; modelUsed?: string }) => {
+    if (streamIdempotencyAcquired && streamIdempotencyDocId) {
+      streamIdempotencyAcquired = false;
+      await resolveQuotaStore()
+        .completeIdempotency({
+          docId: streamIdempotencyDocId,
+          result: {
+            reply: streamedReplyBuffer,
+            provider: meta.provider,
+            modelUsed: meta.modelUsed,
+            requestId: cleanStreamRequestId,
+          },
+        })
+        .catch(() => {});
+    }
+  };
+  const releaseStreamIdempotency = async (reason: string) => {
+    if (streamIdempotencyAcquired && streamIdempotencyDocId) {
+      streamIdempotencyAcquired = false;
+      await resolveQuotaStore()
+        .failIdempotency({ docId: streamIdempotencyDocId, error: reason })
+        .catch(() => {});
+    }
+  };
 
   try {
     const {
@@ -3555,6 +3715,7 @@ Tone: ${personaInstruction}${memoryBlock}`;
 
     if (orderedCandidates.length === 0) {
       const meta = AI_PROVIDER_METADATA[requestedProvider];
+      await releaseStreamIdempotency(`${meta.name} not configured`);
       res.status(400).json({
         error: `${meta.name} is not configured on the server. Set ${meta.envVarName} in environment variables.`,
         provider: requestedProvider,
@@ -3645,6 +3806,7 @@ Tone: ${personaInstruction}${memoryBlock}`;
                 );
               }
               totalStreamedChars += chunk.length;
+              streamedReplyBuffer += chunk;
               res.write(`data: ${JSON.stringify({ chunk })}\n\n`);
             },
             isAborted: () => clientAborted,
@@ -3652,6 +3814,7 @@ Tone: ${personaInstruction}${memoryBlock}`;
           attemptedModel = modelUsed;
 
           if (clientAborted) {
+            await releaseStreamIdempotency('Client aborted stream');
             if (res.headersSent) res.end();
             return;
           }
@@ -3682,12 +3845,14 @@ Tone: ${personaInstruction}${memoryBlock}`;
             });
           }
 
+          await completeStreamIdempotency({ provider: 'cloudflare', modelUsed });
           ensureSseHeaders();
           res.write(
             `data: ${JSON.stringify({
               done: true,
               modelUsed,
               provider: 'cloudflare',
+              ...(cleanStreamRequestId ? { requestId: cleanStreamRequestId } : {}),
               capability: streamCapabilityConfig.capability,
               generatedAt: new Date().toISOString(),
               status: 'completed',
@@ -3704,6 +3869,7 @@ Tone: ${personaInstruction}${memoryBlock}`;
           return;
         } catch (cfStreamErr: any) {
           if (clientAborted) {
+            await releaseStreamIdempotency('Client aborted stream');
             if (res.headersSent) res.end();
             return;
           }
@@ -3804,12 +3970,14 @@ Tone: ${personaInstruction}${memoryBlock}`;
                 );
               }
               totalStreamedChars += chunk.length;
+              streamedReplyBuffer += chunk;
               res.write(`data: ${JSON.stringify({ chunk })}\n\n`);
             },
             isAborted: () => clientAborted,
           });
 
           if (clientAborted) {
+            await releaseStreamIdempotency('Client aborted stream');
             if (res.headersSent) res.end();
             return;
           }
@@ -3841,12 +4009,14 @@ Tone: ${personaInstruction}${memoryBlock}`;
             });
           }
 
+          await completeStreamIdempotency({ provider: activeProviderToTry, modelUsed });
           ensureSseHeaders();
           res.write(
             `data: ${JSON.stringify({
               done: true,
               modelUsed,
               provider: activeProviderToTry,
+              ...(cleanStreamRequestId ? { requestId: cleanStreamRequestId } : {}),
               capability: streamCapabilityConfig.capability,
               generatedAt: new Date().toISOString(),
               status: 'completed',
@@ -3863,6 +4033,7 @@ Tone: ${personaInstruction}${memoryBlock}`;
           return;
         } catch (err: any) {
           if (clientAborted) {
+            await releaseStreamIdempotency('Client aborted stream');
             if (res.headersSent) res.end();
             return;
           }
@@ -4012,6 +4183,7 @@ Tone: ${personaInstruction}${memoryBlock}`;
               );
             }
             totalStreamedChars += text.length;
+            streamedReplyBuffer += text;
             res.write(`data: ${JSON.stringify({ chunk: text })}\n\n`);
           }
         }
@@ -4050,6 +4222,7 @@ Tone: ${personaInstruction}${memoryBlock}`;
           }
         } catch (err: any) {
           if (clientAborted) {
+            await releaseStreamIdempotency('Client aborted stream');
             if (res.headersSent) res.end();
             return;
           }
@@ -4064,6 +4237,7 @@ Tone: ${personaInstruction}${memoryBlock}`;
         }
 
         if (clientAborted) {
+          await releaseStreamIdempotency('Client aborted stream');
           if (res.headersSent) res.end();
           return;
         }
@@ -4095,12 +4269,14 @@ Tone: ${personaInstruction}${memoryBlock}`;
           });
         }
 
+        await completeStreamIdempotency({ provider: 'gemini', modelUsed: usedModel });
         ensureSseHeaders();
         res.write(
           `data: ${JSON.stringify({
             done: true,
             modelUsed: usedModel,
             provider: 'gemini',
+            ...(cleanStreamRequestId ? { requestId: cleanStreamRequestId } : {}),
             capability: streamCapabilityConfig.capability,
             generatedAt: new Date().toISOString(),
             status: 'completed',
@@ -4162,6 +4338,7 @@ Tone: ${personaInstruction}${memoryBlock}`;
       }
     }
 
+    await releaseStreamIdempotency('ALL_PROVIDERS_UNAVAILABLE');
     res.status(429).json({
       error: 'All configured AI providers are temporarily unavailable due to rate limits or high demand. Please try again shortly.',
       code: 'ALL_PROVIDERS_UNAVAILABLE',
@@ -4170,6 +4347,7 @@ Tone: ${personaInstruction}${memoryBlock}`;
     return;
   } catch (err: any) {
     const safeError = sanitizeErrorMessage(err);
+    await releaseStreamIdempotency(safeError);
     recordServerError('/api/chat/stream', safeError);
     const classified = classifyProviderError(
       requestedProvider,
@@ -5367,6 +5545,10 @@ app.get(
         hasMore: result.hasMore,
         nextCursor: result.nextCursor,
         consentVerified: result.consentVerified,
+        userEmail: result.userEmail,
+        userId: result.userId,
+        conversationId: result.conversationId,
+        conversationTitle: result.conversationTitle,
         supportConsent: result.supportConsent,
         auditLog: result.auditLog,
         timestamp: new Date().toISOString(),

@@ -31,7 +31,8 @@ import {
   voiceAssistant,
   VoicePlaybackState,
 } from '../utils/speech';
-import { getAuthHeaders } from '../utils/firebase';
+import { auth, getAuthHeaders, saveVoiceHistoryEntryToFirestore } from '../utils/firebase';
+import { addVoiceHistoryEntry } from '../utils/storage';
 import { buildApiUrl } from '../utils/apiConfig';
 
 export type VoiceToolId =
@@ -316,6 +317,36 @@ export const VoicePage: React.FC<VoicePageProps> = ({
     });
   };
 
+  const persistVoiceActivity = (params: {
+    transcript: string;
+    language: string;
+    durationSeconds?: number;
+    requestType: 'voice_chat' | 'stt' | 'tts' | 'translator';
+    status: 'processing' | 'completed' | 'failed';
+    provider?: string;
+    modelUsed?: string;
+    errorMessage?: string;
+  }) => {
+    const uid = auth?.currentUser?.uid || undefined;
+    const entry = addVoiceHistoryEntry(
+      {
+        transcript: params.transcript,
+        language: params.language,
+        durationSeconds:
+          params.durationSeconds ?? Math.max(1, Math.round(params.transcript.split(/\s+/).length / 2.5)),
+        requestType: params.requestType,
+        status: params.status,
+        provider: params.provider,
+        modelUsed: params.modelUsed,
+        errorMessage: params.errorMessage,
+      },
+      uid
+    );
+    if (uid) {
+      void saveVoiceHistoryEntryToFirestore(uid, entry).catch(() => {});
+    }
+  };
+
   const handleSpokenResult = async (spokenText: string) => {
     const clean = spokenText.trim();
     if (!clean || inFlightRef.current) return;
@@ -323,6 +354,14 @@ export const VoicePage: React.FC<VoicePageProps> = ({
 
     if (mode === 'stt') {
       setSttTranscript((prev) => (prev ? `${prev} ${clean}` : clean));
+      persistVoiceActivity({
+        transcript: clean,
+        language: sourceLang,
+        requestType: 'stt',
+        status: 'completed',
+        provider: 'browser-speech',
+        modelUsed: 'Web SpeechRecognition',
+      });
       return;
     }
 
@@ -364,9 +403,29 @@ export const VoicePage: React.FC<VoicePageProps> = ({
           }),
         });
         const data = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(data.error || `Translation failed (${res.status})`);
+        if (!res.ok) {
+          const msg = data.error || `Translation failed (${res.status})`;
+          persistVoiceActivity({
+            transcript: clean,
+            language: `${sourceLang}->${targetLang}`,
+            requestType: 'translator',
+            status: 'failed',
+            provider: activeProvider,
+            modelUsed: activeModel,
+            errorMessage: msg,
+          });
+          throw new Error(msg);
+        }
         const translated = data.translatedText || clean;
         setTranslatedOutput(translated);
+        persistVoiceActivity({
+          transcript: clean,
+          language: `${sourceLang}->${targetLang}`,
+          requestType: 'translator',
+          status: 'completed',
+          provider: data.provider || activeProvider,
+          modelUsed: data.modelUsed || activeModel,
+        });
 
         const aiTurn: VoiceTurn = {
           id: `v-t-${Date.now()}`,
@@ -495,6 +554,14 @@ export const VoicePage: React.FC<VoicePageProps> = ({
         setErrorMsg('Enter text below to convert to spoken audio.');
         return;
       }
+      persistVoiceActivity({
+        transcript: content,
+        language: sourceLang,
+        requestType: 'tts',
+        status: 'completed',
+        provider: settings.voiceProvider || 'auto',
+        modelUsed: geminiVoice || settings.voiceName || 'Kore',
+      });
       speakTextWithConfig(content, sourceLangObj.speechCode);
       return;
     }
@@ -577,6 +644,14 @@ export const VoicePage: React.FC<VoicePageProps> = ({
             if (!res.ok) throw new Error(data.error || `Audio transcription failed (${res.status})`);
             const text = String(data.transcript || '').trim();
             if (!text) throw new Error('No speech was detected in the recorded audio.');
+            persistVoiceActivity({
+              transcript: text,
+              language: sourceLang,
+              requestType: 'stt',
+              status: 'completed',
+              provider: data.provider || 'gemini',
+              modelUsed: data.modelUsed || 'gemini-2.5-flash',
+            });
             if (activeToolRef.current === 'stt') {
               setSttTranscript((prev) => (prev ? `${prev} ${text}` : text));
             } else {
@@ -584,7 +659,16 @@ export const VoicePage: React.FC<VoicePageProps> = ({
               await handleSpokenResult(text);
             }
           } catch (err: any) {
-            setErrorMsg(err?.message || 'Unable to transcribe recorded audio.');
+            const msg = err?.message || 'Unable to transcribe recorded audio.';
+            persistVoiceActivity({
+              transcript: '[Audio recording]',
+              language: sourceLang,
+              requestType: 'stt',
+              status: 'failed',
+              provider: 'gemini',
+              errorMessage: msg,
+            });
+            setErrorMsg(msg);
           } finally {
             setIsProcessing(false);
           }
@@ -650,10 +734,25 @@ export const VoicePage: React.FC<VoicePageProps> = ({
         modelUsed: data.modelUsed || 'gemini-2.5-flash-preview-tts',
         latencyMs: data.latencyMs,
       });
+      persistVoiceActivity({
+        transcript: clean,
+        language: sourceLang,
+        requestType: 'tts',
+        status: 'completed',
+        provider: data.provider || 'gemini',
+        modelUsed: data.modelUsed || 'gemini-2.5-flash-preview-tts',
+      });
     } catch (err: any) {
-      setErrorMsg(
-        `${err?.message || 'Gemini TTS failed.'} Tip: Click "Play via Browser TTS" to listen immediately.`
-      );
+      const msg = `${err?.message || 'Gemini TTS failed.'} Tip: Click "Play via Browser TTS" to listen immediately.`;
+      persistVoiceActivity({
+        transcript: clean,
+        language: sourceLang,
+        requestType: 'tts',
+        status: 'failed',
+        provider: 'gemini',
+        errorMessage: String(err?.message || 'Gemini TTS failed').slice(0, 480),
+      });
+      setErrorMsg(msg);
     } finally {
       setIsProcessing(false);
     }
