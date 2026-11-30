@@ -72,6 +72,11 @@ interface OwnerConversationMessage {
   attachmentName?: string;
   imageUrl?: string;
   videoUrl?: string;
+  isGeneratedImage?: boolean;
+  imagePrompt?: string;
+  imageAspectRatio?: string;
+  imageStyle?: string;
+  generatedAt?: string;
 }
 
 interface OwnerUserDetailResponse {

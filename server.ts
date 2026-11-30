@@ -44,6 +44,7 @@ import {
   listMergedOwnerUsers,
   listOwnerAuditLogs,
   listOwnerUserConversations,
+  searchOwnerConversationsAcrossUsers,
 } from './server/firebaseAdmin';
 import {
   callCloudflareChatCompletion,
@@ -5383,6 +5384,41 @@ app.get(
         res.status(400).json({ ok: false, code: 'VALIDATION_ERROR', error: err.message });
         return;
       }
+      const classified = classifyFirebaseAdminError(err);
+      res.status(classified.status).json({
+        ok: false,
+        code: classified.code,
+        error: classified.message,
+      });
+    }
+  }
+);
+
+app.get(
+  '/api/admin/owner/conversations/search',
+  requireAadeshAdmin,
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      const query = typeof req.query.query === 'string' ? req.query.query : undefined;
+      const userEmail = typeof req.query.userEmail === 'string' ? req.query.userEmail : undefined;
+      const convId = typeof req.query.convId === 'string' ? req.query.convId : undefined;
+      const limit = req.query.limit ? Number(req.query.limit) : 30;
+
+      const conversations = await searchOwnerConversationsAcrossUsers({
+        query,
+        userEmail,
+        convId,
+        limit,
+      });
+
+      res.json({
+        ok: true,
+        authorized: true,
+        conversations,
+        total: conversations.length,
+        timestamp: new Date().toISOString(),
+      });
+    } catch (err: any) {
       const classified = classifyFirebaseAdminError(err);
       res.status(classified.status).json({
         ok: false,

@@ -939,6 +939,11 @@ export interface NormalizedInspectedMessage {
   fallbackFromProvider?: ReturnType<typeof normalizeAIProviderId>;
   latencyMs?: number;
   timestamp: string;
+  isGeneratedImage?: boolean;
+  imagePrompt?: string;
+  imageAspectRatio?: string;
+  imageStyle?: string;
+  generatedAt?: string;
 }
 
 export function normalizeAndOrderInspectedMessages(
@@ -989,6 +994,12 @@ export function normalizeAndOrderInspectedMessages(
         : undefined,
       latencyMs: typeof data.latencyMs === 'number' ? data.latencyMs : undefined,
       timestamp: safeIso(data.timestamp, new Date(0).toISOString()),
+      isGeneratedImage:
+        typeof data.isGeneratedImage === 'boolean' ? data.isGeneratedImage : Boolean(data.imagePrompt),
+      imagePrompt: typeof data.imagePrompt === 'string' ? data.imagePrompt : undefined,
+      imageAspectRatio: typeof data.imageAspectRatio === 'string' ? data.imageAspectRatio : undefined,
+      imageStyle: typeof data.imageStyle === 'string' ? data.imageStyle : undefined,
+      generatedAt: typeof data.generatedAt === 'string' ? data.generatedAt : undefined,
     });
   }
 
@@ -1085,23 +1096,151 @@ export async function inspectUserConversationMessagesAudit(params: {
     },
   });
 
-  return {
-    messages,
-    totalCount,
-    returnedCount: messages.length,
-    hasMore,
-    nextCursor,
-    consentVerified: true,
-    supportConsent: storedConsent
-      ? {
-          granted: Boolean(storedConsent.granted),
-          grantedAt: safeIso(storedConsent.grantedAt) || undefined,
-          scope: typeof storedConsent.scope === 'string' ? storedConsent.scope : undefined,
+    let userEmail = typeof convData?.userEmail === 'string' ? convData.userEmail : '';
+    if (!userEmail) {
+      try {
+        const uDoc = await db.collection('users').doc(uid).get();
+        if (uDoc.exists) {
+          userEmail = String(uDoc.data()?.email || '');
         }
-      : { granted: true, scope: 'owner_confirmed_support' },
-    auditLog,
-  };
-}
+      } catch {
+        // ignore
+      }
+    }
+
+    return {
+      messages,
+      totalCount,
+      returnedCount: messages.length,
+      hasMore,
+      nextCursor,
+      consentVerified: true,
+      userEmail: userEmail || undefined,
+      userId: uid,
+      conversationId: convId,
+      supportConsent: storedConsent
+        ? {
+            granted: Boolean(storedConsent.granted),
+            grantedAt: safeIso(storedConsent.grantedAt) || undefined,
+            scope: typeof storedConsent.scope === 'string' ? storedConsent.scope : undefined,
+          }
+        : { granted: true, scope: 'owner_confirmed_support' },
+      auditLog,
+    };
+  }
+
+  export async function searchOwnerConversationsAcrossUsers(params: {
+    query?: string;
+    userEmail?: string;
+    convId?: string;
+    limit?: number;
+  }): Promise<Array<{
+    id: string;
+    userId: string;
+    userEmail: string;
+    userName: string;
+    title: string;
+    language: string;
+    messageCount: number;
+    updatedAt?: string;
+  }>> {
+    const db = await getAdminDbService();
+    const safeLimit = Math.min(100, Math.max(1, Number(params.limit || 30) || 30));
+    const cleanQuery = String(params.query || '').trim().toLowerCase();
+    const cleanEmail = String(params.userEmail || '').trim().toLowerCase();
+    const cleanConvId = String(params.convId || '').trim();
+
+    const results: Array<{
+      id: string;
+      userId: string;
+      userEmail: string;
+      userName: string;
+      title: string;
+      language: string;
+      messageCount: number;
+      updatedAt?: string;
+    }> = [];
+
+    if (cleanEmail) {
+      const userSnap = await db.collection('users').where('email', '==', cleanEmail).limit(5).get();
+      for (const uDoc of userSnap.docs) {
+        const uData = uDoc.data();
+        const convs = await listOwnerUserConversations(uDoc.id);
+        for (const c of convs) {
+          results.push({
+            id: c.id,
+            userId: uDoc.id,
+            userEmail: String(uData.email || cleanEmail),
+            userName: String(uData.displayName || uData.name || 'User'),
+            title: c.title,
+            language: c.language,
+            messageCount: c.messageCount,
+            updatedAt: c.updatedAt,
+          });
+        }
+      }
+      return results.slice(0, safeLimit);
+    }
+
+    const recentUsersSnap = await db
+      .collection('users')
+      .orderBy('lastActiveAt', 'desc')
+      .limit(25)
+      .get()
+      .catch(() => db.collection('users').limit(25).get());
+
+    for (const uDoc of recentUsersSnap.docs) {
+      if (results.length >= safeLimit) break;
+      const uData = uDoc.data();
+      const uEmail = String(uData.email || '').toLowerCase();
+      const uName = String(uData.displayName || uData.name || 'User');
+      const userMatches =
+        !cleanQuery || uEmail.includes(cleanQuery) || uName.toLowerCase().includes(cleanQuery);
+
+      try {
+        const convSnap = await db
+          .collection('users')
+          .doc(uDoc.id)
+          .collection('conversations')
+          .orderBy('updatedAt', 'desc')
+          .limit(10)
+          .get();
+
+        for (const cDoc of convSnap.docs) {
+          const cData = cDoc.data();
+          const cid = String(cData.id || cDoc.id);
+          const title = String(cData.title || 'Untitled Conversation');
+
+          if (cleanConvId && cid !== cleanConvId && !cid.toLowerCase().includes(cleanConvId.toLowerCase())) {
+            continue;
+          }
+          if (
+            cleanQuery &&
+            !userMatches &&
+            !cid.toLowerCase().includes(cleanQuery) &&
+            !title.toLowerCase().includes(cleanQuery)
+          ) {
+            continue;
+          }
+
+          results.push({
+            id: cid,
+            userId: uDoc.id,
+            userEmail: uEmail,
+            userName: uName,
+            title,
+            language: String(cData.language || 'en'),
+            messageCount: Number(cData.messageCount || 0) || 0,
+            updatedAt: safeIso(cData.updatedAt),
+          });
+        }
+      } catch {
+        // continue
+      }
+    }
+
+    return results.slice(0, safeLimit);
+  }
 
 export async function listOwnerAuditLogs(filters?: {
   targetUid?: string;

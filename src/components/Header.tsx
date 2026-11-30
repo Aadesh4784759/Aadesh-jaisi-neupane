@@ -553,6 +553,20 @@ export const Header: React.FC<HeaderProps> = ({
               <span>{currentFlag}</span>
               <span className="uppercase">{currentLangCode}</span>
             </button>
+
+            {/* Quick-Access Owner Button (Strictly for aadeshjaisi6@gmail.com) */}
+            {isOwnerAdmin && onOpenAdmin && (
+              <button
+                type="button"
+                onClick={onOpenAdmin}
+                title="Platform Owner Dashboard (aadeshjaisi6@gmail.com)"
+                aria-label="Open Owner Admin Dashboard"
+                className="min-h-[20px] px-2 py-0.5 rounded-lg border border-amber-400/60 bg-gradient-to-r from-amber-950/90 to-yellow-950/80 hover:from-amber-900 hover:to-yellow-900 text-[10px] font-extrabold text-amber-200 flex items-center gap-1 cursor-pointer transition-all shadow-[0_0_12px_rgba(245,158,11,0.3)] shrink-0 hover:scale-[1.03]"
+              >
+                <ShieldCheck className="w-2.5 h-2.5 text-amber-400 shrink-0" />
+                <span className="uppercase tracking-tight">Owner</span>
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -781,8 +795,13 @@ export const Header: React.FC<HeaderProps> = ({
 
             {/* Full Display Name + Country Flag & Name */}
             <div className="flex flex-col items-start min-w-0 leading-tight">
-              <span className="text-xs sm:text-sm font-extrabold text-white group-hover:text-purple-200 transition-colors truncate max-w-[85px] sm:max-w-[145px]">
-                {displayName}
+              <span className="flex items-center gap-1 text-xs sm:text-sm font-extrabold text-white group-hover:text-purple-200 transition-colors truncate max-w-[95px] sm:max-w-[155px]">
+                <span className="truncate">{displayName}</span>
+                {isOwnerAdmin && (
+                  <span className="px-1 py-0.2 rounded-full bg-amber-500/25 border border-amber-400/50 text-[8.5px] font-black text-amber-300 uppercase tracking-wider shrink-0">
+                    👑 Owner
+                  </span>
+                )}
               </span>
               <span className="inline-flex items-center gap-1 text-[10px] sm:text-[10.5px] text-purple-200/80 font-medium truncate max-w-[85px] sm:max-w-[145px]">
                 <span aria-hidden="true">{flagEmoji}</span>

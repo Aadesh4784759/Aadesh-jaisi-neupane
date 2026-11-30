@@ -7,6 +7,7 @@ import {
   Mic,
   LayoutGrid,
   Settings,
+  ShieldCheck,
 } from 'lucide-react';
 import type { AppTab, BottomNavTab } from '../types';
 
@@ -14,9 +15,10 @@ export type { AppTab, BottomNavTab };
 
 interface NavigationDockProps {
   activeTab: AppTab;
-  onSelectTab: (tab: BottomNavTab) => void;
+  onSelectTab: (tab: BottomNavTab | 'admin') => void;
   onLogoClick?: () => void;
   isKeyboardOpen?: boolean;
+  isOwnerAdmin?: boolean;
 }
 
 const PRIMARY_NAV_ITEMS: Array<{
@@ -38,6 +40,7 @@ export const NavigationDock: React.FC<NavigationDockProps> = ({
   onSelectTab,
   onLogoClick,
   isKeyboardOpen = false,
+  isOwnerAdmin = false,
 }) => {
   const prefersReducedMotion = useReducedMotion();
 
@@ -45,15 +48,30 @@ export const NavigationDock: React.FC<NavigationDockProps> = ({
     return null;
   }
 
+  const navItems = isOwnerAdmin
+    ? [
+        ...PRIMARY_NAV_ITEMS,
+        {
+          id: 'admin' as const,
+          label: 'Owner',
+          description: 'Platform Owner Control Panel (aadeshjaisi6@gmail.com)',
+          icon: ShieldCheck,
+        },
+      ]
+    : PRIMARY_NAV_ITEMS;
+
   return (
     <div className="fixed bottom-[max(0.55rem,env(safe-area-inset-bottom))] inset-x-0 z-40 px-2 sm:px-4 pointer-events-none flex justify-center">
       <nav
         aria-label="Primary Bottom Navigation"
-        className="pointer-events-auto w-full max-w-2xl glass-nav rounded-[1.75rem] p-1 sm:p-1.5 border border-purple-400/35 shadow-[0_14px_40px_rgba(7,4,18,0.75),0_0_24px_rgba(59,130,246,0.22)] grid grid-cols-6 gap-0.5 sm:gap-1.5"
+        className={`pointer-events-auto w-full max-w-2xl glass-nav rounded-[1.75rem] p-1 sm:p-1.5 border border-purple-400/35 shadow-[0_14px_40px_rgba(7,4,18,0.75),0_0_24px_rgba(59,130,246,0.22)] grid ${
+          isOwnerAdmin ? 'grid-cols-7' : 'grid-cols-6'
+        } gap-0.5 sm:gap-1.5`}
       >
-        {PRIMARY_NAV_ITEMS.map((item) => {
+        {navItems.map((item) => {
           const Icon = item.icon;
           const isActive = activeTab === item.id;
+          const isOwnerTab = item.id === 'admin';
 
           return (
             <button
@@ -73,16 +91,28 @@ export const NavigationDock: React.FC<NavigationDockProps> = ({
                 <motion.span
                   layoutId={prefersReducedMotion ? undefined : 'bottom-nav-active-pill'}
                   transition={{ type: 'spring', stiffness: 420, damping: 32 }}
-                  className="absolute inset-0 rounded-2xl bg-gradient-to-br from-indigo-600/85 via-purple-600/80 to-sky-500/75 border border-sky-300/45 shadow-[0_4px_18px_rgba(59,130,246,0.45)]"
+                  className={`absolute inset-0 rounded-2xl ${
+                    isOwnerTab
+                      ? 'bg-gradient-to-br from-amber-600/90 via-orange-600/80 to-yellow-500/75 border border-amber-300/60 shadow-[0_4px_18px_rgba(245,158,11,0.5)]'
+                      : 'bg-gradient-to-br from-indigo-600/85 via-purple-600/80 to-sky-500/75 border border-sky-300/45 shadow-[0_4px_18px_rgba(59,130,246,0.45)]'
+                  }`}
                   aria-hidden="true"
                 />
               )}
               <Icon
                 className={`relative z-10 w-[17px] h-[17px] sm:w-[19px] sm:h-[19px] transition-transform duration-200 ${
-                  isActive ? 'text-white scale-105' : 'text-purple-300/75'
+                  isActive
+                    ? 'text-white scale-105'
+                    : isOwnerTab
+                    ? 'text-amber-300/90 hover:text-amber-200'
+                    : 'text-purple-300/75'
                 }`}
               />
-              <span className="relative z-10 text-[9.5px] sm:text-[11px] font-semibold tracking-tight whitespace-nowrap leading-none">
+              <span
+                className={`relative z-10 text-[9.5px] sm:text-[11px] font-semibold tracking-tight whitespace-nowrap leading-none ${
+                  isOwnerTab && !isActive ? 'text-amber-200/90' : ''
+                }`}
+              >
                 {item.label}
               </span>
             </button>

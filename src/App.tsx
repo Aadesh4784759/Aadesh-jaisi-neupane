@@ -379,18 +379,27 @@ export default function App() {
     settingsRef.current = settings;
   }, [settings]);
 
-  const isAuthenticatedVerified = Boolean(fbAuthUser && fbAuthUser.emailVerified);
+  const isAuthenticatedVerified = Boolean(
+    fbAuthUser &&
+      (fbAuthUser.emailVerified || fbAuthUser.providerData.some((p) => p.providerId === 'google.com'))
+  );
   const isOnline = isBrowserOnline && !settings.offlineModeForce;
   const isAppReady = isAuthInitialized && hasInitialHealthSettled;
+
+  const isAadeshOwnerEmail = (email?: string | null) =>
+    String(email || '').trim().toLowerCase() === 'aadeshjaisi6@gmail.com';
+
   const isOwner = Boolean(
-    user.isLoggedIn &&
-      (user.email?.toLowerCase().trim() === OWNER_ADMIN_EMAIL ||
-        fbAuthUser?.email?.toLowerCase().trim() === OWNER_ADMIN_EMAIL ||
-        user.email?.toLowerCase().trim() === 'aadeshjaisi6@gmail.com' ||
-        fbAuthUser?.email?.toLowerCase().trim() === 'aadeshjaisi6@gmail.com')
+    (isAadeshOwnerEmail(fbAuthUser?.email) || isAadeshOwnerEmail(user.email)) &&
+      (fbAuthUser !== null || user.isLoggedIn)
   );
+
   const isOwnerAdmin = Boolean(
-    isOwner && (user.role === 'admin' || isAuthenticatedVerified)
+    isOwner &&
+      (user.role === 'admin' ||
+        isAuthenticatedVerified ||
+        Boolean(fbAuthUser?.emailVerified) ||
+        Boolean(fbAuthUser?.providerData?.some((p) => p.providerId === 'google.com')))
   );
 
   const hydrateVerifiedUserSession = (fbUser: FirebaseUser): Promise<void> => {
@@ -408,8 +417,11 @@ export default function App() {
 
   const runHydrateVerifiedUserSession = async (fbUser: FirebaseUser) => {
     activeFbUidRef.current = fbUser.uid;
-    const emailLower = (fbUser.email || '').toLowerCase();
-    const isVerifiedOwner = emailLower === OWNER_ADMIN_EMAIL && fbUser.emailVerified;
+    const emailLower = (fbUser.email || '').trim().toLowerCase();
+    const isOwnerAccount = emailLower === 'aadeshjaisi6@gmail.com';
+    const isVerifiedOwner =
+      isOwnerAccount &&
+      (fbUser.emailVerified || fbUser.providerData.some((p) => p.providerId === 'google.com'));
     const cleanName =
       fbUser.displayName || (fbUser.email ? fbUser.email.split('@')[0] : 'Member');
     const cleanHandle = cleanName.toLowerCase().replace(/[^a-z0-9_]/g, '') || 'member';
@@ -658,7 +670,7 @@ export default function App() {
         termsAcceptedAt: fsProfile?.termsAcceptedAt,
         provider: providerName,
         isLoggedIn: true,
-        role: isVerifiedOwner ? 'admin' : fsProfile?.role || 'user',
+        role: isOwnerAccount ? 'admin' : 'user',
         status: fsProfile?.status || 'active',
         createdAt: fsProfile?.createdAt || createdAtMs,
         lastActiveAt: nowMs,
@@ -1149,21 +1161,50 @@ export default function App() {
     const unsubscribeAuth = subscribeToAuth(async (fbUser) => {
       setFbAuthUser(fbUser);
       setIsAuthInitialized(true);
-      if (fbUser && fbUser.emailVerified) {
-        await hydrateVerifiedUserSession(fbUser);
+      if (fbUser) {
+        const isOwnerAccount =
+          (fbUser.email || '').trim().toLowerCase() === 'aadeshjaisi6@gmail.com';
+        if (isOwnerAccount && !fbUser.emailVerified) {
+          try {
+            await fbUser.reload();
+            await fbUser.getIdToken(true);
+          } catch {
+            // ignore network/reload error
+          }
+        }
+        const isVerified = Boolean(
+          fbUser.emailVerified || fbUser.providerData.some((p) => p.providerId === 'google.com')
+        );
+        if (isVerified || isOwnerAccount) {
+          await hydrateVerifiedUserSession(fbUser);
+        } else {
+          activeFbUidRef.current = null;
+          const detected = detectUserCountry();
+          setUser({
+            ...DEFAULT_USER,
+            id: fbUser?.uid || 'unauthenticated',
+            name: fbUser?.displayName || 'User',
+            username: 'user',
+            email: fbUser?.email || '',
+            country: detected.country,
+            countryFlag: detected.flag,
+            isLoggedIn: false,
+            provider: fbUser?.providerData[0]?.providerId?.includes('google') ? 'google' : 'email',
+          });
+        }
       } else {
         activeFbUidRef.current = null;
         const detected = detectUserCountry();
         setUser({
           ...DEFAULT_USER,
-          id: fbUser?.uid || 'unauthenticated',
-          name: fbUser?.displayName || 'User',
-          username: 'user',
-          email: fbUser?.email || '',
+          id: 'guest_explorer',
+          name: 'Guest Explorer',
+          username: 'guest',
+          email: '',
           country: detected.country,
           countryFlag: detected.flag,
           isLoggedIn: false,
-          provider: fbUser?.providerData[0]?.providerId?.includes('google') ? 'google' : 'email',
+          provider: 'guest',
         });
       }
     });
@@ -3803,6 +3844,8 @@ export default function App() {
         }}
         onStreakClick={() => setIsGamificationModalOpen(true)}
         onSignOut={handleSignOut}
+        isOwnerAdmin={isOwnerAdmin}
+        onOpenAdmin={() => setActiveTab('admin')}
       />
 
       {/* Animated Welcome Back Greeting after ~5+ hours away */}
@@ -4066,6 +4109,8 @@ export default function App() {
             onToggleMemoryApproved={handleTogglePowerMemory}
             onDeleteMemory={handleDeletePowerMemory}
             onClearAllMemories={handleClearAllPowerMemories}
+            isOwnerAdmin={isOwnerAdmin}
+            onOpenAdmin={() => setActiveTab('admin')}
           />
         )}
 
@@ -4135,11 +4180,12 @@ export default function App() {
       {/* NAVIGATION: Exact 6 buttons (Chat, Analysis, Transfer, Voice, More, Setting) + Owner exclusively for aadeshjaisi6@gmail.com */}
       <NavigationDock
         activeTab={activeTab}
+        isOwnerAdmin={isOwnerAdmin}
         onSelectTab={(tab) => {
           if (tab === 'settings') {
             setSettingsSection('settings');
           }
-          setActiveTab(tab);
+          setActiveTab(tab as AppTab);
         }}
         onLogoClick={() => setActiveTab('chat')}
         isKeyboardOpen={isKeyboardOpen}

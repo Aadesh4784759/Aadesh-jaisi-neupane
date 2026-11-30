@@ -706,6 +706,40 @@ export const MoreView: React.FC<MoreViewProps> = ({
             </p>
           </div>
 
+          {/* Dedicated Owner Admin Console Card (Exclusively for aadeshjaisi6@gmail.com) */}
+          {isOwnerAdmin && onOpenAdmin && (
+            <section className="space-y-3">
+              <h2 className="text-xs font-bold uppercase tracking-wider text-amber-300/90 px-1 flex items-center gap-1.5">
+                <ShieldCheck className="w-3.5 h-3.5 text-amber-400" />
+                <span>Platform Owner Administration</span>
+              </h2>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                <button
+                  type="button"
+                  onClick={onOpenAdmin}
+                  className="v2-neu-card glass-card-hover rounded-2xl p-4 border border-amber-400/40 hover:border-amber-300 bg-gradient-to-br from-amber-950/40 to-yellow-950/30 flex flex-col justify-between gap-3 text-left cursor-pointer min-h-[128px] group transition-all shadow-[0_0_20px_rgba(245,158,11,0.15)]"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <span className="w-10 h-10 rounded-xl border border-amber-400/50 bg-amber-500/20 text-amber-300 flex items-center justify-center shrink-0 transition-transform group-hover:scale-105">
+                      <ShieldCheck className="w-5 h-5 text-amber-400" />
+                    </span>
+                    <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-200 border border-amber-400/30">
+                      👑 Owner
+                    </span>
+                  </div>
+                  <div className="space-y-1">
+                    <div className="text-sm font-bold text-amber-200 group-hover:text-amber-100 transition-colors">
+                      Owner Admin Console
+                    </div>
+                    <p className="text-xs text-amber-200/70 leading-relaxed">
+                      Control center for aadeshjaisi6@gmail.com: conversation inspection, user profiles, streaks, and diagnostics.
+                    </p>
+                  </div>
+                </button>
+              </div>
+            </section>
+          )}
+
           {categoryOrder.map((groupName) => {
             const items = TOOL_ITEMS.filter((item) => item.category === groupName);
             return (
