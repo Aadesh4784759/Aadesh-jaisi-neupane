@@ -22,6 +22,8 @@ import {
   Flame,
   History,
   FileText,
+  Mic,
+  Sparkles,
 } from 'lucide-react';
 import {
   AdminConversationSummary,
@@ -125,7 +127,9 @@ type AdminTabId =
   | 'timeline'
   | 'audit'
   | 'failover'
-  | 'backup';
+  | 'backup'
+  | 'voiceHistory'
+  | 'imageLogs';
 
 const OWNER_TABS: Array<{ id: AdminTabId; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'overview', label: 'Overview', icon: Activity },
@@ -135,6 +139,8 @@ const OWNER_TABS: Array<{ id: AdminTabId; label: string; icon: React.ComponentTy
   { id: 'messages', label: 'Conversation Inspection', icon: MessageSquare },
   { id: 'timeline', label: 'User Timeline', icon: History },
   { id: 'audit', label: 'Security & Audit Logs', icon: FileText },
+  { id: 'voiceHistory', label: 'Voice History', icon: Mic },
+  { id: 'imageLogs', label: 'Image Generation Logs', icon: Sparkles },
   { id: 'failover', label: 'Failover Activity', icon: Zap },
   { id: 'backup', label: 'Backup & Restore', icon: HardDriveDownload },
 ];
@@ -738,7 +744,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         activeTab === 'streaks' ||
         activeTab === 'messages' ||
         activeTab === 'timeline' ||
-        activeTab === 'audit') && (
+        activeTab === 'audit' ||
+        activeTab === 'voiceHistory' ||
+        activeTab === 'imageLogs') && (
         <OwnerControlPanel
           section={activeTab as OwnerControlSection}
           users={ownerUsers}

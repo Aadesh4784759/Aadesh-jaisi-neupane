@@ -21,6 +21,8 @@ import {
   ShieldAlert,
   ShieldCheck,
   Users,
+  Mic,
+  Sparkles,
 } from 'lucide-react';
 import { buildApiUrl } from '../utils/apiConfig';
 import {
@@ -32,6 +34,7 @@ import {
   updateOwnerUserProfileInFirestore,
   updateOwnerUserStreakInFirestore,
 } from '../utils/firebase';
+import { voiceAssistant } from '../utils/speech';
 import {
   formatOwnerTimestamps,
   isAdminSdkFallbackCondition,
@@ -50,7 +53,9 @@ export type OwnerControlSection =
   | 'streaks'
   | 'messages'
   | 'timeline'
-  | 'audit';
+  | 'audit'
+  | 'voiceHistory'
+  | 'imageLogs';
 
 interface OwnerConversationSummary {
   id: string;
@@ -122,6 +127,7 @@ interface OwnerGeneratedImageRecord {
   modelName?: string;
   mimeType?: string;
   storageLocation?: string;
+  imageUrl?: string;
   latencyMs?: number;
   createdAt?: string;
 }
@@ -2193,13 +2199,14 @@ export const OwnerControlPanel: React.FC<OwnerControlPanelProps> = ({
                 No synced image-generation records for this user.
               </div>
             ) : (
-              <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+              <div className="space-y-3 max-h-72 overflow-y-auto pr-1">
                 {generatedImages.map((img) => {
                   const ts = formatOwnerTimestamps(img.createdAt, activeUser?.timezone);
+                  const previewUrl = img.imageUrl || img.storageLocation;
                   return (
                     <div
                       key={img.id}
-                      className="p-3 rounded-xl v2-neu-inset border border-white/10 space-y-1"
+                      className="p-3 rounded-xl v2-neu-inset border border-white/10 space-y-2"
                     >
                       <div className="flex items-center justify-between gap-2 text-[10px]">
                         <span className="font-semibold text-purple-200 uppercase">
@@ -2210,13 +2217,26 @@ export const OwnerControlPanel: React.FC<OwnerControlPanelProps> = ({
                         </span>
                         <span className="text-gray-400 tabular-nums">{ts.local}</span>
                       </div>
-                      <p className="text-gray-100">{img.prompt || 'Not recorded'}</p>
+                      <p className="text-gray-100 font-medium">Prompt: {img.prompt || 'Not recorded'}</p>
                       <div className="text-[10px] text-gray-400 flex flex-wrap gap-x-3">
                         <span>Style: {img.style || 'Not recorded'}</span>
                         <span>Ratio: {img.aspectRatio || 'Not recorded'}</span>
                         <span>Mode: {img.mode || 'Not recorded'}</span>
-                        <span>Storage: {img.storageLocation || 'Not recorded'}</span>
                       </div>
+                      {previewUrl ? (
+                        <div className="space-y-1 pt-1">
+                          <div className="text-[10px] text-sky-300 font-semibold">Generated Image Preview:</div>
+                          <img
+                            src={previewUrl}
+                            alt={img.prompt || 'Generated image preview'}
+                            className="max-h-48 rounded-xl border border-white/20 object-cover w-full"
+                          />
+                        </div>
+                      ) : (
+                        <div className="text-[10px] text-amber-300 italic">
+                          Storage reference / URL pending or not recorded.
+                        </div>
+                      )}
                     </div>
                   );
                 })}
@@ -2236,13 +2256,13 @@ export const OwnerControlPanel: React.FC<OwnerControlPanelProps> = ({
                 No synced voice request records for this user.
               </div>
             ) : (
-              <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+              <div className="space-y-3 max-h-72 overflow-y-auto pr-1">
                 {voiceHistory.map((vh) => {
                   const ts = formatOwnerTimestamps(vh.timestamp, activeUser?.timezone);
                   return (
                     <div
                       key={vh.id}
-                      className="p-3 rounded-xl v2-neu-inset border border-white/10 space-y-1"
+                      className="p-3 rounded-xl v2-neu-inset border border-white/10 space-y-2"
                     >
                       <div className="flex items-center justify-between gap-2 text-[10px]">
                         <div className="flex items-center gap-1.5 flex-wrap">
@@ -2263,15 +2283,31 @@ export const OwnerControlPanel: React.FC<OwnerControlPanelProps> = ({
                         </div>
                         <span className="text-gray-400 tabular-nums">{ts.local}</span>
                       </div>
-                      <p className="text-gray-100">{vh.transcript || 'Not recorded'}</p>
-                      <div className="text-[10px] text-gray-400 flex flex-wrap gap-x-3">
-                        <span>Lang: {vh.language || 'Not recorded'}</span>
-                        <span>Provider: {vh.provider || 'Not recorded'}</span>
-                        <span>Model: {vh.modelUsed || 'Not recorded'}</span>
-                        <span>Duration: {vh.durationSeconds}s</span>
+                      <div className="space-y-1">
+                        <div className="text-[10px] text-gray-400">User Voice Transcription / Request:</div>
+                        <p className="text-gray-100 font-medium">{vh.transcript || 'Not recorded'}</p>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 pt-1 flex-wrap">
+                        <div className="text-[10px] text-gray-400 flex flex-wrap gap-x-3">
+                          <span>Lang: {vh.language || 'Not recorded'}</span>
+                          <span>Provider: {vh.provider || 'Not recorded'}</span>
+                          <span>Model: {vh.modelUsed || 'Not recorded'}</span>
+                          <span>Duration: {vh.durationSeconds}s</span>
+                        </div>
+                        {vh.transcript && (
+                          <button
+                            type="button"
+                            onClick={() => voiceAssistant.speak(vh.transcript, vh.language || 'en')}
+                            className="px-2.5 py-1 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 text-sky-200 text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <span>🔊 Listen Voice</span>
+                          </button>
+                        )}
                       </div>
                       {vh.errorMessage && (
-                        <div className="text-[10px] text-rose-300">Error: {vh.errorMessage}</div>
+                        <div className="text-[10px] text-rose-300 bg-rose-950/40 border border-rose-500/40 rounded-lg p-1.5">
+                          Error: {vh.errorMessage}
+                        </div>
                       )}
                     </div>
                   );
@@ -2353,6 +2389,211 @@ export const OwnerControlPanel: React.FC<OwnerControlPanelProps> = ({
                       <div className="text-sky-200 font-semibold">{fmt.local}</div>
                       <div className="text-[10px] text-gray-400">{fmt.utc}</div>
                     </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  // ---------------- VOICE HISTORY TAB ----------------
+  if (section === 'voiceHistory') {
+    const allVoiceRecords = useMemo(() => {
+      const records: Array<OwnerVoiceHistoryRecord & { userEmail?: string; userName?: string }> = [];
+      if (detailData?.voiceHistory) {
+        for (const vh of detailData.voiceHistory) {
+          records.push({
+            ...vh,
+            userEmail: detailData.user?.email || selectedUser?.email,
+            userName: detailData.user?.displayName || selectedUser?.displayName,
+          });
+        }
+      }
+      return records;
+    }, [detailData, selectedUser]);
+
+    return (
+      <div className="space-y-4">
+        {renderUserPickerHeader(
+          'Voice History & Requests',
+          'Dedicated inspectable log of all user voice inputs, transcriptions, language tags, playback status, and audio references across users.'
+        )}
+        <div className="v2-neu-card rounded-3xl p-5 border border-sky-500/30 space-y-4 text-xs">
+          <div className="flex items-center justify-between border-b border-white/10 pb-3">
+            <div className="font-bold text-white flex items-center gap-2">
+              <span className="w-3 h-3 rounded-full bg-sky-400 animate-pulse"></span>
+              <span>Synced Voice Records ({allVoiceRecords.length})</span>
+            </div>
+            <button
+              type="button"
+              onClick={onRefreshAll}
+              className="px-3 py-1.5 rounded-xl v2-neu-inset border border-white/10 text-sky-200 hover:border-sky-400 cursor-pointer"
+            >
+              Refresh Voice Logs
+            </button>
+          </div>
+
+          {allVoiceRecords.length === 0 ? (
+            <div className="py-12 text-center text-gray-400 italic">
+              No synced voice history records found for the selected user. Select a user above to inspect their voice activity.
+            </div>
+          ) : (
+            <div className="space-y-3 max-h-[540px] overflow-y-auto pr-1">
+              {allVoiceRecords.map((vh) => {
+                const ts = formatOwnerTimestamps(vh.timestamp, selectedUser?.timezone);
+                return (
+                  <div key={vh.id} className="p-4 rounded-2xl v2-neu-inset border border-white/10 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[10px]">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="px-2 py-0.5 rounded bg-sky-950/80 border border-sky-400/40 text-sky-200 font-bold uppercase">
+                          {vh.requestType || 'voice'}
+                        </span>
+                        <span className="text-white font-semibold">
+                          User: {vh.userEmail || selectedUser?.email || 'Unknown'}
+                        </span>
+                        <span
+                          className={`px-1.5 py-0.5 rounded border uppercase font-semibold ${
+                            vh.status === 'completed'
+                              ? 'bg-emerald-950/80 border-emerald-400/40 text-emerald-200'
+                              : vh.status === 'failed'
+                              ? 'bg-rose-950/80 border-rose-400/40 text-rose-200'
+                              : 'bg-amber-950/80 border-amber-400/40 text-amber-200'
+                          }`}
+                        >
+                          Status: {vh.status || 'completed'}
+                        </span>
+                      </div>
+                      <span className="text-gray-400 tabular-nums">{ts.local}</span>
+                    </div>
+
+                    <div className="space-y-1">
+                      <div className="text-[10px] text-gray-400">Original Voice Transcription / Input:</div>
+                      <p className="text-gray-100 font-medium text-sm">{vh.transcript || 'Not recorded'}</p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-gray-400 pt-1 border-t border-white/5">
+                      <div className="flex flex-wrap gap-x-4">
+                        <span>Language: <span className="text-sky-300 uppercase">{vh.language || 'en'}</span></span>
+                        <span>Provider: <span className="text-purple-300">{vh.provider || 'browser'}</span></span>
+                        <span>Model: <span className="text-sky-200 font-mono">{vh.modelUsed || 'browser-speech'}</span></span>
+                        <span>Duration: {vh.durationSeconds || 0}s</span>
+                      </div>
+                      {vh.transcript && (
+                        <button
+                          type="button"
+                          onClick={() => voiceAssistant.speak(vh.transcript, vh.language || 'en')}
+                          className="px-3 py-1 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 text-sky-100 font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <span>🔊 Listen Voice Audio</span>
+                        </button>
+                      )}
+                    </div>
+
+                    {vh.errorMessage && (
+                      <div className="text-[11px] text-rose-300 bg-rose-950/40 border border-rose-500/40 rounded-lg p-2">
+                        <span className="font-semibold">Error State: </span>{vh.errorMessage}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  // ---------------- IMAGE GENERATION LOGS TAB ----------------
+  if (section === 'imageLogs') {
+    const allImageRecords = useMemo(() => {
+      const records: Array<OwnerGeneratedImageRecord & { userEmail?: string; userName?: string }> = [];
+      if (detailData?.generatedImages) {
+        for (const img of detailData.generatedImages) {
+          records.push({
+            ...img,
+            userEmail: detailData.user?.email || selectedUser?.email,
+            userName: detailData.user?.displayName || selectedUser?.displayName,
+          });
+        }
+      }
+      return records;
+    }, [detailData, selectedUser]);
+
+    return (
+      <div className="space-y-4">
+        {renderUserPickerHeader(
+          'Image Generation Logs',
+          'Dedicated inspectable log of all user image generation prompts, aspect ratios, styles, generation request IDs, and image previews.'
+        )}
+        <div className="v2-neu-card rounded-3xl p-5 border border-purple-500/30 space-y-4 text-xs">
+          <div className="flex items-center justify-between border-b border-white/10 pb-3">
+            <div className="font-bold text-white flex items-center gap-2">
+              <span className="w-3 h-3 rounded-full bg-purple-400 animate-pulse"></span>
+              <span>Synced Image Generation Records ({allImageRecords.length})</span>
+            </div>
+            <button
+              type="button"
+              onClick={onRefreshAll}
+              className="px-3 py-1.5 rounded-xl v2-neu-inset border border-white/10 text-purple-200 hover:border-purple-400 cursor-pointer"
+            >
+              Refresh Image Logs
+            </button>
+          </div>
+
+          {allImageRecords.length === 0 ? (
+            <div className="py-12 text-center text-gray-400 italic">
+              No synced image generation logs found for the selected user. Select a user above to inspect their image generation history.
+            </div>
+          ) : (
+            <div className="space-y-4 max-h-[540px] overflow-y-auto pr-1">
+              {allImageRecords.map((img) => {
+                const ts = formatOwnerTimestamps(img.createdAt, selectedUser?.timezone);
+                const previewUrl = img.imageUrl || img.storageLocation;
+                return (
+                  <div key={img.id} className="p-4 rounded-2xl v2-neu-inset border border-white/10 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[10px]">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="px-2 py-0.5 rounded bg-purple-950/80 border border-purple-400/40 text-purple-200 font-bold uppercase">
+                          {img.provider || 'gemini'}
+                        </span>
+                        <span className="text-white font-semibold">
+                          User: {img.userEmail || selectedUser?.email || 'Unknown'}
+                        </span>
+                        <span className="font-mono text-sky-300">Request ID: {img.id}</span>
+                      </div>
+                      <span className="text-gray-400 tabular-nums">{ts.local}</span>
+                    </div>
+
+                    <div className="space-y-1">
+                      <div className="text-[10px] text-gray-400">User Image Generation Prompt:</div>
+                      <p className="text-gray-100 font-medium text-sm">{img.prompt || 'Not recorded'}</p>
+                    </div>
+
+                    <div className="text-[10px] text-gray-400 flex flex-wrap gap-x-4 border-t border-white/5 pt-2">
+                      <span>Model: <span className="font-mono text-sky-200">{img.modelName || 'imagen-3.0'}</span></span>
+                      <span>Style: {img.style || 'photorealistic'}</span>
+                      <span>Aspect Ratio: {img.aspectRatio || '1:1'}</span>
+                      <span>Mode: {img.mode || 'standard'}</span>
+                    </div>
+
+                    {previewUrl ? (
+                      <div className="space-y-1.5 pt-1">
+                        <div className="text-[10px] text-sky-300 font-semibold">Generated Image Preview:</div>
+                        <img
+                          src={previewUrl}
+                          alt={img.prompt || 'Generated image'}
+                          className="max-h-72 rounded-2xl border border-white/20 object-cover w-full"
+                        />
+                      </div>
+                    ) : (
+                      <div className="text-[11px] text-amber-300 bg-amber-950/30 border border-amber-500/30 rounded-lg p-2">
+                        Storage reference or image URL pending / not recorded.
+                      </div>
+                    )}
                   </div>
                 );
               })}

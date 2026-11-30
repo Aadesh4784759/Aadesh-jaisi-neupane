@@ -324,6 +324,8 @@ export class VoiceAssistant {
     this.listeners.forEach((fn) => fn(snapshot));
   }
 
+  private synthKeepaliveTimer: ReturnType<typeof setInterval> | null = null;
+
   private startIntensityLoop(): void {
     this.stopIntensityLoop();
     let tick = 0;
@@ -341,12 +343,25 @@ export class VoiceAssistant {
       const nextIntensity = Math.min(1, Math.max(0.12, (baseWave + boost) * vol));
       this.updateState({ intensity: nextIntensity });
     }, 95);
+
+    if (this.synthKeepaliveTimer) clearInterval(this.synthKeepaliveTimer);
+    this.synthKeepaliveTimer = setInterval(() => {
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        if (window.speechSynthesis.paused && this.playbackState.isSpeaking) {
+          window.speechSynthesis.resume();
+        }
+      }
+    }, 8000);
   }
 
   private stopIntensityLoop(): void {
     if (this.intensityTimer) {
       clearInterval(this.intensityTimer);
       this.intensityTimer = null;
+    }
+    if (this.synthKeepaliveTimer) {
+      clearInterval(this.synthKeepaliveTimer);
+      this.synthKeepaliveTimer = null;
     }
   }
 
