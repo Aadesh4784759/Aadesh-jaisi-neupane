@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://aadesh-ai-global.web.app/sitemap.xml
