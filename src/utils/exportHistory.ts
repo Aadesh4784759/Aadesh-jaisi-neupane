@@ -1,4 +1,20 @@
-import { ChatMessage, ChatSession, GeotaggedMedia } from '../types';
+import {
+  AIMemoryItem,
+  ChatMessage,
+  ChatSession,
+  GeneratedImageItem,
+  GeotaggedMedia,
+  VoiceHistoryEntry,
+} from '../types';
+import { sanitizeProviderSecretText } from './aiProviders';
+import { loadGeneratedImagesFromDB } from './imageHistoryStorage';
+import { containsSecretOrCredential } from './powerMemory';
+import {
+  getStoredMedia,
+  getStoredMemories,
+  getStoredSessions,
+  getStoredVoiceHistory,
+} from './storage';
 
 export type ChatExportScope = 'current' | 'all';
 export type ChatExportFormat = 'json' | 'md' | 'txt' | 'pdf';
@@ -9,6 +25,11 @@ export interface ChatExportOptions {
   currentSession: ChatSession;
   allSessions: ChatSession[];
   userName?: string;
+  memories?: AIMemoryItem[];
+  mediaItems?: GeotaggedMedia[];
+  generatedImages?: GeneratedImageItem[];
+  voiceHistory?: VoiceHistoryEntry[];
+  includeFullArchiveSections?: boolean;
 }
 
 export interface ChatExportResult {
@@ -17,7 +38,64 @@ export interface ChatExportResult {
   mimeType: string;
   sessionCount: number;
   messageCount: number;
+  memoryCount?: number;
+  mediaCount?: number;
   byteSize: number;
+}
+
+export interface ExportedGeotaggedMediaMetadata {
+  id: string;
+  title: string;
+  type: GeotaggedMedia['type'];
+  timestamp: string;
+  location: GeotaggedMedia['location'];
+  caption?: string;
+  translatedCaptions?: Record<string, string>;
+  tags: string[];
+  detectedLandmark?: string;
+  detectedText?: string;
+  mediaSourceType: 'embedded_data_url' | 'external_url' | 'none';
+  mediaUrl?: string;
+}
+
+export interface ExportedGeneratedImageMetadata {
+  id: string;
+  prompt: string;
+  negativePrompt?: string;
+  revisedPrompt?: string;
+  style: string;
+  aspectRatio: string;
+  resolution?: string;
+  provider?: string;
+  mode?: 'generate' | 'edit';
+  modelName: string;
+  mimeType: string;
+  storageLocation: string;
+  createdAt: string;
+  latencyMs?: number;
+  hasImageData: boolean;
+}
+
+export interface ExportedVoiceMetadata {
+  id: string;
+  transcript: string;
+  targetTranslation?: string;
+  language: string;
+  durationSeconds?: number;
+  requestType?: VoiceHistoryEntry['requestType'];
+  status?: VoiceHistoryEntry['status'];
+  provider?: string;
+  modelUsed?: string;
+  timestamp: string;
+}
+
+export interface AggregatedUserArchiveData {
+  sessions: ChatSession[];
+  memories: AIMemoryItem[];
+  mediaItems: GeotaggedMedia[];
+  generatedImages: GeneratedImageItem[];
+  voiceHistory: VoiceHistoryEntry[];
+  skippedSecretMemoryCount: number;
 }
 
 function getTargetSessions(
@@ -46,9 +124,202 @@ function formatTimestamp(ts?: number): string {
   return new Date(ts).toISOString().replace('T', ' ').slice(0, 19) + ' UTC';
 }
 
+function scrubExportText(value: string | undefined): string {
+  if (!value) return '';
+  return sanitizeProviderSecretText(String(value)).replace(
+    /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
+    '[REDACTED_PRIVATE_KEY]'
+  );
+}
+
+function shouldIncludeArchiveSections(options: ChatExportOptions): boolean {
+  return Boolean(
+    options.includeFullArchiveSections ||
+      options.memories !== undefined ||
+      options.mediaItems !== undefined ||
+      options.generatedImages !== undefined ||
+      options.voiceHistory !== undefined
+  );
+}
+
+function sanitizeMemoriesForExport(memories: AIMemoryItem[] = []): AIMemoryItem[] {
+  return memories
+    .filter((item) => item && typeof item.content === 'string' && item.content.trim().length > 0)
+    .filter((item) => !containsSecretOrCredential(item.content))
+    .map((item) => ({
+      ...item,
+      content: scrubExportText(item.content),
+      ...(Array.isArray(item.keywords)
+        ? { keywords: item.keywords.map((kw) => scrubExportText(kw)).filter(Boolean) }
+        : {}),
+    }));
+}
+
+function toGeotaggedMediaMetadata(
+  mediaItems: GeotaggedMedia[] = []
+): ExportedGeotaggedMediaMetadata[] {
+  return mediaItems.map((media) => {
+    const rawUrl = typeof media.mediaUrl === 'string' ? media.mediaUrl.trim() : '';
+    const isDataUrl = rawUrl.startsWith('data:');
+    const mediaSourceType: ExportedGeotaggedMediaMetadata['mediaSourceType'] = !rawUrl
+      ? 'none'
+      : isDataUrl
+      ? 'embedded_data_url'
+      : 'external_url';
+
+    return {
+      id: media.id,
+      title: scrubExportText(media.title),
+      type: media.type,
+      timestamp: Number.isFinite(media.timestamp)
+        ? new Date(media.timestamp).toISOString()
+        : new Date().toISOString(),
+      location: media.location,
+      ...(media.caption ? { caption: scrubExportText(media.caption) } : {}),
+      ...(media.translatedCaptions && Object.keys(media.translatedCaptions).length > 0
+        ? { translatedCaptions: media.translatedCaptions }
+        : {}),
+      tags: Array.isArray(media.tags) ? media.tags : [],
+      ...(media.detectedLandmark
+        ? { detectedLandmark: scrubExportText(media.detectedLandmark) }
+        : {}),
+      ...(media.detectedText ? { detectedText: scrubExportText(media.detectedText) } : {}),
+      mediaSourceType,
+      ...(rawUrl && !isDataUrl ? { mediaUrl: scrubExportText(rawUrl) } : {}),
+    };
+  });
+}
+
+function toGeneratedImageMetadata(
+  images: GeneratedImageItem[] = []
+): ExportedGeneratedImageMetadata[] {
+  return images.map((img) => ({
+    id: img.id,
+    prompt: scrubExportText(img.prompt),
+    ...(img.negativePrompt ? { negativePrompt: scrubExportText(img.negativePrompt) } : {}),
+    ...(img.revisedPrompt ? { revisedPrompt: scrubExportText(img.revisedPrompt) } : {}),
+    style: img.style,
+    aspectRatio: img.aspectRatio,
+    ...(img.resolution ? { resolution: img.resolution } : {}),
+    ...(img.provider ? { provider: img.provider } : {}),
+    ...(img.mode ? { mode: img.mode } : {}),
+    modelName: img.modelName,
+    mimeType: img.mimeType,
+    storageLocation: img.storageLocation,
+    createdAt: Number.isFinite(img.createdAt)
+      ? new Date(img.createdAt).toISOString()
+      : new Date().toISOString(),
+    ...(img.latencyMs !== undefined ? { latencyMs: img.latencyMs } : {}),
+    hasImageData: Boolean(img.imageDataUrl),
+  }));
+}
+
+function toVoiceMetadata(entries: VoiceHistoryEntry[] = []): ExportedVoiceMetadata[] {
+  return entries.map((entry) => ({
+    id: entry.id,
+    transcript: scrubExportText(entry.transcript),
+    ...(entry.targetTranslation
+      ? { targetTranslation: scrubExportText(entry.targetTranslation) }
+      : {}),
+    language: entry.language,
+    ...(entry.durationSeconds !== undefined ? { durationSeconds: entry.durationSeconds } : {}),
+    ...(entry.requestType ? { requestType: entry.requestType } : {}),
+    ...(entry.status ? { status: entry.status } : {}),
+    ...(entry.provider ? { provider: entry.provider } : {}),
+    ...(entry.modelUsed ? { modelUsed: entry.modelUsed } : {}),
+    timestamp: Number.isFinite(entry.timestamp)
+      ? new Date(entry.timestamp).toISOString()
+      : new Date().toISOString(),
+  }));
+}
+
+function mergeById<T extends { id: string }>(primary: T[], secondary: T[]): T[] {
+  const seen = new Set<string>();
+  const merged: T[] = [];
+  for (const item of [...primary, ...secondary]) {
+    if (!item || typeof item.id !== 'string' || !item.id || seen.has(item.id)) continue;
+    seen.add(item.id);
+    merged.push(item);
+  }
+  return merged;
+}
+
+export async function aggregateUserArchiveData(params: {
+  userId?: string;
+  sessions?: ChatSession[];
+  memories?: AIMemoryItem[];
+  mediaItems?: GeotaggedMedia[];
+}): Promise<AggregatedUserArchiveData> {
+  const fallbackSessions = Array.isArray(params.sessions) ? params.sessions : [];
+  const fallbackMemories = Array.isArray(params.memories) ? params.memories : [];
+  const fallbackMedia = Array.isArray(params.mediaItems) ? params.mediaItems : [];
+
+  let storedSessions: ChatSession[] = [];
+  try {
+    storedSessions = getStoredSessions(params.userId);
+    if (fallbackSessions.length > 0) {
+      storedSessions = storedSessions.filter(
+        (s) => !(s.id.startsWith('session-welcome-') && (!s.messages || s.messages.length === 0))
+      );
+    }
+  } catch {
+    storedSessions = [];
+  }
+
+  let storedMemories: AIMemoryItem[] = [];
+  try {
+    storedMemories = getStoredMemories(params.userId);
+  } catch {
+    storedMemories = [];
+  }
+
+  let storedMedia: GeotaggedMedia[] = [];
+  try {
+    storedMedia = getStoredMedia();
+  } catch {
+    storedMedia = [];
+  }
+
+  let voiceHistory: VoiceHistoryEntry[] = [];
+  try {
+    voiceHistory = getStoredVoiceHistory(params.userId);
+  } catch {
+    voiceHistory = [];
+  }
+
+  let generatedImages: GeneratedImageItem[] = [];
+  try {
+    generatedImages = await loadGeneratedImagesFromDB(params.userId || 'guest');
+  } catch {
+    generatedImages = [];
+  }
+
+  const sessions = mergeById(fallbackSessions, storedSessions);
+  const rawMemories = mergeById(fallbackMemories, storedMemories);
+  const safeMemories = sanitizeMemoriesForExport(rawMemories);
+  const skippedSecretMemoryCount = Math.max(0, rawMemories.length - safeMemories.length);
+  const mediaItems = mergeById(fallbackMedia, storedMedia);
+
+  return {
+    sessions,
+    memories: safeMemories,
+    mediaItems,
+    generatedImages: Array.isArray(generatedImages) ? generatedImages : [],
+    voiceHistory: Array.isArray(voiceHistory) ? voiceHistory : [],
+    skippedSecretMemoryCount,
+  };
+}
+
 export function formatChatHistoryAsJson(options: ChatExportOptions): string {
   const sessions = getTargetSessions(options.scope, options.currentSession, options.allSessions);
   const totalMessages = sessions.reduce((sum, s) => sum + s.messages.length, 0);
+  const includeArchive = shouldIncludeArchiveSections(options);
+
+  const safeMemories = includeArchive ? sanitizeMemoriesForExport(options.memories) : [];
+  const geotaggedMedia = includeArchive ? toGeotaggedMediaMetadata(options.mediaItems) : [];
+  const generatedImages = includeArchive ? toGeneratedImageMetadata(options.generatedImages) : [];
+  const voiceHistory = includeArchive ? toVoiceMetadata(options.voiceHistory) : [];
+  const totalMediaItems = geotaggedMedia.length + generatedImages.length + voiceHistory.length;
 
   const payload = {
     platform: 'Aadesh AI Global Hub',
@@ -58,6 +329,12 @@ export function formatChatHistoryAsJson(options: ChatExportOptions): string {
     scope: options.scope,
     sessionCount: sessions.length,
     totalMessages,
+    ...(includeArchive
+      ? {
+          memoryCount: safeMemories.length,
+          mediaCount: totalMediaItems,
+        }
+      : {}),
     sessions: sessions.map((session) => ({
       id: session.id,
       title: session.title,
@@ -70,14 +347,14 @@ export function formatChatHistoryAsJson(options: ChatExportOptions): string {
         role: msg.role,
         ...(msg.senderName ? { senderName: msg.senderName } : {}),
         timestamp: new Date(msg.timestamp).toISOString(),
-        content: msg.content,
-        ...(msg.translation ? { translation: msg.translation } : {}),
+        content: scrubExportText(msg.content),
+        ...(msg.translation ? { translation: scrubExportText(msg.translation) } : {}),
         ...(msg.translationLanguage ? { translationLanguage: msg.translationLanguage } : {}),
         ...(msg.detectedLanguage ? { detectedLanguage: msg.detectedLanguage } : {}),
         ...(msg.sentiment ? { sentiment: msg.sentiment } : {}),
         ...(msg.attachmentName ? { attachmentName: msg.attachmentName } : {}),
         ...(msg.location ? { location: msg.location } : {}),
-        ...(msg.geotagInsights ? { geotagInsights: msg.geotagInsights } : {}),
+        ...(msg.geotagInsights ? { geotagInsights: scrubExportText(msg.geotagInsights) } : {}),
         ...(msg.feedback ? { feedback: msg.feedback } : {}),
         ...(msg.reactions && Object.keys(msg.reactions).length > 0 ? { reactions: msg.reactions } : {}),
         ...(msg.isPinned ? { isPinned: true } : {}),
@@ -86,6 +363,33 @@ export function formatChatHistoryAsJson(options: ChatExportOptions): string {
         ...(msg.imageUrl ? { hasImageAttachment: true } : {}),
       })),
     })),
+    ...(includeArchive
+      ? {
+          memories: safeMemories.map((mem) => ({
+            id: mem.id,
+            category: mem.category,
+            content: mem.content,
+            approved: mem.approved,
+            ...(mem.source ? { source: mem.source } : {}),
+            ...(mem.isSensitive ? { isSensitive: true } : {}),
+            ...(mem.keywords && mem.keywords.length > 0 ? { keywords: mem.keywords } : {}),
+            createdAt: Number.isFinite(mem.createdAt)
+              ? new Date(mem.createdAt).toISOString()
+              : undefined,
+            updatedAt: Number.isFinite(mem.updatedAt)
+              ? new Date(mem.updatedAt).toISOString()
+              : undefined,
+          })),
+          mediaMetadata: {
+            totalGeotaggedMedia: geotaggedMedia.length,
+            totalGeneratedImages: generatedImages.length,
+            totalVoiceHistory: voiceHistory.length,
+            geotaggedMedia,
+            generatedImages,
+            voiceHistory,
+          },
+        }
+      : {}),
   };
 
   return JSON.stringify(payload, null, 2);
@@ -155,16 +459,16 @@ export function formatChatHistoryAsText(options: ChatExportOptions): string {
           tags.length > 0 ? ` (${tags.join(' | ')})` : ''
         }`
       );
-      lines.push(msg.content || '');
+      lines.push(scrubExportText(msg.content) || '');
 
       if (msg.translation) {
         lines.push('');
         lines.push(`  [Translation (${msg.translationLanguage || session.targetLanguage || 'target'})]:`);
-        lines.push(`  ${msg.translation.replace(/\n/g, '\n  ')}`);
+        lines.push(`  ${scrubExportText(msg.translation).replace(/\n/g, '\n  ')}`);
       }
 
       if (msg.geotagInsights) {
-        lines.push(`  [Geotag Insights]: ${msg.geotagInsights}`);
+        lines.push(`  [Geotag Insights]: ${scrubExportText(msg.geotagInsights)}`);
       }
 
       lines.push('');
@@ -181,6 +485,12 @@ export function formatChatHistoryAsText(options: ChatExportOptions): string {
 export function formatChatHistoryAsMarkdown(options: ChatExportOptions): string {
   const sessions = getTargetSessions(options.scope, options.currentSession, options.allSessions);
   const totalMessages = sessions.reduce((sum, s) => sum + s.messages.length, 0);
+  const includeArchive = shouldIncludeArchiveSections(options);
+  const safeMemories = includeArchive ? sanitizeMemoriesForExport(options.memories) : [];
+  const geotaggedMedia = includeArchive ? toGeotaggedMediaMetadata(options.mediaItems) : [];
+  const generatedImages = includeArchive ? toGeneratedImageMetadata(options.generatedImages) : [];
+  const voiceHistory = includeArchive ? toVoiceMetadata(options.voiceHistory) : [];
+  const totalMediaItems = geotaggedMedia.length + generatedImages.length + voiceHistory.length;
 
   const lines: string[] = [
     '# Aadesh AI Global Hub — Chat Sessions Backup',
@@ -189,7 +499,13 @@ export function formatChatHistoryAsMarkdown(options: ChatExportOptions): string 
     `> **Backup Scope:** ${options.scope === 'current' ? 'Current Session' : 'All Chat Sessions'}  `,
     `> **Exported At:** ${new Date().toISOString()}  `,
     `> **Total Sessions:** ${sessions.length}  `,
-    `> **Total Messages:** ${totalMessages}`,
+    `> **Total Messages:** ${totalMessages}${includeArchive ? '  ' : ''}`,
+    ...(includeArchive
+      ? [
+          `> **Stored Memories:** ${safeMemories.length}  `,
+          `> **Media Metadata Items:** ${totalMediaItems} (${geotaggedMedia.length} geotagged, ${generatedImages.length} generated images, ${voiceHistory.length} voice logs)`,
+        ]
+      : []),
     '',
     '---',
     '',
@@ -236,7 +552,7 @@ export function formatChatHistoryAsMarkdown(options: ChatExportOptions): string 
         lines.push(`*${metaTags.join(' | ')}*`);
       }
       lines.push('');
-      lines.push(msg.content || '*(Empty message)*');
+      lines.push(scrubExportText(msg.content) || '*(Empty message)*');
       lines.push('');
 
       if (msg.translation) {
@@ -244,12 +560,12 @@ export function formatChatHistoryAsMarkdown(options: ChatExportOptions): string 
           `**Translation (${msg.translationLanguage || session.targetLanguage || 'target'}):**`
         );
         lines.push('');
-        lines.push(`> ${msg.translation.replace(/\n/g, '\n> ')}`);
+        lines.push(`> ${scrubExportText(msg.translation).replace(/\n/g, '\n> ')}`);
         lines.push('');
       }
 
       if (msg.geotagInsights) {
-        lines.push(`*Regional Context: ${msg.geotagInsights}*`);
+        lines.push(`*Regional Context: ${scrubExportText(msg.geotagInsights)}*`);
         lines.push('');
       }
     });
@@ -258,12 +574,96 @@ export function formatChatHistoryAsMarkdown(options: ChatExportOptions): string 
     lines.push('');
   });
 
+  if (includeArchive) {
+    lines.push('## Stored Memories');
+    lines.push('');
+    if (safeMemories.length === 0) {
+      lines.push('*No stored memories found.*');
+      lines.push('');
+    } else {
+      safeMemories.forEach((mem, idx) => {
+        lines.push(`### Memory #${idx + 1} · ${mem.category}`);
+        lines.push('');
+        lines.push(`- **ID:** \`${mem.id}\``);
+        lines.push(`- **Status:** ${mem.approved ? 'Approved' : 'Pending Review'}`);
+        if (mem.source) lines.push(`- **Source:** ${mem.source}`);
+        lines.push(`- **Updated:** ${formatTimestamp(mem.updatedAt || mem.createdAt)}`);
+        if (mem.keywords && mem.keywords.length > 0) {
+          lines.push(`- **Keywords:** ${mem.keywords.join(', ')}`);
+        }
+        lines.push('');
+        lines.push(`> ${mem.content.replace(/\r?\n/g, '\n> ')}`);
+        lines.push('');
+      });
+    }
+
+    lines.push('---');
+    lines.push('');
+    lines.push('## Media Metadata');
+    lines.push('');
+    if (totalMediaItems === 0) {
+      lines.push('*No media metadata recorded.*');
+      lines.push('');
+    } else {
+      if (geotaggedMedia.length > 0) {
+        lines.push(`### Geotagged Media (${geotaggedMedia.length})`);
+        lines.push('');
+        geotaggedMedia.forEach((media, idx) => {
+          const locLabel = media.location?.name
+            ? `${media.location.name}${media.location.country ? `, ${media.location.country}` : ''}`
+            : `${media.location?.lat ?? 0}, ${media.location?.lng ?? 0}`;
+          lines.push(`- **${idx + 1}. ${media.title || 'Untitled Media'}** (\`${media.type}\`) — ${media.timestamp}`);
+          lines.push(`  - **ID:** \`${media.id}\``);
+          lines.push(`  - **Location:** ${locLabel}`);
+          if (media.caption) lines.push(`  - **Caption:** ${media.caption}`);
+          if (media.detectedLandmark) lines.push(`  - **Detected Landmark:** ${media.detectedLandmark}`);
+          if (media.detectedText) lines.push(`  - **Detected Text:** ${media.detectedText}`);
+          if (media.tags.length > 0) lines.push(`  - **Tags:** ${media.tags.join(', ')}`);
+          lines.push(`  - **Source:** ${media.mediaSourceType}${media.mediaUrl ? ` (${media.mediaUrl})` : ''}`);
+        });
+        lines.push('');
+      }
+
+      if (generatedImages.length > 0) {
+        lines.push(`### Generated Images Metadata (${generatedImages.length})`);
+        lines.push('');
+        generatedImages.forEach((img, idx) => {
+          lines.push(`- **${idx + 1}. ${img.style} (${img.aspectRatio})** — ${img.createdAt}`);
+          lines.push(`  - **ID:** \`${img.id}\``);
+          lines.push(`  - **Prompt:** ${img.prompt}`);
+          if (img.revisedPrompt) lines.push(`  - **Revised Prompt:** ${img.revisedPrompt}`);
+          lines.push(`  - **Model:** ${img.modelName}${img.provider ? ` (${img.provider})` : ''}`);
+          lines.push(`  - **Storage:** ${img.storageLocation}${img.resolution ? ` · ${img.resolution}` : ''}`);
+        });
+        lines.push('');
+      }
+
+      if (voiceHistory.length > 0) {
+        lines.push(`### Voice History Metadata (${voiceHistory.length})`);
+        lines.push('');
+        voiceHistory.forEach((entry, idx) => {
+          lines.push(`- **${idx + 1}. ${entry.requestType || 'voice'} (${entry.language})** — ${entry.timestamp}`);
+          lines.push(`  - **Transcript:** ${entry.transcript || '*(Empty)*'}`);
+          if (entry.targetTranslation) lines.push(`  - **Translation:** ${entry.targetTranslation}`);
+        });
+        lines.push('');
+      }
+    }
+  }
+
   return lines.join('\n');
 }
 
 export function buildChatExport(options: ChatExportOptions): ChatExportResult {
   const sessions = getTargetSessions(options.scope, options.currentSession, options.allSessions);
   const messageCount = sessions.reduce((sum, s) => sum + s.messages.length, 0);
+  const includeArchive = shouldIncludeArchiveSections(options);
+  const memoryCount = includeArchive ? sanitizeMemoriesForExport(options.memories).length : 0;
+  const mediaCount = includeArchive
+    ? (options.mediaItems?.length || 0) +
+      (options.generatedImages?.length || 0) +
+      (options.voiceHistory?.length || 0)
+    : 0;
   const dateStamp = new Date().toISOString().slice(0, 10);
   const scopeSlug =
     options.scope === 'current'
@@ -295,6 +695,8 @@ export function buildChatExport(options: ChatExportOptions): ChatExportResult {
     mimeType,
     sessionCount: sessions.length,
     messageCount,
+    memoryCount,
+    mediaCount,
     byteSize,
   };
 }
@@ -322,6 +724,68 @@ export async function downloadChatHistoryFileAsync(
     return downloadChatHistoryPdf(options);
   }
   return downloadChatHistoryFile(options);
+}
+
+export async function buildFullHistoryExportFromStorage(params: {
+  format: 'json' | 'md';
+  userId?: string;
+  userName?: string;
+  targetLanguage?: string;
+  sessions?: ChatSession[];
+  memories?: AIMemoryItem[];
+  mediaItems?: GeotaggedMedia[];
+}): Promise<ChatExportResult> {
+  const aggregated = await aggregateUserArchiveData({
+    userId: params.userId,
+    sessions: params.sessions,
+    memories: params.memories,
+    mediaItems: params.mediaItems,
+  });
+
+  const fallbackSession: ChatSession = aggregated.sessions[0] || {
+    id: 'empty-backup-session',
+    title: 'Empty Conversation',
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+    targetLanguage: params.targetLanguage || 'en',
+    messages: [],
+  };
+
+  return buildChatExport({
+    scope: 'all',
+    format: params.format,
+    currentSession: fallbackSession,
+    allSessions: aggregated.sessions,
+    userName: params.userName,
+    memories: aggregated.memories,
+    mediaItems: aggregated.mediaItems,
+    generatedImages: aggregated.generatedImages,
+    voiceHistory: aggregated.voiceHistory,
+    includeFullArchiveSections: true,
+  });
+}
+
+export async function downloadFullChatArchiveFromStorage(params: {
+  format: 'json' | 'md';
+  userId?: string;
+  userName?: string;
+  targetLanguage?: string;
+  sessions?: ChatSession[];
+  memories?: AIMemoryItem[];
+  mediaItems?: GeotaggedMedia[];
+}): Promise<ChatExportResult> {
+  const result = await buildFullHistoryExportFromStorage(params);
+  const blob = new Blob([result.content], { type: result.mimeType });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = result.filename;
+  anchor.style.display = 'none';
+  document.body.appendChild(anchor);
+  anchor.click();
+  document.body.removeChild(anchor);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return result;
 }
 
 export type BulkExportFormat = 'json' | 'csv';

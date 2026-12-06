@@ -83,7 +83,7 @@ import {
 } from '../utils/fullOwnerBackup';
 import { containsSecretOrCredential, extractMemoryKeywords } from '../utils/powerMemory';
 import { voiceAssistant } from '../utils/speech';
-import { downloadChatHistoryFile } from '../utils/exportHistory';
+import { downloadFullChatArchiveFromStorage } from '../utils/exportHistory';
 import { resolveEffectiveStreakTimezone } from '../utils/gamification';
 import {
   DEFAULT_STREAK_REMINDER_TIME,
@@ -248,8 +248,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     filename: string;
     sessionCount: number;
     messageCount: number;
+    memoryCount: number;
+    mediaCount: number;
     kbLabel: string;
   } | null>(null);
+  const [isExportingChatArchive, setIsExportingChatArchive] = useState(false);
   const [isExportingOwnerBackup, setIsExportingOwnerBackup] = useState(false);
   const [ownerBackupProgress, setOwnerBackupProgress] = useState('');
   const [ownerBackupResult, setOwnerBackupResult] = useState<FullOwnerBackupDownloadResult | null>(null);
@@ -597,34 +600,42 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     );
   };
 
-  const handleExportAllSessionsBackup = (format: 'json' | 'md') => {
-    const fallbackSession: ChatSession = sessions[0] || {
-      id: 'empty-backup-session',
-      title: 'Empty Conversation',
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
-      targetLanguage: settings.aiResponseLanguage || settings.defaultTargetLanguage || 'en',
-      messages: [],
-    };
-    const result = downloadChatHistoryFile({
-      scope: 'all',
-      format,
-      currentSession: fallbackSession,
-      allSessions: sessions,
-      userName: user.nickname || user.name,
-    });
-    const kbLabel =
-      result.byteSize >= 1024
-        ? `${(result.byteSize / 1024).toFixed(1)} KB`
-        : `${result.byteSize} B`;
-    setBackupFeedback({
-      format,
-      filename: result.filename,
-      sessionCount: result.sessionCount,
-      messageCount: result.messageCount,
-      kbLabel,
-    });
-    showToast(`Exported ${result.sessionCount} chat sessions as ${format.toUpperCase()}.`);
+  const handleExportAllSessionsBackup = async (format: 'json' | 'md') => {
+    if (isExportingChatArchive) return;
+    setIsExportingChatArchive(true);
+    try {
+      const result = await downloadFullChatArchiveFromStorage({
+        format,
+        userId: user.id,
+        userName: user.nickname || user.name,
+        targetLanguage: settings.aiResponseLanguage || settings.defaultTargetLanguage || 'en',
+        sessions,
+        memories: effectiveMemories,
+        mediaItems,
+      });
+      const kbLabel =
+        result.byteSize >= 1024
+          ? `${(result.byteSize / 1024).toFixed(1)} KB`
+          : `${result.byteSize} B`;
+      const memoryCount = result.memoryCount ?? 0;
+      const mediaCount = result.mediaCount ?? 0;
+      setBackupFeedback({
+        format,
+        filename: result.filename,
+        sessionCount: result.sessionCount,
+        messageCount: result.messageCount,
+        memoryCount,
+        mediaCount,
+        kbLabel,
+      });
+      showToast(
+        `Exported ${result.sessionCount} chats, ${memoryCount} memories & ${mediaCount} media items as ${format.toUpperCase()}.`
+      );
+    } catch {
+      showToast('Unable to export chat archive. Please try again.');
+    } finally {
+      setIsExportingChatArchive(false);
+    }
   };
 
   const verifiedOwnerEmail = (fbAuthUser?.email || user.email || '').trim().toLowerCase();
@@ -1593,18 +1604,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               )}
             </div>
 
-            {/* Local Chat Sessions Backup (JSON & Markdown) */}
+            {/* Local Chat History, Memories & Media Metadata Export (JSON & Markdown) */}
             <div className="p-4 rounded-2xl v2-neu-inset border border-purple-400/30 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <Download className="w-4 h-4 text-purple-300 shrink-0" />
                   <div>
                     <div className="text-xs font-bold text-white">
-                      Local Chat Sessions Backup
+                      Export Chat History, Memories &amp; Media Metadata
                     </div>
                     <div className="text-[11px] text-purple-200/70">
-                      Export all {sessions.length} chat sessions (
-                      {sessions.reduce((sum, s) => sum + s.messages.length, 0)} messages) for offline safekeeping
+                      Download {sessions.length} chat sessions (
+                      {sessions.reduce((sum, s) => sum + s.messages.length, 0)} messages),{' '}
+                      {effectiveMemories.length} memories &amp; {mediaItems.length}+ media metadata records
                     </div>
                   </div>
                 </div>
@@ -1616,19 +1628,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <button
                   type="button"
-                  onClick={() => handleExportAllSessionsBackup('json')}
-                  className="min-h-[42px] px-4 py-2.5 rounded-xl bg-purple-600/25 hover:bg-purple-600/40 border border-purple-400/45 text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors"
+                  disabled={isExportingChatArchive}
+                  onClick={() => void handleExportAllSessionsBackup('json')}
+                  className="min-h-[42px] px-4 py-2.5 rounded-xl bg-purple-600/25 hover:bg-purple-600/40 disabled:opacity-60 disabled:cursor-not-allowed border border-purple-400/45 text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors"
                 >
                   <FileCode className="w-4 h-4 text-purple-300" />
-                  <span>Export All Chats as JSON (.json)</span>
+                  <span>{isExportingChatArchive ? 'Preparing Archive...' : 'Export Full History as JSON (.json)'}</span>
                 </button>
                 <button
                   type="button"
-                  onClick={() => handleExportAllSessionsBackup('md')}
-                  className="min-h-[42px] px-4 py-2.5 rounded-xl bg-indigo-600/25 hover:bg-indigo-600/40 border border-indigo-400/45 text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors"
+                  disabled={isExportingChatArchive}
+                  onClick={() => void handleExportAllSessionsBackup('md')}
+                  className="min-h-[42px] px-4 py-2.5 rounded-xl bg-indigo-600/25 hover:bg-indigo-600/40 disabled:opacity-60 disabled:cursor-not-allowed border border-indigo-400/45 text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors"
                 >
                   <FileText className="w-4 h-4 text-sky-300" />
-                  <span>Export All Chats as Markdown (.md)</span>
+                  <span>{isExportingChatArchive ? 'Preparing Archive...' : 'Export Full History as Markdown (.md)'}</span>
                 </button>
               </div>
 
@@ -1640,7 +1654,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                   <span className="truncate">
                     Downloaded <strong>{backupFeedback.filename}</strong> ({backupFeedback.sessionCount} sessions,{' '}
-                    {backupFeedback.messageCount} msgs · {backupFeedback.kbLabel})
+                    {backupFeedback.messageCount} msgs, {backupFeedback.memoryCount} memories,{' '}
+                    {backupFeedback.mediaCount} media · {backupFeedback.kbLabel})
                   </span>
                 </div>
               )}

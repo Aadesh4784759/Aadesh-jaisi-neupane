@@ -108,6 +108,7 @@ import type { PlusToolModalId } from './ChatToolOverlay';
 import { getAuthHeaders } from '../utils/firebase';
 import { buildApiUrl } from '../utils/apiConfig';
 import { isScrollContainerNearBottom, shouldAutoScrollChatFeed } from '../utils/scroll';
+import { shouldSubmitChatComposerKeyDown } from '../utils/chatShortcuts';
 
 const GeotagPickerModal = lazy(() =>
   import('./GeotagPickerModal').then((m) => ({ default: m.GeotagPickerModal }))
@@ -4764,13 +4765,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       dir={isRtlLanguage(settings.uiLanguage, inputText) ? 'rtl' : 'ltr'}
                       onChange={(e) => setInputText(e.target.value)}
                       onKeyDown={(e) => {
-                        if (e.key === 'Enter' && !e.shiftKey) {
+                        if (shouldSubmitChatComposerKeyDown(e)) {
                           e.preventDefault();
-                          handleSend();
+                          void handleSend();
                         }
                       }}
                       placeholder={t.inputPlaceholder || 'Ask Aadesh AI anything...'}
                       aria-label="Message Aadesh AI"
+                      aria-keyshortcuts="Enter Control+Enter Meta+Enter"
                       className="flex-1 min-w-0 bg-transparent text-gray-100 placeholder-purple-300/50 text-sm sm:text-[15px] py-2 px-1 outline-none font-medium resize-none min-h-[40px] max-h-36 overflow-y-auto leading-relaxed"
                     />
 
@@ -4810,6 +4812,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                           (!inputText.trim() && !selectedImage && !selectedFile && !selectedVideo)
                         }
                         aria-label="Send message"
+                        title="Send message (Enter or Ctrl/Cmd + Enter)"
                         className="electric-purple-btn text-white font-semibold min-w-[44px] min-h-[42px] px-3 sm:px-4 rounded-2xl flex items-center justify-center gap-1.5 text-xs sm:text-sm disabled:opacity-40 disabled:cursor-not-allowed transition-all cursor-pointer shrink-0"
                       >
                         {isLoading ? (
@@ -4825,6 +4828,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   </>
                 )}
               </div>
+            </div>
+            <div className="hidden sm:flex items-center justify-end gap-2 px-1.5 pt-1 text-[10px] text-purple-300/50 select-none">
+              <span>
+                Press <kbd className="px-1 py-0.5 rounded bg-white/5 border border-white/10 font-mono text-purple-200/75">Ctrl</kbd> / <kbd className="px-1 py-0.5 rounded bg-white/5 border border-white/10 font-mono text-purple-200/75">⌘</kbd> + <kbd className="px-1 py-0.5 rounded bg-white/5 border border-white/10 font-mono text-purple-200/75">Enter</kbd> or <kbd className="px-1 py-0.5 rounded bg-white/5 border border-white/10 font-mono text-purple-200/75">Enter</kbd> to send · <kbd className="px-1 py-0.5 rounded bg-white/5 border border-white/10 font-mono text-purple-200/75">Shift</kbd> + <kbd className="px-1 py-0.5 rounded bg-white/5 border border-white/10 font-mono text-purple-200/75">Enter</kbd> for new line
+              </span>
             </div>
           </div>
         </div>
