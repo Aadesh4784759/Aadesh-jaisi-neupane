@@ -290,13 +290,16 @@ export const MandatoryAuthGate: React.FC<MandatoryAuthGateProps> = ({
           <div>
             <div className="inline-flex items-center gap-2">
               <h1 className="text-2xl font-black tracking-tight text-white">
-                Aadesh <span className="text-gradient">AI</span>
+                Aadesh AI <span className="text-gradient">Global</span>
               </h1>
               <span className="px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase tracking-wider bg-purple-500/20 border border-purple-400/40 text-purple-200">
                 Live AI
               </span>
             </div>
-            <p className="text-xs text-gray-400 mt-1">
+            <p className="text-xs sm:text-sm text-gray-300 mt-1.5 leading-relaxed">
+              One AI. Endless Possibilities. Your multilingual AI assistant for learning, writing, creativity and everyday tasks.
+            </p>
+            <p className="text-[11px] text-gray-400 mt-1">
               Verified account required • Private encrypted workspace &amp; history
             </p>
           </div>
