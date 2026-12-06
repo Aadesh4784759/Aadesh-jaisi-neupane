@@ -281,7 +281,8 @@ export const MandatoryAuthGate: React.FC<MandatoryAuthGateProps> = ({
         <div className="absolute -bottom-32 right-1/4 w-[420px] h-[420px] rounded-full bg-cyan-500/12 blur-3xl" />
       </div>
 
-      <div className="relative z-10 w-full max-w-md space-y-5 my-auto">
+      <div className="relative z-10 w-full max-w-2xl space-y-6 my-auto">
+        <div className="w-full max-w-md mx-auto space-y-5">
         {/* Official Aadesh AI Brand Header */}
         <div className="text-center space-y-2.5">
           <div className="mx-auto flex justify-center">
@@ -770,6 +771,60 @@ export const MandatoryAuthGate: React.FC<MandatoryAuthGateProps> = ({
             </>
           )}
         </div>
+        </div>
+
+        {/* Compact Public SEO Overview */}
+        <section
+          aria-label="About Aadesh AI Global"
+          className="rounded-3xl border border-white/10 bg-[#0d0b1a]/80 backdrop-blur-md p-5 sm:p-6 space-y-4 shadow-xl"
+        >
+          <div className="space-y-1.5 text-center sm:text-left">
+            <h2 className="text-base sm:text-lg font-extrabold tracking-tight text-white">
+              What You Can Do with Aadesh AI Global
+            </h2>
+            <p className="text-xs text-gray-300 leading-relaxed">
+              About Aadesh AI Global: Created by Aadesh Jaisi, Aadesh AI Global brings multilingual chat, voice interaction, study and document tools, and image creation together in a single verified workspace.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <article className="rounded-2xl border border-purple-500/20 bg-white/[0.03] p-3.5 space-y-1">
+              <h3 className="text-xs sm:text-sm font-bold text-purple-200">
+                Multilingual AI Chat
+              </h3>
+              <p className="text-[11px] sm:text-xs text-gray-400 leading-relaxed">
+                Chat, write, and brainstorm across 19 supported languages including English, Nepali, Hindi, Arabic, Urdu, Japanese, and Spanish.
+              </p>
+            </article>
+
+            <article className="rounded-2xl border border-purple-500/20 bg-white/[0.03] p-3.5 space-y-1">
+              <h3 className="text-xs sm:text-sm font-bold text-purple-200">
+                Voice and Translation
+              </h3>
+              <p className="text-[11px] sm:text-xs text-gray-400 leading-relaxed">
+                Use hands-free voice chat with selectable voice personas, cross-language translation, and an offline travel phrasebook.
+              </p>
+            </article>
+
+            <article className="rounded-2xl border border-purple-500/20 bg-white/[0.03] p-3.5 space-y-1">
+              <h3 className="text-xs sm:text-sm font-bold text-purple-200">
+                Study and Document Assistance
+              </h3>
+              <p className="text-[11px] sm:text-xs text-gray-400 leading-relaxed">
+                Analyze documents, organize learning sessions, and get clear explanations for everyday writing, research, and study tasks.
+              </p>
+            </article>
+
+            <article className="rounded-2xl border border-purple-500/20 bg-white/[0.03] p-3.5 space-y-1">
+              <h3 className="text-xs sm:text-sm font-bold text-purple-200">
+                Creative Image Tools
+              </h3>
+              <p className="text-[11px] sm:text-xs text-gray-400 leading-relaxed">
+                Generate custom visuals in Image Studio and inspect uploaded photos directly inside your signed-in workspace.
+              </p>
+            </article>
+          </div>
+        </section>
 
         {/* Footer Security Note */}
         <div className="text-center text-[11px] text-gray-500 flex items-center justify-center gap-1.5">

@@ -18,12 +18,12 @@ const SplashFallbackShell: React.FC<{ isLightTheme: boolean }> = ({ isLightTheme
       <BrandLogo size="xl" animated={false} />
     </div>
     <div className="flex items-center gap-2">
-      <h1 className="text-3xl sm:text-4xl font-black tracking-tight">
+      <p className="text-3xl sm:text-4xl font-black tracking-tight">
         Aadesh{' '}
         <span className="bg-gradient-to-r from-purple-400 via-violet-300 to-cyan-300 bg-clip-text text-transparent">
           AI
         </span>
-      </h1>
+      </p>
       <span className="px-2.5 py-0.5 rounded-full text-[11px] font-extrabold uppercase tracking-wider bg-purple-950/80 border border-purple-400/45 text-purple-200">
         Live AI
       </span>

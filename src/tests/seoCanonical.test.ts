@@ -90,13 +90,116 @@ test('public/sitemap.xml, public/sitemap.txt, and public/robots.txt remain uncha
   assert.ok(!robots.includes('firebaseapp.com'));
 });
 
-test('MandatoryAuthGate displays public brand heading and subtitle while keeping auth mandatory', () => {
-  const authGate = fs.readFileSync(path.resolve(process.cwd(), 'src/components/MandatoryAuthGate.tsx'), 'utf-8');
-  assert.ok(authGate.includes('Aadesh AI <span className="text-gradient">Global</span>'));
-  assert.ok(
-    authGate.includes(
-      'One AI. Endless Possibilities. Your multilingual AI assistant for learning, writing, creativity and everyday tasks.'
-    )
+test('Unauthenticated homepage renders single semantic H1, H2/H3 overview, mandatory login, and no private data', async () => {
+  const React = await import('react');
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const { MandatoryAuthGate } = await import('../components/MandatoryAuthGate.tsx');
+  const { default: SplashScreenAnimated } = await import('../components/SplashScreenAnimated.tsx');
+  const { SUPPORTED_LANGUAGES, VOICE_PERSONAS, OFFLINE_PHRASEBOOK } = await import('../data/languages.ts');
+
+  const splashHtml = renderToStaticMarkup(
+    React.createElement(SplashScreenAnimated, {
+      isAppReady: false,
+      aiConnectionState: 'connecting',
+      initError: null,
+      theme: 'dark',
+      onRetryInit: () => {},
+      onComplete: () => {},
+    })
   );
-  assert.ok(authGate.includes('Verified account required'));
+  const authGateHtml = renderToStaticMarkup(
+    React.createElement(MandatoryAuthGate, {
+      firebaseUser: null,
+      onVerifiedComplete: () => {},
+    })
+  );
+
+  // SplashScreenAnimated uses non-heading element for Aadesh AI and contributes zero H1 elements
+  assert.ok(!/<h1[\s>]/i.test(splashHtml));
+  assert.ok(/<p\b[^>]*>Aadesh\s*<span[^>]*>AI<\/span><\/p>/i.test(splashHtml));
+
+  const combinedHtml = `${splashHtml}${authGateHtml}`;
+  const h1Matches = [...combinedHtml.matchAll(/<h1[^>]*>([\s\S]*?)<\/h1>/gi)];
+  assert.equal(h1Matches.length, 1);
+  const plainH1 = h1Matches[0][1].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+  assert.equal(plainH1, 'Aadesh AI Global');
+
+  assert.ok(authGateHtml.includes('<h2'));
+  assert.ok(authGateHtml.includes('What You Can Do with Aadesh AI Global'));
+
+  const h3Texts = [...authGateHtml.matchAll(/<h3[^>]*>([\s\S]*?)<\/h3>/gi)].map((m) =>
+    m[1].replace(/<[^>]+>/g, '').trim()
+  );
+  assert.deepEqual(h3Texts, [
+    'Multilingual AI Chat',
+    'Voice and Translation',
+    'Study and Document Assistance',
+    'Creative Image Tools',
+  ]);
+
+  // Verified capabilities & counts match codebase data
+  assert.equal(SUPPORTED_LANGUAGES.length, 19);
+  assert.equal(VOICE_PERSONAS.length, 4);
+  assert.ok(OFFLINE_PHRASEBOOK.length > 0);
+  assert.ok(authGateHtml.includes('19 supported languages'));
+  assert.ok(!authGateHtml.includes('20+'));
+  assert.ok(authGateHtml.includes('About Aadesh AI Global:'));
+  assert.ok(authGateHtml.includes('Created by Aadesh Jaisi'));
+  assert.ok(authGateHtml.includes('voice personas'));
+  assert.ok(authGateHtml.includes('offline travel phrasebook'));
+  assert.ok(authGateHtml.includes('Image Studio'));
+
+  // Mandatory login/signup remains enforced
+  assert.ok(authGateHtml.includes('role="tablist"'));
+  assert.ok(authGateHtml.includes('>Login</button>'));
+  assert.ok(authGateHtml.includes('>Sign Up</button>'));
+  assert.ok(authGateHtml.includes('Login to AI Dashboard'));
+  assert.ok(authGateHtml.includes('Continue with Google'));
+  assert.ok(authGateHtml.includes('Verified account required'));
+  assert.ok(authGateHtml.includes('type="email"'));
+  assert.ok(authGateHtml.includes('type="password"'));
+
+  // No private conversations, user data, or protected app views are rendered publicly
+  assert.ok(!combinedHtml.includes('AdminDashboardView'));
+  assert.ok(!combinedHtml.includes('PowerMemorySection'));
+  assert.ok(!combinedHtml.includes('HistoryView'));
+  assert.ok(!combinedHtml.includes('NavigationDock'));
+  assert.ok(!combinedHtml.includes('aadeshjaisi6@gmail.com'));
+  assert.ok(!combinedHtml.includes('sagarjaisi92@gmail.com'));
+});
+
+test('SplashScreen Suspense fallback renders non-heading paragraph and never adds duplicate H1 alongside MandatoryAuthGate', async () => {
+  const React = await import('react');
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const { SplashScreen } = await import('../components/SplashScreen.tsx');
+  const { MandatoryAuthGate } = await import('../components/MandatoryAuthGate.tsx');
+
+  const splashFallbackHtml = renderToStaticMarkup(
+    React.createElement(SplashScreen, {
+      isAppReady: false,
+      aiConnectionState: 'connecting',
+      initError: null,
+      theme: 'dark',
+      onRetryInit: () => {},
+      onComplete: () => {},
+    })
+  );
+  const authGateHtml = renderToStaticMarkup(
+    React.createElement(MandatoryAuthGate, {
+      firebaseUser: null,
+      onVerifiedComplete: () => {},
+    })
+  );
+
+  // Confirm Suspense rendered the fallback shell and used <p> instead of <h1>
+  assert.ok(splashFallbackHtml.includes('Initializing Aadesh AI...'));
+  assert.ok(!/<h1[\s>]/i.test(splashFallbackHtml));
+  assert.ok(/<p\b[^>]*>Aadesh\s*<span[^>]*>AI<\/span><\/p>/i.test(splashFallbackHtml));
+
+  // Combined fallback + MandatoryAuthGate still yields exactly one semantic H1
+  const combinedFallbackHtml = `${splashFallbackHtml}${authGateHtml}`;
+  const h1Matches = [...combinedFallbackHtml.matchAll(/<h1[^>]*>([\s\S]*?)<\/h1>/gi)];
+  assert.equal(h1Matches.length, 1);
+  const plainH1 = h1Matches[0][1].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+  assert.equal(plainH1, 'Aadesh AI Global');
 });

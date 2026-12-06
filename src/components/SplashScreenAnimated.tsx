@@ -231,7 +231,7 @@ const SplashScreenAnimated: React.FC<SplashScreenProps> = ({
               transition={{ duration: prefersReducedMotion ? 0.15 : 0.45, delay: prefersReducedMotion ? 0 : 0.12 }}
               className="flex flex-wrap items-center justify-center gap-2.5"
             >
-              <h1
+              <p
                 className={`text-3xl sm:text-4xl font-black tracking-tight ${
                   isLightTheme ? 'text-slate-900' : 'text-white'
                 }`}
@@ -240,7 +240,7 @@ const SplashScreenAnimated: React.FC<SplashScreenProps> = ({
                 <span className="bg-gradient-to-r from-purple-400 via-violet-300 to-cyan-300 bg-clip-text text-transparent">
                   AI
                 </span>
-              </h1>
+              </p>
               <span
                 className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-extrabold uppercase tracking-wider border ${
                   isLightTheme
