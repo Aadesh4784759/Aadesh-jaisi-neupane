@@ -11,6 +11,15 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-react';
+import {
+  BarChart,
+  Bar,
+  XAxis,
+  YAxis,
+  Tooltip,
+  ResponsiveContainer,
+  CartesianGrid,
+} from 'recharts';
 import { AppSettings, FocusSessionLog, StudyProgressItem, UserProfile } from '../../types';
 import {
   BUILT_IN_STUDY_SUBJECTS,
@@ -200,6 +209,26 @@ export const StudyModeDashboard: React.FC<StudyModeDashboardProps> = ({
     () => aggregateFocusSessionsBySubject(focusSessions),
     [focusSessions]
   );
+
+  const [chartSubjectFilter, setChartSubjectFilter] = useState<string>('all');
+  const [chartSearchQuery, setChartSearchQuery] = useState<string>('');
+
+  const filteredChartData = useMemo(() => {
+    const raw = subjectFocusTotals.map(item => ({
+      subject: item.subject,
+      minutes: Math.round(item.totalSeconds / 60),
+      sessions: item.sessionCount,
+    }));
+    let res = raw;
+    if (chartSubjectFilter !== 'all') {
+      res = res.filter(item => item.subject.toLowerCase() === chartSubjectFilter.toLowerCase());
+    }
+    if (chartSearchQuery.trim()) {
+      const q = chartSearchQuery.toLowerCase().trim();
+      res = res.filter(item => item.subject.toLowerCase().includes(q));
+    }
+    return res;
+  }, [subjectFocusTotals, chartSubjectFilter, chartSearchQuery]);
   const totalLoggedFocusSeconds = useMemo(
     () => subjectFocusTotals.reduce((acc, item) => acc + item.totalSeconds, 0),
     [subjectFocusTotals]
@@ -476,55 +505,123 @@ export const StudyModeDashboard: React.FC<StudyModeDashboardProps> = ({
                 <strong className="text-white">Log Focus Session</strong> to track study time by subject.
               </div>
             ) : (
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                <div className="space-y-2.5">
-                  {subjectFocusTotals.map((entry) => (
-                    <div key={entry.subject} className="space-y-1">
-                      <div className="flex items-center justify-between text-xs gap-2">
-                        <span className="font-bold text-white truncate">{entry.subject}</span>
-                        <span className="text-purple-200 font-semibold tabular-nums shrink-0">
-                          {formatSessionDuration(entry.totalSeconds)} · {entry.sessionCount}{' '}
-                          {entry.sessionCount === 1 ? 'session' : 'sessions'} ({entry.percentage}%)
-                        </span>
-                      </div>
-                      <div className="h-2 w-full bg-[#090614] rounded-full overflow-hidden border border-white/10">
-                        <div
-                          style={{ width: `${entry.percentage}%` }}
-                          className="h-full rounded-full bg-gradient-to-r from-purple-500 via-fuchsia-500 to-emerald-400 transition-all duration-500"
-                        />
-                      </div>
+              <div className="space-y-5">
+                 {/* Recharts Bar Chart Visualization with Subject Filter and Search */}
+                <div className="p-4 rounded-2xl v2-neu-inset border border-purple-400/20 bg-[#090614]/60 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2.5">
+                    <div className="text-xs font-bold text-purple-200/80">Focus Time Distribution (Minutes)</div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type="text"
+                        value={chartSearchQuery}
+                        onChange={(e) => setChartSearchQuery(e.target.value)}
+                        placeholder="Search subject..."
+                        className="bg-[#130d29] border border-purple-400/30 text-xs text-white placeholder-purple-300/40 rounded-xl px-2.5 py-1.5 focus:outline-none focus:border-sky-400 w-36 sm:w-44"
+                      />
+                      <select
+                        value={chartSubjectFilter}
+                        onChange={(e) => setChartSubjectFilter(e.target.value)}
+                        className="bg-[#130d29] border border-purple-400/30 text-xs text-purple-100 rounded-xl px-2.5 py-1.5 focus:outline-none focus:border-sky-400 cursor-pointer"
+                      >
+                        <option value="all">All Subjects ({subjectFocusTotals.length})</option>
+                        {subjectFocusTotals.map(item => (
+                          <option key={item.subject} value={item.subject}>
+                            {item.subject}
+                          </option>
+                        ))}
+                      </select>
                     </div>
-                  ))}
+                  </div>
+
+                  <div className="h-64 w-full">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart
+                        data={filteredChartData}
+                        margin={{ top: 10, right: 10, left: -20, bottom: 25 }}
+                      >
+                        <CartesianGrid strokeDasharray="3 3" stroke="#3b2d6b" opacity={0.4} />
+                        <XAxis
+                          dataKey="subject"
+                          stroke="#c4b5fd"
+                          fontSize={11}
+                          interval={0}
+                          angle={-15}
+                          textAnchor="end"
+                        />
+                        <YAxis stroke="#c4b5fd" fontSize={11} />
+                        <Tooltip
+                          contentStyle={{
+                            backgroundColor: '#130d29',
+                            borderColor: '#8b5cf6',
+                            borderRadius: '12px',
+                            color: '#fff',
+                            fontSize: '12px',
+                          }}
+                          formatter={(value: any, name: any, item: any) => [
+                            `${value} minutes (${item?.payload?.sessions || 0} sessions)`,
+                            'Focus Time'
+                          ]}
+                        />
+                        <Bar
+                          dataKey="minutes"
+                          fill="#8b5cf6"
+                          radius={[6, 6, 0, 0]}
+                        />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </div>
                 </div>
 
-                <div className="space-y-2 max-h-[220px] overflow-y-auto scroll-pane pr-1">
-                  {focusSessions.slice(0, 8).map((log) => (
-                    <div
-                      key={log.id}
-                      className="p-2.5 rounded-xl v2-neu-inset border border-white/10 flex items-center justify-between gap-2 text-xs"
-                    >
-                      <div className="min-w-0">
-                        <div className="font-bold text-white truncate">
-                          {log.subject}
-                          {log.topic ? ` · ${log.topic}` : ''}
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                  <div className="space-y-2.5">
+                    {subjectFocusTotals.map((entry) => (
+                      <div key={entry.subject} className="space-y-1">
+                        <div className="flex items-center justify-between text-xs gap-2">
+                          <span className="font-bold text-white truncate">{entry.subject}</span>
+                          <span className="text-purple-200 font-semibold tabular-nums shrink-0">
+                            {formatSessionDuration(entry.totalSeconds)} · {entry.sessionCount}{' '}
+                            {entry.sessionCount === 1 ? 'session' : 'sessions'} ({entry.percentage}%)
+                          </span>
                         </div>
-                        <div className="text-[11px] text-purple-200/70 tabular-nums">
-                          {formatSessionDuration(log.durationSeconds)} ·{' '}
-                          {new Date(log.endedAt || log.createdAt).toLocaleDateString()}
+                        <div className="h-2 w-full bg-[#090614] rounded-full overflow-hidden border border-white/10">
+                          <div
+                            style={{ width: `${entry.percentage}%` }}
+                            className="h-full rounded-full bg-gradient-to-r from-purple-500 via-fuchsia-500 to-emerald-400 transition-all duration-500"
+                          />
                         </div>
                       </div>
-                      {onDeleteFocusSession && (
-                        <button
-                          type="button"
-                          onClick={() => void onDeleteFocusSession(log.id)}
-                          aria-label={`Delete focus session for ${log.subject}`}
-                          className="p-1.5 rounded-lg text-rose-300/75 hover:text-rose-200 hover:bg-rose-500/15 cursor-pointer shrink-0"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                    </div>
-                  ))}
+                    ))}
+                  </div>
+
+                  <div className="space-y-2 max-h-[220px] overflow-y-auto scroll-pane pr-1">
+                    {focusSessions.slice(0, 8).map((log) => (
+                      <div
+                        key={log.id}
+                        className="p-2.5 rounded-xl v2-neu-inset border border-white/10 flex items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-bold text-white truncate">
+                            {log.subject}
+                            {log.topic ? ` · ${log.topic}` : ''}
+                          </div>
+                          <div className="text-[11px] text-purple-200/70 tabular-nums">
+                            {formatSessionDuration(log.durationSeconds)} ·{' '}
+                            {new Date(log.endedAt || log.createdAt).toLocaleDateString()}
+                          </div>
+                        </div>
+                        {onDeleteFocusSession && (
+                          <button
+                            type="button"
+                            onClick={() => void onDeleteFocusSession(log.id)}
+                            aria-label={`Delete focus session for ${log.subject}`}
+                            className="p-1.5 rounded-lg text-rose-300/75 hover:text-rose-200 hover:bg-rose-500/15 cursor-pointer shrink-0"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
                 </div>
               </div>
             )}

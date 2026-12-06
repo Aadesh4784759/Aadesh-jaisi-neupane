@@ -108,6 +108,7 @@ interface HeaderProps {
     startedAt?: number;
     endedAt?: number;
   }) => Promise<void> | void;
+  dailyGoalMinutes?: number;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -145,6 +146,7 @@ export const Header: React.FC<HeaderProps> = ({
   availableStudySubjects,
   onSelectPomodoroSubject,
   onCreateFocusSession,
+  dailyGoalMinutes = 120,
 }) => {
   const [statusOpen, setStatusOpen] = useState(false);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
@@ -265,6 +267,12 @@ export const Header: React.FC<HeaderProps> = ({
       );
     }
   };
+
+  const goalSeconds = Math.max(60, (dailyGoalMinutes || 120) * 60);
+  const todayFocus = effectivePomodoro.todayFocusSeconds || 0;
+  const goalRatio = Math.min(1, Math.max(0, todayFocus / goalSeconds));
+  const goalPercent = Math.round(goalRatio * 100);
+  const remainingGoalSeconds = Math.max(0, goalSeconds - todayFocus);
 
   const subjectChoices = React.useMemo(() => {
     const names = new Set<string>(['General Study']);
