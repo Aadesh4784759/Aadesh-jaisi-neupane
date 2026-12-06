@@ -80,6 +80,7 @@ export async function generateSecureAdminBackup(
       'memories',
       'tasks',
       'studyProgress',
+      'focusSessions',
       'generatedImages',
       'automationSchedules',
       'automationLogs',

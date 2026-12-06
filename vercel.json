@@ -9,6 +9,13 @@
       "includeFiles": "{firebase-applet-config.json,server.js,server.ts}"
     }
   },
+  "redirects": [
+    {
+      "source": "/ai-assistant-for-students/",
+      "destination": "/ai-assistant-for-students",
+      "permanent": true
+    }
+  ],
   "rewrites": [
     {
       "source": "/api",
@@ -19,7 +26,11 @@
       "destination": "/api/index?__route=$1"
     },
     {
-      "source": "/((?!api(?:/|$)|assets/|icon\\.svg|favicon\\.ico|manifest\\.json|sw\\.js).*)",
+      "source": "/ai-assistant-for-students",
+      "destination": "/ai-assistant-for-students.html"
+    },
+    {
+      "source": "/((?!api(?:/|$)|assets/|ai-assistant-for-students|icon\\.svg|favicon\\.ico|manifest\\.json|sw\\.js).*)",
       "destination": "/index.html"
     }
   ]

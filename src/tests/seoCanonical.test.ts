@@ -102,14 +102,23 @@ test('index.html has approved title, description, canonical, Open Graph, Twitter
   }
 });
 
-test('public/sitemap.xml, public/sitemap.txt, and public/robots.txt remain unchanged and aligned', () => {
+test('public/sitemap.xml, public/sitemap.txt, and public/robots.txt stay aligned with canonical public URLs', () => {
   const sitemapXml = fs.readFileSync(path.resolve(process.cwd(), 'public/sitemap.xml'), 'utf-8');
   const sitemapTxt = fs.readFileSync(path.resolve(process.cwd(), 'public/sitemap.txt'), 'utf-8');
   const robots = fs.readFileSync(path.resolve(process.cwd(), 'public/robots.txt'), 'utf-8');
 
   assert.ok(sitemapXml.includes('<loc>https://aadesh-ai-global.web.app/</loc>'));
+  assert.ok(sitemapXml.includes('<loc>https://aadesh-ai-global.web.app/ai-assistant-for-students</loc>'));
   assert.ok(!sitemapXml.includes('firebaseapp.com'));
-  assert.equal(sitemapTxt.trim(), 'https://aadesh-ai-global.web.app/');
+  const txtLines = sitemapTxt
+    .trim()
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  assert.deepEqual(txtLines, [
+    'https://aadesh-ai-global.web.app/',
+    'https://aadesh-ai-global.web.app/ai-assistant-for-students',
+  ]);
   assert.ok(robots.includes('Sitemap: https://aadesh-ai-global.web.app/sitemap.xml'));
   assert.ok(robots.includes('Sitemap: https://aadesh-ai-global.web.app/sitemap.txt'));
   assert.ok(!robots.includes('firebaseapp.com'));
@@ -279,5 +288,184 @@ test('Homepage contains H2 What You Can Do with Aadesh AI Global followed by exp
   assert.ok(h3Texts.includes('Nepali AI Assistant Support'));
   assert.ok(h3Texts.includes('AI Assistant for Students & Study'));
   assert.ok(h3Texts.includes('AI Translation Assistant & Voice'));
+});
+
+test('ai-assistant-for-students.html has valid SEO metadata, canonical, structured data, single H1, verified claims, and internal links', async () => {
+  const html = fs.readFileSync(path.resolve(process.cwd(), 'ai-assistant-for-students.html'), 'utf-8');
+
+  const expectedTitle = 'AI Assistant for Students | Aadesh AI Global';
+  const expectedDesc =
+    'Explore Aadesh AI Global, a multilingual AI assistant for students. Get help understanding topics, asking questions, studying, and translating text.';
+  const expectedCanonical = 'https://aadesh-ai-global.web.app/ai-assistant-for-students';
+
+  const titles = html.match(/<title>([\s\S]*?)<\/title>/gi) ?? [];
+  assert.equal(titles.length, 1);
+  assert.ok(titles[0].includes(expectedTitle));
+
+  const descriptions = html.match(/<meta\s+name=["']description["'][\s\S]*?>/gi) ?? [];
+  assert.equal(descriptions.length, 1);
+  assert.ok(descriptions[0].includes(`content="${expectedDesc}"`));
+
+  const canonicalMatches = html.match(/<link\s+rel=["']canonical["'][^>]*>/gi) ?? [];
+  assert.equal(canonicalMatches.length, 1);
+  assert.ok(canonicalMatches[0].includes(`href="${expectedCanonical}"`));
+  assert.ok(!canonicalMatches[0].includes('firebaseapp.com'));
+
+  const ogUrls = html.match(/<meta\s+property=["']og:url["'][^>]*>/gi) ?? [];
+  assert.equal(ogUrls.length, 1);
+  assert.ok(ogUrls[0].includes(`content="${expectedCanonical}"`));
+
+  const ogTitles = html.match(/<meta\s+property=["']og:title["'][^>]*>/gi) ?? [];
+  assert.equal(ogTitles.length, 1);
+  assert.ok(ogTitles[0].includes(`content="${expectedTitle}"`));
+
+  const twitterTitles = html.match(/<meta\s+name=["']twitter:title["'][^>]*>/gi) ?? [];
+  assert.equal(twitterTitles.length, 1);
+  assert.ok(twitterTitles[0].includes(`content="${expectedTitle}"`));
+
+  const ldJsonBlocks = [...html.matchAll(/<script\s+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)];
+  assert.equal(ldJsonBlocks.length, 3);
+
+  const webPageLd = JSON.parse(ldJsonBlocks[0][1]);
+  assert.equal(webPageLd['@context'], 'https://schema.org');
+  assert.equal(webPageLd['@type'], 'WebPage');
+  assert.equal(webPageLd.url, expectedCanonical);
+  assert.equal(webPageLd.isPartOf?.url, 'https://aadesh-ai-global.web.app/');
+
+  const breadcrumbLd = JSON.parse(ldJsonBlocks[1][1]);
+  assert.equal(breadcrumbLd['@type'], 'BreadcrumbList');
+  assert.equal(breadcrumbLd.itemListElement.length, 2);
+  assert.equal(breadcrumbLd.itemListElement[1].item, expectedCanonical);
+
+  const faqLd = JSON.parse(ldJsonBlocks[2][1]);
+  assert.equal(faqLd['@type'], 'FAQPage');
+  assert.equal(faqLd.mainEntity.length, 5);
+  for (const item of faqLd.mainEntity) {
+    assert.equal(item['@type'], 'Question');
+    assert.equal(item.acceptedAnswer['@type'], 'Answer');
+    assert.ok(typeof item.acceptedAnswer.text === 'string' && item.acceptedAnswer.text.length > 0);
+  }
+
+  const h1Matches = [...html.matchAll(/<h1[^>]*>([\s\S]*?)<\/h1>/gi)];
+  assert.equal(h1Matches.length, 1);
+  const plainH1 = h1Matches[0][1].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+  assert.equal(plainH1, 'AI Assistant for Students');
+
+  const h2Matches = [...html.matchAll(/<h2[^>]*>([\s\S]*?)<\/h2>/gi)].map((m) =>
+    m[1].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim()
+  );
+  assert.ok(h2Matches.includes('How Aadesh AI Global Can Help Students'));
+  assert.ok(h2Matches.includes('Why Use Aadesh AI Global?'));
+  assert.ok(h2Matches.includes('Who Can Use It?'));
+  assert.ok(h2Matches.includes('Frequently Asked Questions'));
+  assert.ok(h2Matches.includes('Start Learning with Aadesh AI Global'));
+
+  // Internal links back to homepage and existing public anchor sections
+  assert.ok(html.includes('href="/"'));
+  assert.ok(html.includes('href="/#ai-assistant-students"'));
+  assert.ok(html.includes('href="/#ai-translation-assistant"'));
+  assert.ok(html.includes('href="/#nepali-ai-assistant"'));
+  assert.ok(html.includes('href="/#free-ai-chatbot"'));
+  assert.ok(html.includes('href="/#free-multilingual-access"'));
+
+  // Target keyword coverage & factual editorial guardrails (no fabricated quiz/flashcard claims)
+  const plainText = html
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+
+  for (const kw of [
+    'ai assistant for students',
+    'ai learning assistant for students',
+    'ai study tools',
+    'ai study helper',
+    'free ai assistant for students',
+  ]) {
+    assert.ok(plainText.includes(kw), `Missing keyword on student page: ${kw}`);
+  }
+  assert.ok(!plainText.includes('flashcard'));
+  assert.ok(!plainText.includes('quiz'));
+  assert.ok(plainText.includes('19 languages'));
+  assert.ok(plainText.includes('not a replacement for teachers, textbooks, or independent thinking'));
+
+  // No private credentials or accounts leaked
+  assert.ok(!html.includes('aadeshjaisi6@gmail.com'));
+  assert.ok(!html.includes('sagarjaisi92@gmail.com'));
+  assert.ok(!html.includes('AIza'));
+});
+
+test('Homepage internal links and hosting rewrites connect cleanly to /ai-assistant-for-students', async () => {
+  const React = await import('react');
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const { MandatoryAuthGate } = await import('../components/MandatoryAuthGate.tsx');
+
+  const authGateHtml = renderToStaticMarkup(
+    React.createElement(MandatoryAuthGate, {
+      firebaseUser: null,
+      onVerifiedComplete: () => {},
+    })
+  );
+  assert.ok(authGateHtml.includes('href="/ai-assistant-for-students"'));
+
+  const firebaseJson = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'firebase.json'), 'utf-8'));
+  assert.ok(
+    firebaseJson.hosting.rewrites.some(
+      (r: any) => r.source === '/ai-assistant-for-students' && r.destination === '/ai-assistant-for-students.html'
+    )
+  );
+  assert.ok(
+    firebaseJson.hosting.rewrites.some((r: any) => r.source === '**' && r.destination === '/index.html')
+  );
+
+  const vercelJson = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'vercel.json'), 'utf-8'));
+  assert.ok(
+    Array.isArray(vercelJson.redirects) &&
+      vercelJson.redirects.some(
+        (r: any) =>
+          r.source === '/ai-assistant-for-students/' &&
+          r.destination === '/ai-assistant-for-students' &&
+          r.permanent === true
+      )
+  );
+  assert.ok(
+    vercelJson.rewrites.some(
+      (r: any) => r.source === '/ai-assistant-for-students' && r.destination === '/ai-assistant-for-students.html'
+    )
+  );
+
+  const swJs = fs.readFileSync(path.resolve(process.cwd(), 'public/sw.js'), 'utf-8');
+  assert.ok(swJs.includes("pathname === '/ai-assistant-for-students'"));
+});
+
+test('Static HTML pages contain zero JSX artifacts such as {\' \'} or className', () => {
+  const staticFiles = [
+    path.resolve(process.cwd(), 'index.html'),
+    path.resolve(process.cwd(), 'ai-assistant-for-students.html'),
+  ];
+  const distStudentHtml = path.resolve(process.cwd(), 'dist/ai-assistant-for-students.html');
+  if (fs.existsSync(distStudentHtml)) {
+    staticFiles.push(distStudentHtml);
+  }
+  const distIndexHtml = path.resolve(process.cwd(), 'dist/index.html');
+  if (fs.existsSync(distIndexHtml)) {
+    staticFiles.push(distIndexHtml);
+  }
+
+  for (const filePath of staticFiles) {
+    const rawHtml = fs.readFileSync(filePath, 'utf-8');
+    const htmlWithoutScripts = rawHtml.replace(/<script[\s\S]*?<\/script>/gi, '');
+    assert.doesNotMatch(
+      htmlWithoutScripts,
+      /\{\s*['"`][^'"`]*['"`]\s*\}/,
+      `Found JSX literal expression in static HTML: ${path.basename(filePath)}`
+    );
+    assert.doesNotMatch(
+      htmlWithoutScripts,
+      /\bclassName\s*=/,
+      `Found React className attribute in static HTML: ${path.basename(filePath)}`
+    );
+  }
 });
 

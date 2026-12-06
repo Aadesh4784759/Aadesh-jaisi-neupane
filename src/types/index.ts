@@ -96,7 +96,7 @@ export interface AstrologyReadingResult {
 }
 
 export type BottomNavTab = 'chat' | 'analysis' | 'explore' | 'voice' | 'more' | 'settings';
-export type AppTab = BottomNavTab | 'admin' | 'transfer';
+export type AppTab = BottomNavTab | 'admin' | 'transfer' | 'study';
 
 export interface ChatMessage {
   id: string;
@@ -511,6 +511,19 @@ export interface StudyProgressItem {
   totalQuestions: number;
   language: 'en' | 'ne' | 'bilingual';
   completedAt: number;
+}
+
+export interface FocusSessionLog {
+  id: string;
+  userId?: string;
+  subject: string;
+  topic?: string;
+  durationSeconds: number;
+  phase: 'focus' | 'break';
+  completedPomodoros: number;
+  startedAt: number;
+  endedAt: number;
+  createdAt: number;
 }
 
 export interface StudyMCQQuestion {

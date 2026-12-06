@@ -20,6 +20,10 @@ export default defineConfig(() => {
     },
     build: {
       rolldownOptions: {
+        input: {
+          main: path.resolve(import.meta.dirname, 'index.html'),
+          aiAssistantForStudents: path.resolve(import.meta.dirname, 'ai-assistant-for-students.html'),
+        },
         output: {
           codeSplitting: {
             groups: [

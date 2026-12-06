@@ -25,7 +25,7 @@ import {
   Lightbulb,
   TrendingUp,
 } from 'lucide-react';
-import { AppSettings, ChatSession, EngagementMetrics, UserProfile } from '../types';
+import { AppSettings, ChatSession, EngagementMetrics, FocusSessionLog, UserProfile } from '../types';
 import { SUPPORTED_LANGUAGES } from '../data/languages';
 import {
   fetchUserActivityAnalyticsEvents,
@@ -33,12 +33,17 @@ import {
   UserActivityAnalyticsRecord,
 } from '../utils/firebase';
 import { buildApiUrl } from '../utils/apiConfig';
+import {
+  aggregateFocusSessionsBySubject,
+  formatSessionDuration,
+} from '../utils/pomodoroTimer';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { ActivityTrendsTab } from './ActivityTrendsTab';
 
 interface AnalyticsDashboardProps {
   metrics: EngagementMetrics;
   sessions?: ChatSession[];
+  focusSessions?: FocusSessionLog[];
   user?: UserProfile;
   settings?: AppSettings;
   isOnline?: boolean;
@@ -59,10 +64,19 @@ interface DeepAnalysisResult {
 export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
   metrics,
   sessions = [],
+  focusSessions = [],
   user,
   settings,
   isOnline = true,
 }) => {
+  const subjectTotals = useMemo(
+    () => aggregateFocusSessionsBySubject(focusSessions),
+    [focusSessions]
+  );
+  const totalStudySeconds = useMemo(
+    () => subjectTotals.reduce((sum, item) => sum + item.totalSeconds, 0),
+    [subjectTotals]
+  );
   const [activeAnalyticsTab, setActiveAnalyticsTab] = useState<'overview' | 'trends'>('overview');
   const [analyticsEvents, setAnalyticsEvents] = useState<UserActivityAnalyticsRecord[]>([]);
   const [isLoadingTrendsEvents, setIsLoadingTrendsEvents] = useState(false);
@@ -868,6 +882,47 @@ ${trimmed}`;
             ))}
           </div>
         </div>
+      </div>
+
+      {/* Study Focus Time Aggregated by Subject */}
+      <div className="v2-neu-card rounded-3xl p-5 border border-purple-400/25 space-y-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-3">
+          <div className="flex items-center gap-2">
+            <Clock className="w-4 h-4 text-purple-300" />
+            <h2 className="text-sm font-bold text-white">Study Focus Time by Subject</h2>
+          </div>
+          <span className="text-xs font-bold text-emerald-300 tabular-nums">
+            {formatSessionDuration(totalStudySeconds)} total · {focusSessions.length} sessions
+          </span>
+        </div>
+
+        {subjectTotals.length === 0 ? (
+          <p className="text-xs text-purple-200/75">
+            No Focus Sessions logged yet. Use the Pomodoro timer in the Header to log focus blocks by subject.
+          </p>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {subjectTotals.map((entry) => (
+              <div
+                key={entry.subject}
+                className="p-3 rounded-2xl v2-neu-inset border border-white/10 space-y-1.5"
+              >
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="font-bold text-white truncate">{entry.subject}</span>
+                  <span className="font-semibold text-purple-200 tabular-nums shrink-0">
+                    {formatSessionDuration(entry.totalSeconds)} ({entry.sessionCount})
+                  </span>
+                </div>
+                <div className="h-1.5 w-full bg-[#090614] rounded-full overflow-hidden">
+                  <div
+                    style={{ width: `${entry.percentage}%` }}
+                    className="h-full rounded-full bg-gradient-to-r from-purple-500 to-emerald-400"
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
         </>
       )}

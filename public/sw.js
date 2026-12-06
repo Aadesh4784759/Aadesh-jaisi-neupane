@@ -43,7 +43,9 @@ self.addEventListener('fetch', (event) => {
     event.request.mode === 'navigate' ||
     acceptHeader.includes('text/html') ||
     pathname === '/' ||
-    pathname.endsWith('/index.html');
+    pathname === '/ai-assistant-for-students' ||
+    pathname.endsWith('/index.html') ||
+    pathname.endsWith('.html');
 
   if (isNavigationOrHtml) {
     event.respondWith(

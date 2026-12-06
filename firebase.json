@@ -14,7 +14,18 @@
       "firestore.rules",
       "firebase-blueprint.json"
     ],
+    "redirects": [
+      {
+        "source": "/ai-assistant-for-students/",
+        "destination": "/ai-assistant-for-students",
+        "type": 301
+      }
+    ],
     "rewrites": [
+      {
+        "source": "/ai-assistant-for-students",
+        "destination": "/ai-assistant-for-students.html"
+      },
       {
         "source": "**",
         "destination": "/index.html"
@@ -40,7 +51,16 @@
         ]
       },
       {
-        "source": "/@(index.html|sw.js|manifest.json)",
+        "source": "/ai-assistant-for-students",
+        "headers": [
+          {
+            "key": "Cache-Control",
+            "value": "no-cache, no-store, must-revalidate"
+          }
+        ]
+      },
+      {
+        "source": "/@(index.html|ai-assistant-for-students.html|sw.js|manifest.json)",
         "headers": [
           {
             "key": "Cache-Control",

@@ -860,6 +860,15 @@ export const MandatoryAuthGate: React.FC<MandatoryAuthGateProps> = ({
               <p className="text-[11px] sm:text-xs text-gray-400 leading-relaxed">
                 Use Aadesh AI Global as an AI Assistant for Students to summarize .txt and .md documents, generate study notes, translate .txt, .md, .docx, and .pdf files, check grammar, and scan study pages with camera capture.
               </p>
+              <div className="pt-1">
+                <a
+                  href="/ai-assistant-for-students"
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-purple-300 hover:text-white underline decoration-purple-500/45 underline-offset-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-purple-400 rounded"
+                >
+                  <span>Read AI Assistant for Students guide</span>
+                  <ArrowRight className="w-3 h-3" aria-hidden="true" />
+                </a>
+              </div>
             </article>
 
             <article

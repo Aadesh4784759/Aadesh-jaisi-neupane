@@ -17,6 +17,7 @@ import {
   ExternalLink,
   CheckCircle2,
   Trash2,
+  GraduationCap,
 } from 'lucide-react';
 import {
   AppSettings,
@@ -75,6 +76,7 @@ interface ExploreViewProps {
   onOpenAnalysis: () => void;
   onOpenSettings: () => void;
   onSendPromptToChat: (prompt: string) => void;
+  onOpenStudyMode?: () => void;
 }
 
 const RECOMMENDATION_CATEGORIES: Array<{ id: RecommendationCategoryId; label: string; hint: string }> = [
@@ -109,6 +111,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
   onOpenAnalysis,
   onOpenSettings,
   onSendPromptToChat,
+  onOpenStudyMode,
 }) => {
   const [activeTool, setActiveTool] = useState<ExploreToolId | null>(null);
   const [scannerOpen, setScannerOpen] = useState(false);
@@ -289,12 +292,23 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
   };
 
   const exploreCards: Array<{
-    id: ExploreToolId | 'image-analysis-tab';
+    id: ExploreToolId | 'image-analysis-tab' | 'study-mode-tab';
     title: string;
     subtitle: string;
     icon: React.ComponentType<{ className?: string }>;
     accent: string;
   }> = [
+    ...(onOpenStudyMode
+      ? [
+          {
+            id: 'study-mode-tab' as const,
+            title: 'AI Study Mode',
+            subtitle: 'Socratic AI tutor, 21+ subjects, levels & focus tracking',
+            icon: GraduationCap,
+            accent: 'text-sky-300 bg-sky-500/20 border-sky-400/45',
+          },
+        ]
+      : []),
     {
       id: 'image-generator',
       title: 'Image Generator',
@@ -380,11 +394,15 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                 key={card.id}
                 type="button"
                 onClick={() => {
+                  if (card.id === 'study-mode-tab' && onOpenStudyMode) {
+                    onOpenStudyMode();
+                    return;
+                  }
                   if (card.id === 'image-analysis-tab') {
                     onOpenAnalysis();
                     return;
                   }
-                  setActiveTool(card.id);
+                  setActiveTool(card.id as ExploreToolId);
                 }}
                 className="v2-neu-card glass-card-hover rounded-2xl p-4 sm:p-5 border border-purple-400/25 hover:border-sky-400/60 flex flex-col justify-between gap-3 text-left cursor-pointer min-h-[132px] group transition-all"
               >

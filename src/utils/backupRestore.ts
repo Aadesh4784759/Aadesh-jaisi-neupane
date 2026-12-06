@@ -70,6 +70,9 @@ export function resolveCollectionPath(manifestPath: string, record: any): { path
   if (manifestPath.includes('studyProgress')) {
     return { path: `users/${userId}/studyProgress`, docId };
   }
+  if (manifestPath.includes('focusSessions')) {
+    return { path: `users/${userId}/focusSessions`, docId };
+  }
   if (manifestPath.includes('generatedImages')) {
     return { path: `users/${userId}/generatedImages`, docId };
   }

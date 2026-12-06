@@ -34,6 +34,7 @@ import {
   Edit3,
   X,
   ArrowLeftRight,
+  GraduationCap,
 } from 'lucide-react';
 import {
   AIMemoryItem,
@@ -96,6 +97,7 @@ export type MorePageToolId =
   | 'translation'
   | 'help-support'
   | 'about-v2'
+  | 'study-mode'
   | MoreWorkspaceToolId;
 
 interface MoreViewProps {
@@ -145,6 +147,7 @@ interface MoreViewProps {
     dataUrl?: string;
     textContent?: string;
   }) => void;
+  onOpenStudyMode?: () => void;
 }
 
 type ToolCategoryGroup =
@@ -283,6 +286,14 @@ const TOOL_ITEMS: Array<{
     accentClass: 'text-pink-300 bg-pink-500/20 border-pink-400/35',
   },
   {
+    id: 'study-mode',
+    title: 'AI Study Mode',
+    description: 'Guided Socratic tutor across 21+ subjects with adaptive levels.',
+    category: 'Writing & Productivity',
+    icon: GraduationCap,
+    accentClass: 'text-sky-300 bg-sky-500/20 border-sky-400/40',
+  },
+  {
     id: 'extra-tools',
     title: 'Other Useful AI Tools',
     description: 'Code helper, study tutor, web research, and OCR scanner.',
@@ -367,6 +378,7 @@ export const MoreView: React.FC<MoreViewProps> = ({
   isOwnerAdmin = false,
   onOpenAdmin,
   onAttachTransferredFileToChat,
+  onOpenStudyMode,
 }) => {
   const [selectedTool, setSelectedTool] = useState<MorePageToolId | null>(initialTool);
   const [scannerOpen, setScannerOpen] = useState(false);
@@ -755,6 +767,10 @@ export const MoreView: React.FC<MoreViewProps> = ({
                         key={tool.id}
                         type="button"
                         onClick={() => {
+                          if (tool.id === 'study-mode' && onOpenStudyMode) {
+                            onOpenStudyMode();
+                            return;
+                          }
                           if (tool.id === 'profile-shortcut') {
                             if (onOpenProfile) {
                               onOpenProfile();

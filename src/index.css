@@ -134,6 +134,15 @@ body.light-theme .glass-card .text-emerald-300 {
   color: #047857 !important;
 }
 
+body.light-theme .glass-card .text-sky-200,
+body.light-theme .glass-card .text-sky-300 {
+  color: #0369a1 !important;
+}
+
+body.light-theme .glass-card .text-rose-300 {
+  color: #be123c !important;
+}
+
 body.light-theme .glass-card .bg-\[\#090a0f\],
 body.light-theme .glass-card .bg-\[\#131520\],
 body.light-theme .glass-card .bg-\[\#0c0e17\],
@@ -145,7 +154,11 @@ body.light-theme .glass-card .bg-\[\#0c081a\],
 body.light-theme .glass-card .bg-\[\#090612\],
 body.light-theme .glass-card .bg-\[\#0e0a1e\]\/85,
 body.light-theme .glass-card .bg-\[\#120e24\]\/80,
-body.light-theme .glass-card .bg-\[\#161129\]\/90 {
+body.light-theme .glass-card .bg-\[\#161129\]\/90,
+body.light-theme .v2-neu-card .bg-\[\#0c081a\],
+body.light-theme .v2-neu-card .bg-\[\#0b0718\]\/90,
+body.light-theme .v2-neu-card .bg-\[\#0b0818\],
+body.light-theme .v2-neu-card .bg-\[\#090612\] {
   background-color: #f3f0ff !important;
   border-color: rgba(139, 92, 246, 0.28) !important;
   color: #1e1b4b !important;
@@ -624,4 +637,72 @@ body.focus-mode-relax {
 
 .animate-pulseOpacity {
   animation: pulseOpacity 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+/* Header Pomodoro Study Timer: CSS Breathing Pulse & Focus (Purple) -> Break (Emerald) Color Shift */
+@keyframes pomodoro-breathe-purple {
+  0%, 100% {
+    box-shadow: 0 0 0 1px rgba(168, 85, 247, 0.35), 0 0 14px rgba(147, 51, 234, 0.22);
+    transform: scale(1);
+  }
+  50% {
+    box-shadow: 0 0 0 3px rgba(192, 132, 252, 0.45), 0 0 26px rgba(168, 85, 247, 0.48);
+    transform: scale(1.015);
+  }
+}
+
+@keyframes pomodoro-breathe-emerald {
+  0%, 100% {
+    box-shadow: 0 0 0 1px rgba(16, 185, 129, 0.35), 0 0 14px rgba(16, 185, 129, 0.22);
+    transform: scale(1);
+  }
+  50% {
+    box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.45), 0 0 26px rgba(16, 185, 129, 0.46);
+    transform: scale(1.015);
+  }
+}
+
+.pomodoro-timer-shell {
+  transition:
+    background-color 0.55s ease,
+    border-color 0.55s ease,
+    box-shadow 0.55s ease,
+    color 0.55s ease;
+  will-change: transform, box-shadow;
+}
+
+.pomodoro-phase-focus {
+  border-color: rgba(168, 85, 247, 0.55);
+  background-color: rgba(88, 28, 135, 0.24);
+}
+
+.pomodoro-phase-break {
+  border-color: rgba(52, 211, 153, 0.6);
+  background-color: rgba(6, 78, 59, 0.26);
+}
+
+.pomodoro-timer-shell.pomodoro-phase-focus.pomodoro-breathing-active {
+  border-color: rgba(192, 132, 252, 0.85);
+  animation: pomodoro-breathe-purple 2.8s ease-in-out infinite;
+}
+
+.pomodoro-timer-shell.pomodoro-phase-break.pomodoro-breathing-active {
+  border-color: rgba(52, 211, 153, 0.85);
+  animation: pomodoro-breathe-emerald 2.8s ease-in-out infinite;
+}
+
+body.light-theme .pomodoro-phase-focus {
+  background-color: rgba(243, 232, 255, 0.92) !important;
+  border-color: rgba(124, 58, 237, 0.42) !important;
+}
+
+body.light-theme .pomodoro-phase-break {
+  background-color: rgba(236, 253, 245, 0.94) !important;
+  border-color: rgba(5, 150, 105, 0.45) !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pomodoro-timer-shell.pomodoro-breathing-active {
+    animation: none;
+  }
 }

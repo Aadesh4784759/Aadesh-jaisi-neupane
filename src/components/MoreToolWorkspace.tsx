@@ -306,8 +306,22 @@ export const MoreToolWorkspace: React.FC<MoreToolWorkspaceProps> = ({
           const data = await res.json();
           if (!res.ok) throw new Error(data.error || 'Study assistant failed.');
           setOutputTitle(data.title || 'Study Notes');
-          setOutputText(data.content || data.summary || '');
-          if (Array.isArray(data.keyPoints)) setKeyPoints(data.keyPoints);
+          const notesBody = [
+            data.notesMarkdown || data.content || data.summary || '',
+            data.nepaliSummary ? `\n\n### नेपाली सारांश (Nepali Summary)\n${data.nepaliSummary}` : '',
+          ]
+            .filter(Boolean)
+            .join('');
+          setOutputText(notesBody);
+          if (Array.isArray(data.keyPoints)) {
+            setKeyPoints(data.keyPoints);
+          } else if (Array.isArray(data.questions) && data.questions.length > 0) {
+            setKeyPoints(
+              data.questions
+                .slice(0, 4)
+                .map((q: any, idx: number) => `Q${idx + 1}: ${q.question}`)
+            );
+          }
         } else {
           const res = await fetch(buildApiUrl('/api/research'), {
             method: 'POST',

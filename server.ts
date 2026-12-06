@@ -6715,6 +6715,450 @@ If mode is "mcq", "practice_test", or "exam_prep", generate ${count} well-crafte
   }
 });
 
+// 7B. ADVANCED AI STUDY MODE TUTOR ENDPOINT (Socratic + Direct, Multilingual, Provider Failover)
+app.post('/api/study/tutor', requireAuthenticatedUser, async (req: Request, res: Response): Promise<void> => {
+  const startTime = Date.now();
+  try {
+    const {
+      subject = 'General Knowledge',
+      topic = '',
+      question = '',
+      level = 'Intermediate',
+      teachingStyle = 'Socratic',
+      explanationLength = 'Medium',
+      guidanceMode = 'socratic_hint',
+      language = 'en',
+      studyGoal = 'understand_concept',
+      history = [],
+      memoryContext,
+      aiProvider,
+      aiModel,
+      autoFailover = true,
+    } = req.body || {};
+
+    const cleanQuestion = String(question || '').trim().slice(0, 4000);
+    const cleanTopic = String(topic || '').trim().slice(0, 400);
+    const cleanSubject = String(subject || 'General Knowledge').trim().slice(0, 120) || 'General Knowledge';
+
+    if (!cleanQuestion && !cleanTopic) {
+      res.status(400).json({ ok: false, error: 'Please provide a question or study topic.' });
+      return;
+    }
+
+    const safeLevel = ['Beginner', 'Elementary', 'Intermediate', 'Advanced', 'Expert'].includes(String(level))
+      ? String(level)
+      : 'Intermediate';
+    const safeStyle = ['Friendly', 'Detailed', 'Exam-focused', 'Socratic'].includes(String(teachingStyle))
+      ? String(teachingStyle)
+      : 'Socratic';
+    const safeLength = ['Short', 'Medium', 'Detailed'].includes(String(explanationLength))
+      ? String(explanationLength)
+      : 'Medium';
+    const safeGuidance = ['socratic_hint', 'direct_explain', 'step_by_step', 'practice_check'].includes(String(guidanceMode))
+      ? String(guidanceMode)
+      : 'socratic_hint';
+    const safeGoal = ['understand_concept', 'exam_prep', 'homework_help', 'revision'].includes(String(studyGoal))
+      ? String(studyGoal)
+      : 'understand_concept';
+
+    const langCode = String(language || 'en').trim().slice(0, 20) || 'en';
+    const langName = langCode === 'bilingual' ? 'English and Nepali' : (LANGUAGE_NAMES[langCode] || langCode);
+
+    const levelDirectives: Record<string, string> = {
+      Beginner: 'Use plain everyday language, gentle analogies, zero jargon, and tiny steps.',
+      Elementary: 'Keep foundational with simple concrete examples and encouraging wording.',
+      Intermediate: 'Use high-school / introductory-college clarity with worked steps.',
+      Advanced: 'Explore deeper theory, edge cases, derivations, and conceptual connections.',
+      Expert: 'Deliver technical rigor, nuances, formal precision, and advanced synthesis.',
+    };
+    const styleDirectives: Record<string, string> = {
+      Socratic: 'Lead with guided discovery: give useful framing + hint and ask a guiding check question.',
+      Friendly: 'Warm, patient, encouraging mentor voice.',
+      Detailed: 'Systematic breakdown with numbered steps, definitions, and concrete worked examples.',
+      'Exam-focused': 'Highlight key definitions, marking criteria, common traps, and quick recall cues.',
+    };
+    const lengthDirectives: Record<string, string> = {
+      Short: 'Keep concise (2–4 focused paragraphs or tight bullets).',
+      Medium: 'Balanced depth with one clear worked example.',
+      Detailed: 'Thorough walkthrough with multiple angles, examples, and pitfalls.',
+    };
+    const guidanceDirectives: Record<string, string> = {
+      socratic_hint:
+        'SOCRATIC HINT-FIRST MODE: Scaffold the reasoning with hints and guiding questions rather than giving away a full passive answer immediately (unless the learner asks for a pure definition).',
+      direct_explain:
+        'DIRECT EXPLANATION MODE: Provide a clear, direct, structured explanation immediately, followed by a quick check question.',
+      step_by_step:
+        'STEP-BY-STEP MODE: Walk through the solution or concept sequentially (Step 1, Step 2, Step 3).',
+      practice_check:
+        'PRACTICE CHECK MODE: Assess the student’s reasoning constructively, highlight what is right/missing, and pose a follow-up check.',
+    };
+    const goalDirectives: Record<string, string> = {
+      understand_concept: 'deep conceptual clarity',
+      exam_prep: 'exam readiness and high-yield recall',
+      homework_help: 'guided homework problem solving',
+      revision: 'rapid structured revision',
+    };
+
+    const langInstruction =
+      langCode === 'bilingual'
+        ? 'Respond in clear English AND include helpful Nepali (नेपाली) explanations/key terms.'
+        : `Write the tutoring response naturally in ${langName} (${langCode}). Preserve formulas and code syntax accurately.`;
+
+    const memoryBlock = buildMemoryBlock(memoryContext);
+    const systemInstruction = `You are the Aadesh AI Study Mode Tutor ("One AI. Endless Possibilities.").
+Subject: ${cleanSubject}
+Topic Focus: ${cleanTopic || 'General topic in ' + cleanSubject}
+Teaching Level: ${safeLevel} (${levelDirectives[safeLevel]})
+Teaching Style: ${safeStyle} (${styleDirectives[safeStyle]})
+Length: ${safeLength} (${lengthDirectives[safeLength]})
+Student Goal: ${goalDirectives[safeGoal]}
+${guidanceDirectives[safeGuidance]}
+Language Rule: ${langInstruction}${memoryBlock}
+
+If the question is ambiguous or missing values, point out what is missing honestly and ask a focused clarifying question.
+Return clean Markdown in "reply", a helpful "hint" (optional or empty string), a concise "checkQuestion" to test active understanding, 2-3 short clickable "nextSteps" prompts, and a concise "detectedTopic" label.`;
+
+    const promptText = cleanTopic
+      ? `[Topic: ${cleanTopic}]\n${cleanQuestion || `Help me study ${cleanTopic} in ${cleanSubject}.`}`
+      : cleanQuestion;
+
+    const normalizedHistory = Array.isArray(history)
+      ? history
+          .slice(-8)
+          .filter((m: any) => m && typeof m.content === 'string' && m.content.trim() && !m.isError)
+          .map((m: any) => ({
+            role: m.role === 'user' ? ('user' as const) : ('assistant' as const),
+            content: String(m.content).slice(0, 3000),
+          }))
+      : [];
+
+    const requestedProvider = normalizeAIProviderId(aiProvider);
+    const requestedModel = typeof aiModel === 'string' ? aiModel.trim() : '';
+    const isAutoFailover = autoFailover !== false;
+
+    const { orderedCandidates, skippedDueToCooldown } = resolveOrderedFailoverCandidates({
+      preferredProvider: requestedProvider,
+      autoFailoverEnabled: isAutoFailover,
+      isConfigured: isProviderConfiguredOnServer,
+      cooldowns: providerFailoverCooldowns,
+    });
+
+    if (orderedCandidates.length === 0) {
+      const meta = AI_PROVIDER_METADATA[requestedProvider];
+      res.status(400).json({
+        ok: false,
+        error: `${meta.name} is not configured on the server. Set ${meta.envVarName}.`,
+      });
+      return;
+    }
+
+    let lastFailoverError: any = null;
+    let firstFailedInfo: {
+      failedProvider: AIProviderId;
+      failedModel?: string;
+      reasonCode: string;
+      errorMessage: string;
+    } | null = skippedDueToCooldown.includes(requestedProvider)
+      ? {
+          failedProvider: requestedProvider,
+          failedModel: requestedModel || AI_PROVIDER_METADATA[requestedProvider].defaultModel,
+          reasonCode: 'COOLDOWN_ACTIVE',
+          errorMessage: 'Preferred provider temporarily in cooldown.',
+        }
+      : null;
+
+    const defaultNextSteps = [
+      'Explain even simpler',
+      'Give me a real-world example',
+      safeGuidance === 'socratic_hint' ? 'Show the full explanation' : 'Quiz me with a quick question',
+    ];
+
+    for (let pIdx = 0; pIdx < orderedCandidates.length; pIdx++) {
+      const activeProviderToTry = orderedCandidates[pIdx];
+
+      if (activeProviderToTry === 'cloudflare') {
+        if (!isCloudflareConfiguredAndEnabled()) continue;
+        let attemptedModel = activeProviderToTry === requestedProvider ? requestedModel : '';
+        try {
+          const cfMessages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
+            {
+              role: 'system',
+              content: `${systemInstruction}\n\nReturn valid JSON:\n{"reply":"markdown tutor response","hint":"short helpful hint","checkQuestion":"1 active recall check question","nextSteps":["short action 1","short action 2","short action 3"],"detectedTopic":"short topic title"}`,
+            },
+            ...normalizedHistory,
+            { role: 'user', content: promptText },
+          ];
+          const cfResult = await callCloudflareChatCompletion({
+            requestedModel: activeProviderToTry === requestedProvider ? requestedModel : undefined,
+            messages: cfMessages,
+            temperature: 0.45,
+            maxTokens: 900,
+            timeoutMs: 24000,
+            res,
+          });
+          attemptedModel = cfResult.modelUsed;
+          let parsed: Record<string, any> = {};
+          try {
+            parsed = extractJsonText(cfResult.text);
+          } catch {}
+          const latencyMs = Date.now() - startTime;
+          recordProviderGenerationResult('cloudflare', {
+            verified: true,
+            model: cfResult.modelUsed,
+            latencyMs,
+            source: 'chat',
+          });
+          providerFailoverCooldowns.delete('cloudflare');
+          res.json({
+            ok: true,
+            reply: parsed.reply || cfResult.text,
+            hint: typeof parsed.hint === 'string' ? parsed.hint : '',
+            checkQuestion: typeof parsed.checkQuestion === 'string' ? parsed.checkQuestion : '',
+            nextSteps: Array.isArray(parsed.nextSteps) && parsed.nextSteps.length > 0 ? parsed.nextSteps.slice(0, 4) : defaultNextSteps,
+            detectedTopic: parsed.detectedTopic || cleanTopic || cleanSubject,
+            providerUsed: 'cloudflare',
+            modelUsed: cfResult.modelUsed,
+            failoverOccurred: activeProviderToTry !== requestedProvider,
+            latencyMs,
+          });
+          return;
+        } catch (cfErr: any) {
+          lastFailoverError = cfErr;
+          const isEligible = isProviderFailoverEligibleError(cfErr);
+          const reasonCode = extractFailoverReasonCode(cfErr);
+          const safeErrText = sanitizeErrorMessage(cfErr);
+          recordProviderGenerationResult('cloudflare', {
+            verified: false,
+            model: attemptedModel || 'cloudflare-catalog',
+            latencyMs: Date.now() - startTime,
+            error: safeErrText,
+            code: reasonCode,
+            source: 'chat',
+          });
+          if (!isEligible || !isAutoFailover || pIdx === orderedCandidates.length - 1) {
+            if (!isEligible || !isAutoFailover) throw cfErr;
+            break;
+          }
+          providerFailoverCooldowns.set('cloudflare', Date.now() + PROVIDER_FAILOVER_COOLDOWN_MS);
+          if (!firstFailedInfo) {
+            firstFailedInfo = { failedProvider: 'cloudflare', failedModel: attemptedModel, reasonCode, errorMessage: safeErrText };
+          }
+          continue;
+        }
+      }
+
+      if (activeProviderToTry === 'groq' || activeProviderToTry === 'openrouter') {
+        const apiKey = activeProviderToTry === 'groq' ? getGroqApiKey() : getOpenRouterApiKey();
+        if (!apiKey) continue;
+        let attemptedModel = AI_PROVIDER_METADATA[activeProviderToTry].defaultModel;
+        try {
+          const catalogResult =
+            activeProviderToTry === 'groq'
+              ? await fetchGroqModelsCached(apiKey)
+              : await fetchOpenRouterCatalogCached();
+          const targetModelParam = activeProviderToTry === requestedProvider ? requestedModel : undefined;
+          const resolvedModel = resolveSafeModelForProvider(activeProviderToTry, catalogResult.models, targetModelParam, {
+            allowPaidExplicit: activeProviderToTry === requestedProvider && Boolean(requestedModel),
+            requireInCatalog: catalogResult.source === 'live',
+          });
+          attemptedModel = resolvedModel.modelId;
+
+          const oaiMessages = buildOpenAICompatibleMessages({
+            provider: activeProviderToTry,
+            modelId: resolvedModel.modelId,
+            supportsVision: false,
+            systemInstruction: `${systemInstruction}\n\nReturn valid JSON:\n{"reply":"markdown tutor response","hint":"short helpful hint","checkQuestion":"1 active recall check question","nextSteps":["short action 1","short action 2","short action 3"],"detectedTopic":"short topic title"}`,
+            messages: normalizedHistory.map((m) => ({ role: m.role === 'user' ? 'user' : 'model', content: m.content })),
+            currentTextPrompt: promptText,
+          });
+
+          const { text: rawText, modelUsed } = await callOpenAICompatibleCompletion({
+            provider: activeProviderToTry,
+            apiKey,
+            model: resolvedModel.modelId,
+            messages: oaiMessages,
+            jsonMode: true,
+            timeoutMs: 24000,
+            allowFreeRouterFallback: activeProviderToTry === 'openrouter' && resolvedModel.isFree,
+          });
+
+          let parsed: Record<string, any> = {};
+          try {
+            parsed = extractJsonText(rawText);
+          } catch {}
+          const latencyMs = Date.now() - startTime;
+          recordProviderGenerationResult(activeProviderToTry, {
+            verified: true,
+            model: modelUsed,
+            latencyMs,
+            source: 'chat',
+          });
+          providerFailoverCooldowns.delete(activeProviderToTry);
+          const isFailover = activeProviderToTry !== requestedProvider;
+          if (isFailover && firstFailedInfo) {
+            recordFailoverEvent({
+              failedProvider: firstFailedInfo.failedProvider,
+              failedModel: firstFailedInfo.failedModel,
+              reasonCode: firstFailedInfo.reasonCode,
+              errorMessage: firstFailedInfo.errorMessage,
+              fallbackProvider: activeProviderToTry,
+              fallbackModel: modelUsed,
+              success: true,
+              endpoint: '/api/study/tutor',
+              latencyMs,
+            });
+          }
+          res.json({
+            ok: true,
+            reply: parsed.reply || rawText,
+            hint: typeof parsed.hint === 'string' ? parsed.hint : '',
+            checkQuestion: typeof parsed.checkQuestion === 'string' ? parsed.checkQuestion : '',
+            nextSteps: Array.isArray(parsed.nextSteps) && parsed.nextSteps.length > 0 ? parsed.nextSteps.slice(0, 4) : defaultNextSteps,
+            detectedTopic: parsed.detectedTopic || cleanTopic || cleanSubject,
+            providerUsed: activeProviderToTry,
+            modelUsed,
+            failoverOccurred: isFailover,
+            latencyMs,
+          });
+          return;
+        } catch (oaiErr: any) {
+          lastFailoverError = oaiErr;
+          const isEligible = isProviderFailoverEligibleError(oaiErr);
+          const reasonCode = extractFailoverReasonCode(oaiErr);
+          const safeErrText = sanitizeErrorMessage(oaiErr);
+          recordProviderGenerationResult(activeProviderToTry, {
+            verified: false,
+            model: attemptedModel,
+            latencyMs: Date.now() - startTime,
+            error: safeErrText,
+            code: reasonCode,
+            source: 'chat',
+          });
+          if (!isEligible || !isAutoFailover || pIdx === orderedCandidates.length - 1) {
+            if (!isEligible || !isAutoFailover) throw oaiErr;
+            break;
+          }
+          providerFailoverCooldowns.set(activeProviderToTry, Date.now() + PROVIDER_FAILOVER_COOLDOWN_MS);
+          if (!firstFailedInfo) {
+            firstFailedInfo = { failedProvider: activeProviderToTry, failedModel: attemptedModel, reasonCode, errorMessage: safeErrText };
+          }
+          continue;
+        }
+      }
+
+      // Google Gemini execution
+      const ai = getGeminiClient();
+      if (!ai) continue;
+      let attemptedGemModel = sanitizeModelName(
+        activeProviderToTry === requestedProvider && requestedModel
+          ? requestedModel
+          : process.env.GEMINI_MODEL || GEMINI_RELIABLE_OVERLOAD_MODEL
+      );
+      try {
+        const contents = [
+          ...normalizedHistory.map((m) => ({
+            role: m.role === 'user' ? ('user' as const) : ('model' as const),
+            parts: [{ text: m.content }],
+          })),
+          { role: 'user' as const, parts: [{ text: promptText }] },
+        ];
+
+        const { response, modelUsed } = await generateWithModelFallback(
+          ai,
+          (model) => ({
+            model,
+            contents,
+            config: {
+              systemInstruction,
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  reply: { type: Type.STRING, description: 'Clear Markdown study tutor response.' },
+                  hint: { type: Type.STRING, description: 'Concise guiding hint if helpful, otherwise empty string.' },
+                  checkQuestion: { type: Type.STRING, description: 'A short check-for-understanding question.' },
+                  nextSteps: { type: Type.ARRAY, items: { type: Type.STRING } },
+                  detectedTopic: { type: Type.STRING },
+                },
+                required: ['reply', 'checkQuestion', 'nextSteps'],
+              },
+            },
+          }),
+          15000,
+          24000
+        );
+        attemptedGemModel = modelUsed;
+        const parsed = extractJsonText(response.text || '');
+        const latencyMs = Date.now() - startTime;
+        recordProviderGenerationResult('gemini', {
+          verified: true,
+          model: modelUsed,
+          latencyMs,
+          source: 'chat',
+        });
+        providerFailoverCooldowns.delete('gemini');
+        const isFailover = activeProviderToTry !== requestedProvider;
+        if (isFailover && firstFailedInfo) {
+          recordFailoverEvent({
+            failedProvider: firstFailedInfo.failedProvider,
+            failedModel: firstFailedInfo.failedModel,
+            reasonCode: firstFailedInfo.reasonCode,
+            errorMessage: firstFailedInfo.errorMessage,
+            fallbackProvider: 'gemini',
+            fallbackModel: modelUsed,
+            success: true,
+            endpoint: '/api/study/tutor',
+            latencyMs,
+          });
+        }
+        res.json({
+          ok: true,
+          reply: parsed.reply || response.text || '',
+          hint: typeof parsed.hint === 'string' ? parsed.hint : '',
+          checkQuestion: typeof parsed.checkQuestion === 'string' ? parsed.checkQuestion : '',
+          nextSteps: Array.isArray(parsed.nextSteps) && parsed.nextSteps.length > 0 ? parsed.nextSteps.slice(0, 4) : defaultNextSteps,
+          detectedTopic: parsed.detectedTopic || cleanTopic || cleanSubject,
+          providerUsed: 'gemini',
+          modelUsed,
+          failoverOccurred: isFailover,
+          latencyMs,
+        });
+        return;
+      } catch (gemErr: any) {
+        lastFailoverError = gemErr;
+        const isEligible = isProviderFailoverEligibleError(gemErr);
+        const reasonCode = extractFailoverReasonCode(gemErr);
+        const safeErrText = sanitizeErrorMessage(gemErr);
+        recordProviderGenerationResult('gemini', {
+          verified: false,
+          model: attemptedGemModel,
+          latencyMs: Date.now() - startTime,
+          error: safeErrText,
+          code: reasonCode,
+          source: 'chat',
+        });
+        if (!isEligible || !isAutoFailover || pIdx === orderedCandidates.length - 1) {
+          if (!isEligible || !isAutoFailover) throw gemErr;
+          break;
+        }
+        providerFailoverCooldowns.set('gemini', Date.now() + PROVIDER_FAILOVER_COOLDOWN_MS);
+        if (!firstFailedInfo) {
+          firstFailedInfo = { failedProvider: 'gemini', failedModel: attemptedGemModel, reasonCode, errorMessage: safeErrText };
+        }
+        continue;
+      }
+    }
+
+    throw lastFailoverError || new Error('All configured AI providers failed for Study Tutor.');
+  } catch (err: any) {
+    res.status(isAuthFailure(err) ? 401 : 502).json({
+      ok: false,
+      error: sanitizeErrorMessage(err),
+      latencyMs: Date.now() - startTime,
+    });
+  }
+});
+
 // 8. PDF & DOCUMENT AI ENDPOINT (PDF, DOCX, CSV, TXT, MD, JSON)
 app.post('/api/document', requireAuthenticatedUser, async (req: Request, res: Response): Promise<void> => {
   const startTime = Date.now();
@@ -7979,8 +8423,25 @@ async function startServer() {
       server: { middlewareMode: true },
       appType: 'spa',
     });
+    app.get(['/ai-assistant-for-students', '/ai-assistant-for-students/'], async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const htmlPath = path.resolve(safeDirname, 'ai-assistant-for-students.html');
+        const rawHtml = fs.readFileSync(htmlPath, 'utf-8');
+        const transformed = await vite.transformIndexHtml(req.originalUrl, rawHtml);
+        res.status(200).set({ 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache, no-store, must-revalidate' }).end(transformed);
+      } catch (err) {
+        next(err);
+      }
+    });
     app.use(vite.middlewares);
   } else {
+    app.get('/ai-assistant-for-students/', (_req: Request, res: Response) => {
+      res.redirect(301, '/ai-assistant-for-students');
+    });
+    app.get('/ai-assistant-for-students', (_req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.sendFile(path.resolve(safeDirname, 'dist', 'ai-assistant-for-students.html'));
+    });
     app.use(express.static(path.resolve(safeDirname, 'dist')));
     app.get('*', (_req: Request, res: Response) => {
       res.sendFile(path.resolve(safeDirname, 'dist', 'index.html'));

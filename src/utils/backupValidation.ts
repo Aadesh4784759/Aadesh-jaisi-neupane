@@ -13,6 +13,7 @@ export const AUTHORIZED_BACKUP_COLLECTION_TEMPLATES = new Set<string>([
   'users/{userId}/memories',
   'users/{userId}/tasks',
   'users/{userId}/studyProgress',
+  'users/{userId}/focusSessions',
   'users/{userId}/generatedImages',
   'users/{userId}/automationSchedules',
   'users/{userId}/automationLogs',
@@ -83,6 +84,10 @@ const COLLECTION_ALLOWED_FIELDS: Record<string, Set<string>> = {
   ]),
   'users/{userId}/studyProgress': new Set([
     'id', 'userId', 'topic', 'mode', 'score', 'totalQuestions', 'language', 'completedAt',
+  ]),
+  'users/{userId}/focusSessions': new Set([
+    'id', 'userId', 'subject', 'topic', 'durationSeconds', 'phase',
+    'completedPomodoros', 'startedAt', 'endedAt', 'createdAt',
   ]),
   'users/{userId}/generatedImages': new Set([
     'id', 'userId', 'prompt', 'revisedPrompt', 'style', 'aspectRatio', 'resolution',

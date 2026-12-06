@@ -46,6 +46,7 @@ import {
   GeneratedImageItem,
   PersonalTask,
   StudyProgressItem,
+  FocusSessionLog,
   SuggestionAnalyticsItem,
   SuggestionCategory,
   UserProfile,
@@ -2401,6 +2402,98 @@ export async function saveStudyProgressToFirestore(
     if (err instanceof Error && err.message.toLowerCase().includes('permission')) {
       handleFirestoreError(err, OperationType.WRITE, path);
     }
+  }
+}
+
+export async function loadFocusSessionsFromFirestore(userId: string): Promise<FocusSessionLog[]> {
+  if (!db || !auth?.currentUser || auth.currentUser.uid !== userId) return [];
+  const uid = safeDocId(userId);
+  const path = `users/${uid}/focusSessions`;
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'users', uid, 'focusSessions'), orderBy('createdAt', 'desc'), limit(120))
+    );
+    return snap.docs.map((d) => {
+      const data = d.data();
+      const createdAtMs = data.createdAt ? new Date(data.createdAt).getTime() : Date.now();
+      const startedAtMs = data.startedAt ? new Date(data.startedAt).getTime() : createdAtMs;
+      const endedAtMs = data.endedAt ? new Date(data.endedAt).getTime() : createdAtMs;
+      return {
+        id: data.id || d.id,
+        userId: uid,
+        subject: typeof data.subject === 'string' && data.subject.trim() ? data.subject : 'General Study',
+        ...(typeof data.topic === 'string' && data.topic.trim() ? { topic: data.topic.trim() } : {}),
+        durationSeconds:
+          typeof data.durationSeconds === 'number' && Number.isFinite(data.durationSeconds)
+            ? Math.max(1, Math.floor(data.durationSeconds))
+            : 60,
+        phase: data.phase === 'break' ? 'break' : 'focus',
+        completedPomodoros:
+          typeof data.completedPomodoros === 'number' && Number.isFinite(data.completedPomodoros)
+            ? Math.max(0, Math.floor(data.completedPomodoros))
+            : 0,
+        startedAt: Number.isFinite(startedAtMs) ? startedAtMs : createdAtMs,
+        endedAt: Number.isFinite(endedAtMs) ? endedAtMs : createdAtMs,
+        createdAt: Number.isFinite(createdAtMs) ? createdAtMs : Date.now(),
+      };
+    });
+  } catch (err) {
+    if (err instanceof Error && err.message.toLowerCase().includes('permission')) {
+      handleFirestoreError(err, OperationType.LIST, path);
+    }
+    return [];
+  }
+}
+
+export async function saveFocusSessionToFirestore(
+  userId: string,
+  log: FocusSessionLog
+): Promise<void> {
+  if (!db || !auth?.currentUser || auth.currentUser.uid !== userId) return;
+  const uid = safeDocId(userId);
+  const logId = safeDocId(log.id);
+  const path = `users/${uid}/focusSessions/${logId}`;
+  const cleanSubject = (log.subject || 'General Study').trim().slice(0, 120) || 'General Study';
+  const cleanTopic = typeof log.topic === 'string' ? log.topic.trim().slice(0, 200) : '';
+  const payload: Record<string, unknown> = {
+    id: logId,
+    userId: uid,
+    subject: cleanSubject,
+    durationSeconds: Math.max(1, Math.min(43200, Math.floor(log.durationSeconds || 1))),
+    phase: log.phase === 'break' ? 'break' : 'focus',
+    completedPomodoros: Math.max(0, Math.min(500, Math.floor(log.completedPomodoros || 0))),
+    startedAt: new Date(log.startedAt || Date.now()).toISOString(),
+    endedAt: new Date(log.endedAt || Date.now()).toISOString(),
+    createdAt: new Date(log.createdAt || Date.now()).toISOString(),
+  };
+  if (cleanTopic) {
+    payload.topic = cleanTopic;
+  }
+  try {
+    await setDoc(doc(db, 'users', uid, 'focusSessions', logId), payload);
+  } catch (err) {
+    if (err instanceof Error && err.message.toLowerCase().includes('permission')) {
+      handleFirestoreError(err, OperationType.WRITE, path);
+    }
+    throw err;
+  }
+}
+
+export async function deleteFocusSessionFromFirestore(
+  userId: string,
+  logId: string
+): Promise<void> {
+  if (!db || !auth?.currentUser || auth.currentUser.uid !== userId) return;
+  const uid = safeDocId(userId);
+  const safeId = safeDocId(logId);
+  const path = `users/${uid}/focusSessions/${safeId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'focusSessions', safeId));
+  } catch (err) {
+    if (err instanceof Error && err.message.toLowerCase().includes('permission')) {
+      handleFirestoreError(err, OperationType.DELETE, path);
+    }
+    throw err;
   }
 }
 

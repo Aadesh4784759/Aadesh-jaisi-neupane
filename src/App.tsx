@@ -9,6 +9,7 @@ import {
   ChatMessage,
   ChatSession,
   EngagementMetrics,
+  FocusSessionLog,
   GeotaggedMedia,
   LocationData,
   MemoryCategory,
@@ -64,10 +65,36 @@ import { Header } from './components/Header';
 import { NavigationDock, BottomNavTab } from './components/NavigationDock';
 import { FuturisticBackground } from './components/FuturisticBackground';
 import { SplashScreen } from './components/SplashScreen';
+import {
+  applyPomodoroPreset,
+  loadLocalFocusSessions,
+  loadPomodoroState,
+  markFocusSessionLogged,
+  playPomodoroChime,
+  PomodoroState,
+  resetActiveChatFocusTime,
+  resetPomodoroTimer,
+  saveLocalFocusSessions,
+  savePomodoroState,
+  setPomodoroActiveSubject,
+  switchPomodoroPhase,
+  tickPomodoroState,
+  togglePomodoroStartPause,
+} from './utils/pomodoroTimer';
+import {
+  BUILT_IN_STUDY_SUBJECTS,
+  loadCustomStudySubjects,
+} from './utils/studyMode';
 
 const ChatView = lazy(() => import('./components/ChatView').then((m) => ({ default: m.ChatView })));
 const AnalyticsDashboard = lazy(() =>
   import('./components/AnalyticsDashboard').then((m) => ({ default: m.AnalyticsDashboard }))
+);
+const ExploreView = lazy(() =>
+  import('./components/ExploreView').then((m) => ({ default: m.ExploreView }))
+);
+const StudyModeDashboard = lazy(() =>
+  import('./components/study/StudyModeDashboard').then((m) => ({ default: m.StudyModeDashboard }))
 );
 const TransferView = lazy(() =>
   import('./components/TransferView').then((m) => ({ default: m.TransferView }))
@@ -164,6 +191,9 @@ import {
   recordSuggestedReplyClickInFirestore,
   loadTopSuggestedReplyPatternsFromFirestore,
   subscribeToPlatformAnnouncement,
+  loadFocusSessionsFromFirestore,
+  saveFocusSessionToFirestore,
+  deleteFocusSessionFromFirestore,
   getAuthHeaders,
   logOut,
 } from './utils/firebase';
@@ -195,7 +225,7 @@ import {
   retrieveRelevantMemories,
 } from './utils/powerMemory';
 
-type AppTab = BottomNavTab | 'admin' | 'transfer';
+type AppTab = BottomNavTab | 'admin' | 'transfer' | 'study';
 
 function playSoftNotificationChime() {
   try {
@@ -1803,6 +1833,152 @@ export default function App() {
       targetLanguage: settings.aiResponseLanguage || settings.defaultTargetLanguage || 'en',
       messages: [],
     };
+
+  const [pomodoroState, setPomodoroState] = useState<PomodoroState>(() =>
+    loadPomodoroState(getStoredUser().id)
+  );
+  const [focusSessions, setFocusSessions] = useState<FocusSessionLog[]>(() =>
+    loadLocalFocusSessions(getStoredUser().id)
+  );
+  const pomodoroSoundQueueRef = useRef<'focus' | 'break' | null>(null);
+  const pomodoroAutoLogQueueRef = useRef<{
+    subject: string;
+    durationSeconds: number;
+    completedPomodoros: number;
+    startedAt: number;
+    endedAt: number;
+  } | null>(null);
+
+  useEffect(() => {
+    setPomodoroState(loadPomodoroState(user.id));
+    setFocusSessions(loadLocalFocusSessions(user.id));
+  }, [user.id]);
+
+  useEffect(() => {
+    if (!isOnline || !user.isLoggedIn || !user.id || user.id === 'guest_explorer' || user.id === 'unauthenticated') {
+      return;
+    }
+    let active = true;
+    void loadFocusSessionsFromFirestore(user.id).then((cloudLogs) => {
+      if (!active || !Array.isArray(cloudLogs) || cloudLogs.length === 0) return;
+      setFocusSessions((prev) => {
+        const merged = new Map<string, FocusSessionLog>();
+        for (const item of cloudLogs) merged.set(item.id, item);
+        for (const localItem of prev) {
+          if (!merged.has(localItem.id)) merged.set(localItem.id, localItem);
+        }
+        const sorted = Array.from(merged.values())
+          .sort((a, b) => (b.endedAt || b.createdAt) - (a.endedAt || a.createdAt))
+          .slice(0, 150);
+        saveLocalFocusSessions(sorted, user.id);
+        return sorted;
+      });
+    });
+    return () => {
+      active = false;
+    };
+  }, [isOnline, user.id, user.isLoggedIn]);
+
+  useEffect(() => {
+    savePomodoroState(pomodoroState, user.id);
+  }, [pomodoroState, user.id]);
+
+  const handleCreateFocusSession = async (input: {
+    subject: string;
+    topic?: string;
+    durationSeconds: number;
+    phase?: 'focus' | 'break';
+    completedPomodoros?: number;
+    startedAt?: number;
+    endedAt?: number;
+  }) => {
+    const now = Date.now();
+    const endedAt = input.endedAt || now;
+    const duration = Math.max(1, Math.floor(input.durationSeconds || 60));
+    const newLog: FocusSessionLog = {
+      id: `focus-${now}-${Math.random().toString(36).slice(2, 7)}`,
+      userId: user.id,
+      subject: (input.subject || 'General Study').trim().slice(0, 120) || 'General Study',
+      ...(input.topic?.trim() ? { topic: input.topic.trim().slice(0, 200) } : {}),
+      durationSeconds: duration,
+      phase: input.phase === 'break' ? 'break' : 'focus',
+      completedPomodoros: input.completedPomodoros ?? pomodoroState.completedPomodoros,
+      startedAt: input.startedAt || endedAt - duration * 1000,
+      endedAt,
+      createdAt: now,
+    };
+
+    setFocusSessions((prev) => {
+      const next = [newLog, ...prev].slice(0, 150);
+      saveLocalFocusSessions(next, user.id);
+      return next;
+    });
+    setPomodoroState((prev) => markFocusSessionLogged(prev));
+
+    if (user.isLoggedIn && user.id && user.id !== 'guest_explorer' && user.id !== 'unauthenticated') {
+      await saveFocusSessionToFirestore(user.id, newLog).catch(() => {});
+    }
+  };
+
+  const handleDeleteFocusSession = async (logId: string) => {
+    setFocusSessions((prev) => {
+      const next = prev.filter((item) => item.id !== logId);
+      saveLocalFocusSessions(next, user.id);
+      return next;
+    });
+    if (user.isLoggedIn && user.id && user.id !== 'guest_explorer' && user.id !== 'unauthenticated') {
+      await deleteFocusSessionFromFirestore(user.id, logId).catch(() => {});
+    }
+  };
+
+  useEffect(() => {
+    if (pomodoroState.status !== 'running') return;
+    const interval = window.setInterval(() => {
+      setPomodoroState((prev) => {
+        const { nextState, phaseCompleted } = tickPomodoroState(prev, {
+          activeSessionId: currentSession.id,
+          elapsedSeconds: 1,
+        });
+        if (phaseCompleted && prev.soundEnabled) {
+          pomodoroSoundQueueRef.current = phaseCompleted;
+        }
+        if (phaseCompleted === 'focus') {
+          const ended = Date.now();
+          const loggedDur = Math.max(60, nextState.unloggedFocusSeconds || prev.focusMinutes * 60);
+          pomodoroAutoLogQueueRef.current = {
+            subject: prev.activeSubject || 'General Study',
+            durationSeconds: loggedDur,
+            completedPomodoros: nextState.completedPomodoros,
+            startedAt: prev.focusSessionStartedAt || ended - loggedDur * 1000,
+            endedAt: ended,
+          };
+        }
+        return nextState;
+      });
+    }, 1000);
+    return () => window.clearInterval(interval);
+  }, [pomodoroState.status, currentSession.id]);
+
+  useEffect(() => {
+    if (pomodoroSoundQueueRef.current) {
+      const completed = pomodoroSoundQueueRef.current;
+      pomodoroSoundQueueRef.current = null;
+      playPomodoroChime(completed);
+    }
+    if (pomodoroAutoLogQueueRef.current) {
+      const autoEntry = pomodoroAutoLogQueueRef.current;
+      pomodoroAutoLogQueueRef.current = null;
+      void handleCreateFocusSession({
+        subject: autoEntry.subject,
+        topic: currentSession.title,
+        durationSeconds: autoEntry.durationSeconds,
+        phase: 'focus',
+        completedPomodoros: autoEntry.completedPomodoros,
+        startedAt: autoEntry.startedAt,
+        endedAt: autoEntry.endedAt,
+      });
+    }
+  }, [pomodoroState.completedPomodoros, pomodoroState.phase]);
 
   const handleStopGeneration = () => {
     stopRequestedRef.current = true;
@@ -4078,6 +4254,44 @@ export default function App() {
         onSignOut={handleSignOut}
         isOwnerAdmin={isOwnerAdmin}
         onOpenAdmin={() => setActiveTab('admin')}
+        activeTab={activeTab}
+        activeChatSessionId={currentSession.id}
+        activeChatSessionTitle={currentSession.title}
+        pomodoroState={pomodoroState}
+        onTogglePomodoro={() =>
+          setPomodoroState((prev) => togglePomodoroStartPause(prev))
+        }
+        onResetPomodoro={() =>
+          setPomodoroState((prev) => resetPomodoroTimer(prev))
+        }
+        onSwitchPomodoroPhase={(phase) =>
+          setPomodoroState((prev) => switchPomodoroPhase(prev, phase))
+        }
+        onSelectPomodoroPreset={(focusMinutes, breakMinutes) =>
+          setPomodoroState((prev) =>
+            applyPomodoroPreset(prev, focusMinutes, breakMinutes)
+          )
+        }
+        onTogglePomodoroSound={() =>
+          setPomodoroState((prev) => ({
+            ...prev,
+            soundEnabled: !prev.soundEnabled,
+          }))
+        }
+        onResetActiveChatFocus={() =>
+          setPomodoroState((prev) =>
+            resetActiveChatFocusTime(prev, currentSession.id)
+          )
+        }
+        availableStudySubjects={[
+          ...BUILT_IN_STUDY_SUBJECTS.map((s) => s.name),
+          ...loadCustomStudySubjects(user.id).map((s) => s.name),
+        ]}
+        onSelectPomodoroSubject={(subject) =>
+          setPomodoroState((prev) => setPomodoroActiveSubject(prev, subject))
+        }
+        onCreateFocusSession={handleCreateFocusSession}
+        onOpenStudyMode={() => setActiveTab('study')}
       />
 
       {/* Animated Welcome Back Greeting after ~5+ hours away */}
@@ -4214,9 +4428,48 @@ export default function App() {
           <AnalyticsDashboard
             metrics={metrics}
             sessions={sessions}
+            focusSessions={focusSessions}
             user={user}
             settings={settings}
             isOnline={isOnline}
+          />
+        )}
+
+        {activeTab === 'explore' && (
+          <ExploreView
+            user={user}
+            settings={settings}
+            isOnline={isOnline}
+            mediaItems={mediaItems}
+            onAddMedia={handleAddMedia}
+            onDeleteMedia={handleDeleteMedia}
+            onUpdateSettings={handleUpdateSettings}
+            onImageGenerated={handleImageGenerated}
+            onReturnToChat={() => setActiveTab('chat')}
+            onOpenAnalysis={() => setActiveTab('analysis')}
+            onOpenSettings={() => {
+              setSettingsSection('settings');
+              setActiveTab('settings');
+            }}
+            onSendPromptToChat={(prompt) => {
+              setChatDraft({ id: Date.now(), text: prompt });
+              setActiveTab('chat');
+            }}
+            onOpenStudyMode={() => setActiveTab('study')}
+          />
+        )}
+
+        {activeTab === 'study' && (
+          <StudyModeDashboard
+            user={user}
+            settings={settings}
+            isOnline={isOnline}
+            todayFocusSeconds={pomodoroState.todayFocusSeconds}
+            completedPomodoros={pomodoroState.completedPomodoros}
+            focusSessions={focusSessions}
+            onDeleteFocusSession={handleDeleteFocusSession}
+            onBackToChat={() => setActiveTab('chat')}
+            onOpenQuickStudyNotes={() => setActiveTab('more')}
           />
         )}
 
@@ -4344,6 +4597,7 @@ export default function App() {
             onClearAllMemories={handleClearAllPowerMemories}
             isOwnerAdmin={isOwnerAdmin}
             onOpenAdmin={() => setActiveTab('admin')}
+            onOpenStudyMode={() => setActiveTab('study')}
           />
         )}
 

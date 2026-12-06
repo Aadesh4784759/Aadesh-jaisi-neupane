@@ -713,6 +713,24 @@
       },
       "required": ["id", "userId", "topic", "mode", "score", "totalQuestions", "completedAt"]
     },
+    "FocusSessionLog": {
+      "title": "FocusSessionLog",
+      "description": "Pomodoro study focus session log categorized by subject",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "subject": { "type": "string", "maxLength": 120 },
+        "topic": { "type": "string", "maxLength": 200 },
+        "durationSeconds": { "type": "number" },
+        "phase": { "type": "string", "enum": ["focus", "break"] },
+        "completedPomodoros": { "type": "number" },
+        "startedAt": { "type": "string", "maxLength": 50 },
+        "endedAt": { "type": "string", "maxLength": 50 },
+        "createdAt": { "type": "string", "maxLength": 50 }
+      },
+      "required": ["id", "userId", "subject", "durationSeconds", "phase", "startedAt", "endedAt", "createdAt"]
+    },
     "GeneratedImage": {
       "title": "GeneratedImage",
       "description": "Metadata for user-generated AI images (pixels stored locally in IndexedDB)",
@@ -889,6 +907,10 @@
     "/users/{userId}/studyProgress/{progressId}": {
       "schema": "StudyProgress",
       "description": "User Study Hub progress records"
+    },
+    "/users/{userId}/focusSessions/{sessionLogId}": {
+      "schema": "FocusSessionLog",
+      "description": "User Pomodoro study focus session logs aggregated by subject"
     },
     "/users/{userId}/generatedImages/{imageId}": {
       "schema": "GeneratedImage",
