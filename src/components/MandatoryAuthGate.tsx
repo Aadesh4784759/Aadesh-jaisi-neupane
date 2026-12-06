@@ -775,52 +775,114 @@ export const MandatoryAuthGate: React.FC<MandatoryAuthGateProps> = ({
 
         {/* Compact Public SEO Overview */}
         <section
+          id="overview"
           aria-label="About Aadesh AI Global"
           className="rounded-3xl border border-white/10 bg-[#0d0b1a]/80 backdrop-blur-md p-5 sm:p-6 space-y-4 shadow-xl"
         >
-          <div className="space-y-1.5 text-center sm:text-left">
+          <div className="space-y-2 text-center sm:text-left">
             <h2 className="text-base sm:text-lg font-extrabold tracking-tight text-white">
               What You Can Do with Aadesh AI Global
             </h2>
             <p className="text-xs text-gray-300 leading-relaxed">
-              About Aadesh AI Global: Created by Aadesh Jaisi, Aadesh AI Global brings multilingual chat, voice interaction, study and document tools, and image creation together in a single verified workspace.
+              Created by Aadesh Jaisi, <strong className="font-semibold text-white">Aadesh AI Global</strong> is a{' '}
+              <strong className="font-semibold text-purple-200">Free Multilingual AI Assistant</strong> and{' '}
+              <strong className="font-semibold text-purple-200">Free AI Chatbot</strong> supporting 19 supported languages in a single verified workspace.
             </p>
+            <nav
+              aria-label="Aadesh AI Global feature sections"
+              className="flex flex-wrap items-center justify-center sm:justify-start gap-x-3 gap-y-1.5 pt-1 text-[11px] font-semibold"
+            >
+              <a
+                href="#free-ai-chatbot"
+                className="inline-flex items-center min-h-[32px] text-purple-300 hover:text-white underline decoration-purple-500/45 underline-offset-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-purple-400 rounded"
+              >
+                AI Chatbot
+              </a>
+              <a
+                href="#nepali-ai-assistant"
+                className="inline-flex items-center min-h-[32px] text-purple-300 hover:text-white underline decoration-purple-500/45 underline-offset-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-purple-400 rounded"
+              >
+                Nepali AI
+              </a>
+              <a
+                href="#ai-assistant-students"
+                className="inline-flex items-center min-h-[32px] text-purple-300 hover:text-white underline decoration-purple-500/45 underline-offset-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-purple-400 rounded"
+              >
+                For Students
+              </a>
+              <a
+                href="#ai-translation-assistant"
+                className="inline-flex items-center min-h-[32px] text-purple-300 hover:text-white underline decoration-purple-500/45 underline-offset-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-purple-400 rounded"
+              >
+                Translation
+              </a>
+              <a
+                href="#free-multilingual-access"
+                className="inline-flex items-center min-h-[32px] text-purple-300 hover:text-white underline decoration-purple-500/45 underline-offset-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-purple-400 rounded"
+              >
+                Free Access &amp; Limits
+              </a>
+            </nav>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <article className="rounded-2xl border border-purple-500/20 bg-white/[0.03] p-3.5 space-y-1">
+            <article
+              id="free-ai-chatbot"
+              className="rounded-2xl border border-purple-500/20 bg-white/[0.03] p-3.5 space-y-1 scroll-mt-4"
+            >
               <h3 className="text-xs sm:text-sm font-bold text-purple-200">
-                Multilingual AI Chat
+                Free AI Chatbot &amp; Multilingual Chat
               </h3>
               <p className="text-[11px] sm:text-xs text-gray-400 leading-relaxed">
-                Chat, write, and brainstorm across 19 supported languages including English, Nepali, Hindi, Arabic, Urdu, Japanese, and Spanish.
+                Chat, write, and analyze uploaded photos across 19 supported languages—including English, Nepali, Hindi, Arabic, Urdu, Japanese, and Spanish—with right-to-left layout support for Arabic and Urdu.
               </p>
             </article>
 
-            <article className="rounded-2xl border border-purple-500/20 bg-white/[0.03] p-3.5 space-y-1">
+            <article
+              id="nepali-ai-assistant"
+              className="rounded-2xl border border-purple-500/20 bg-white/[0.03] p-3.5 space-y-1 scroll-mt-4"
+            >
               <h3 className="text-xs sm:text-sm font-bold text-purple-200">
-                Voice and Translation
+                Nepali AI Assistant Support
               </h3>
               <p className="text-[11px] sm:text-xs text-gray-400 leading-relaxed">
-                Use hands-free voice chat with selectable voice personas, cross-language translation, and an offline travel phrasebook.
+                Built as a dedicated Nepali AI Assistant alongside English, featuring localized Nepali (नेपाली) UI labels, Devanagari script detection, offline Nepali phrases, and optional voice playback (browser speech quality varies by device-installed voices alongside optional Gemini AI voice output).
               </p>
             </article>
 
-            <article className="rounded-2xl border border-purple-500/20 bg-white/[0.03] p-3.5 space-y-1">
+            <article
+              id="ai-assistant-students"
+              className="rounded-2xl border border-purple-500/20 bg-white/[0.03] p-3.5 space-y-1 scroll-mt-4"
+            >
               <h3 className="text-xs sm:text-sm font-bold text-purple-200">
-                Study and Document Assistance
+                AI Assistant for Students &amp; Study
               </h3>
               <p className="text-[11px] sm:text-xs text-gray-400 leading-relaxed">
-                Analyze documents, organize learning sessions, and get clear explanations for everyday writing, research, and study tasks.
+                Use Aadesh AI Global as an AI Assistant for Students to summarize .txt and .md documents, generate study notes, translate .txt, .md, .docx, and .pdf files, check grammar, and scan study pages with camera capture.
               </p>
             </article>
 
-            <article className="rounded-2xl border border-purple-500/20 bg-white/[0.03] p-3.5 space-y-1">
+            <article
+              id="ai-translation-assistant"
+              className="rounded-2xl border border-purple-500/20 bg-white/[0.03] p-3.5 space-y-1 scroll-mt-4"
+            >
               <h3 className="text-xs sm:text-sm font-bold text-purple-200">
-                Creative Image Tools
+                AI Translation Assistant &amp; Voice
               </h3>
               <p className="text-[11px] sm:text-xs text-gray-400 leading-relaxed">
-                Generate custom visuals in Image Studio and inspect uploaded photos directly inside your signed-in workspace.
+                Work with a two-way live AI Translation Assistant featuring pronunciation and cultural notes, hands-free voice chat with 4 selectable voice personas, speech-to-text, text-to-speech, and an offline travel phrasebook.
+              </p>
+            </article>
+
+            <article
+              id="free-multilingual-access"
+              className="sm:col-span-2 rounded-2xl border border-purple-500/20 bg-white/[0.03] p-3.5 space-y-1 scroll-mt-4"
+            >
+              <h3 className="text-xs sm:text-sm font-bold text-purple-200">
+                Free Multilingual AI Assistant Access &amp; Usage Limits
+              </h3>
+              <p className="text-[11px] sm:text-xs text-gray-400 leading-relaxed">
+                Sign in with a verified email or Google account to access chat, translation, document tools, and Image Studio free of subscription fees. Fair-use limits apply: up to 35 AI generation requests per minute, plus 2 Image Studio generations and 1 image edit per UTC day (paid Pro image models are disabled by default).
               </p>
             </article>
           </div>

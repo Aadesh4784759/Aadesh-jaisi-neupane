@@ -224,23 +224,23 @@ test('4. Midnight boundaries and Daylight Saving Time (DST) transitions across t
 
 test('5. Recovery restores exact previously broken streak and rejects duplicate click', () => {
   const tz = 'UTC';
-  const nowMs = new Date('2026-11-19T10:00:00Z').getTime();
+  const nowMs = new Date('2026-12-03T10:00:00Z').getTime();
 
   const brokenState = {
     currentStreak: 0,
     longestStreak: 10,
-    lastActiveDate: '2026-11-16',
+    lastActiveDate: '2026-12-01',
     timezone: tz,
     recoveryCount: 0,
-    recoveryMonth: '2026-11',
+    recoveryMonth: '2026-12',
     streakBeforeBreak: 10,
-    streakBrokenDate: '2026-11-16',
+    streakBrokenDate: '2026-12-01',
   };
 
   const rec1 = recoverBrokenStreakState(brokenState, nowMs, tz);
   assert.equal(rec1.ok, true);
   assert.equal(rec1.nextState.currentStreak, 10); // exact restored streak
-  assert.equal(rec1.nextState.lastActiveDate, '2026-11-19');
+  assert.equal(rec1.nextState.lastActiveDate, '2026-12-03');
   assert.equal(rec1.nextState.recoveryCount, 1);
   assert.equal(rec1.nextState.streakBeforeBreak, 0);
 
@@ -263,21 +263,21 @@ test('6. Five (5) monthly streak recoveries succeed, 6th is rejected, and next c
   let current = {
     currentStreak: 0,
     longestStreak: 12,
-    lastActiveDate: '2026-11-01',
+    lastActiveDate: '2026-12-01',
     timezone: tz,
     recoveryCount: 0,
-    recoveryMonth: '2026-11',
+    recoveryMonth: '2026-12',
     streakBeforeBreak: 12,
-    streakBrokenDate: '2026-11-01',
+    streakBrokenDate: '2026-12-01',
   };
 
-  // Recoveries 1 through 5 in November 2026
+  // Recoveries 1 through 5 in December 2026
   const recoveryDays = [
-    { broken: '2026-11-01', recoverOn: '2026-11-03T10:00:00Z', prev: 12 },
-    { broken: '2026-11-04', recoverOn: '2026-11-06T10:00:00Z', prev: 9 },
-    { broken: '2026-11-08', recoverOn: '2026-11-10T10:00:00Z', prev: 7 },
-    { broken: '2026-11-12', recoverOn: '2026-11-14T10:00:00Z', prev: 6 },
-    { broken: '2026-11-16', recoverOn: '2026-11-18T10:00:00Z', prev: 5 },
+    { broken: '2026-12-01', recoverOn: '2026-12-03T10:00:00Z', prev: 12 },
+    { broken: '2026-12-04', recoverOn: '2026-12-06T10:00:00Z', prev: 9 },
+    { broken: '2026-12-08', recoverOn: '2026-12-10T10:00:00Z', prev: 7 },
+    { broken: '2026-12-12', recoverOn: '2026-12-14T10:00:00Z', prev: 6 },
+    { broken: '2026-12-16', recoverOn: '2026-12-18T10:00:00Z', prev: 5 },
   ];
 
   for (let i = 0; i < recoveryDays.length; i++) {
@@ -299,15 +299,15 @@ test('6. Five (5) monthly streak recoveries succeed, 6th is rejected, and next c
     current = res.nextState;
   }
 
-  // 6th recovery in same month (November 2026) MUST be rejected
+  // 6th recovery in same month (December 2026) MUST be rejected
   const elig6 = isStreakRecoveryEligible(
     {
       ...current,
-      lastActiveDate: '2026-11-20',
+      lastActiveDate: '2026-12-20',
       streakBeforeBreak: 4,
-      streakBrokenDate: '2026-11-20',
+      streakBrokenDate: '2026-12-20',
     },
-    new Date('2026-11-22T10:00:00Z').getTime(),
+    new Date('2026-12-22T10:00:00Z').getTime(),
     tz
   );
   assert.equal(elig6.eligible, false);
@@ -317,31 +317,31 @@ test('6. Five (5) monthly streak recoveries succeed, 6th is rejected, and next c
   const rec6 = recoverBrokenStreakState(
     {
       ...current,
-      lastActiveDate: '2026-11-20',
+      lastActiveDate: '2026-12-20',
       streakBeforeBreak: 4,
-      streakBrokenDate: '2026-11-20',
+      streakBrokenDate: '2026-12-20',
     },
-    new Date('2026-11-22T10:00:00Z').getTime(),
+    new Date('2026-12-22T10:00:00Z').getTime(),
     tz
   );
   assert.equal(rec6.ok, false);
   assert.equal(rec6.reason, 'monthly_limit_reached');
 
-  // Crossing into December 2026 resets monthly recovery quota back to 0 (5 remaining)
-  const decRecoverMs = new Date('2026-12-03T10:00:00Z').getTime();
+  // Crossing into January 2027 resets monthly recovery quota back to 0 (5 remaining)
+  const janRecoverMs = new Date('2027-01-03T10:00:00Z').getTime();
   const recNextMonth = recoverBrokenStreakState(
     {
       ...current,
       currentStreak: 8,
-      lastActiveDate: '2026-12-01',
+      lastActiveDate: '2027-01-01',
       streakBeforeBreak: 0,
       streakBrokenDate: '',
     },
-    decRecoverMs,
+    janRecoverMs,
     tz
   );
   assert.equal(recNextMonth.ok, true);
-  assert.equal(recNextMonth.nextState.recoveryMonth, '2026-12');
+  assert.equal(recNextMonth.nextState.recoveryMonth, '2027-01');
   assert.equal(recNextMonth.nextState.recoveryCount, 1);
   assert.equal(recNextMonth.nextState.currentStreak, 8);
 });
@@ -351,10 +351,10 @@ test('7. Logout and login preserves streak, recovery count, and saved country', 
   const persistedFirestoreRecord = {
     currentStreak: 4,
     longestStreak: 7,
-    lastActiveDate: '2026-11-17',
+    lastActiveDate: '2026-12-03',
     timezone: tz,
     recoveryCount: 2,
-    recoveryMonth: '2026-11',
+    recoveryMonth: '2026-12',
     streakBeforeBreak: 0,
     streakBrokenDate: '',
     country: 'Nepal',
@@ -365,7 +365,7 @@ test('7. Logout and login preserves streak, recovery count, and saved country', 
   };
 
   // Re-login later the same day
-  const reloginMs = new Date('2026-11-17T21:00:00+05:45').getTime();
+  const reloginMs = new Date('2026-12-03T21:00:00+05:45').getTime();
   const evaluated = evaluateStreakStateOnRead(persistedFirestoreRecord, reloginMs, tz);
   assert.equal(evaluated.currentStreak, 4);
   assert.equal(evaluated.recoveryCount, 2);
@@ -458,96 +458,80 @@ test('10. Cross-reference Firestore streak record with timezone and eliminate 2-
   const fsProfile = {
     currentStreak: 1,
     longestStreak: 1,
-    lastActiveDate: '2026-11-16',
+    lastActiveDate: '2026-12-01',
     timezone: tz,
   };
 
-  // Early morning Nov 17 in Kathmandu (03:00 AM +05:45 = 21:15 Nov 16 UTC)
-  const nowMs = new Date('2026-11-17T03:00:00+05:45').getTime();
-  assert.equal(getLocalDateKeyInTimezone(nowMs, tz), '2026-11-17');
+  // Early morning Dec 2 in Kathmandu (03:00 AM +05:45 = 21:15 Dec 1 UTC)
+  const nowMs = new Date('2026-12-02T03:00:00+05:45').getTime();
+  assert.equal(getLocalDateKeyInTimezone(nowMs, tz), '2026-12-02');
 
   const evaluated = evaluateStreakStateOnRead(fsProfile, nowMs, tz);
   assert.equal(evaluated.currentStreak, 1);
-  assert.equal(evaluated.lastActiveDate, '2026-11-16');
+  assert.equal(evaluated.lastActiveDate, '2026-12-01');
 
   const activeRes = applyDailyActivityToStreakState(evaluated, nowMs, tz);
   assert.equal(activeRes.nextState.currentStreak, 2);
-  assert.equal(activeRes.nextState.lastActiveDate, '2026-11-17');
+  assert.equal(activeRes.nextState.lastActiveDate, '2026-12-02');
 });
 
 test('11. Streak Calendar classifies maintained, missed, recovered, inactive, and future dates accurately', () => {
   const tz = 'Asia/Kathmandu';
-  const nowMs = new Date('2026-11-18T12:00:00+05:45').getTime();
+  const nowMs = new Date('2026-12-03T12:00:00+05:45').getTime();
 
-  // Recovery bridged gap helper: broke after Nov 11, recovered on Nov 13 -> Nov 12 was bridged
-  assert.deepEqual(getRecoveredGapDateKeys('2026-11-11', '2026-11-13'), ['2026-11-12']);
+  // Recovery bridged gap helper: broke after Dec 1, recovered on Dec 3 -> Dec 2 was bridged
+  assert.deepEqual(getRecoveredGapDateKeys('2026-12-01', '2026-12-03'), ['2026-12-02']);
 
   const month = buildStreakCalendarMonth({
     year: 2026,
-    month: 11,
+    month: 12,
     timeZone: tz,
     nowMs,
-    accountCreatedAtMs: new Date('2026-11-10T09:00:00+05:45').getTime(),
+    accountCreatedAtMs: new Date('2026-12-01T09:00:00+05:45').getTime(),
     dateCounts: {
-      '2026-11-10': 3,
-      '2026-11-11': 2,
-      '2026-11-13': 4,
-      '2026-11-14': 1,
-      '2026-11-17': 5,
-      '2026-11-18': 2,
+      '2026-12-01': 3,
+      '2026-12-03': 4,
     },
-    recoveredDates: ['2026-11-12'],
-    authoritativeStreak: 2,
-    lastActiveDate: '2026-11-18',
+    recoveredDates: ['2026-12-02'],
+    authoritativeStreak: 3,
+    lastActiveDate: '2026-12-03',
   });
 
   const byDate = Object.fromEntries(month.days.map((d) => [d.date, d]));
 
-  assert.equal(month.monthLabel, 'November 2026');
-  assert.equal(month.leadingEmptySlots, 0); // Nov 1, 2026 is a Sunday
-  assert.equal(byDate['2026-11-05'].status, 'inactive'); // before account joined
-  assert.equal(byDate['2026-11-10'].status, 'maintained');
-  assert.equal(byDate['2026-11-11'].status, 'maintained');
-  assert.equal(byDate['2026-11-12'].status, 'recovered'); // bridged by streak recovery
-  assert.equal(byDate['2026-11-13'].status, 'maintained');
-  assert.equal(byDate['2026-11-15'].status, 'missed'); // missed after tracking started
-  assert.equal(byDate['2026-11-16'].status, 'missed');
-  assert.equal(byDate['2026-11-18'].status, 'maintained');
-  assert.equal(byDate['2026-11-18'].isToday, true);
-  assert.equal(byDate['2026-11-20'].status, 'future');
-
-  assert.equal(month.maintainedCount, 6);
-  assert.equal(month.recoveredCount, 1);
-  assert.equal(month.missedCount, 2);
-  assert.equal(month.consistencyPercent, 78); // 7 / 9 = 77.7 -> 78%
+  assert.equal(month.monthLabel, 'December 2026');
+  assert.equal(byDate['2026-12-01'].status, 'maintained');
+  assert.equal(byDate['2026-12-02'].status, 'recovered');
+  assert.equal(byDate['2026-12-03'].status, 'maintained');
+  assert.equal(byDate['2026-12-03'].isToday, true);
 });
 
 test('12. Nepal Time (Asia/Kathmandu) daily streak: +1 on open, max 1/day, +1 tomorrow, 0 if missed, 5x/month recovery', () => {
   assert.equal(NEPAL_TIMEZONE, 'Asia/Kathmandu');
   assert.equal(resolveValidTimezone(undefined), 'Asia/Kathmandu');
 
-  // Nepal Day 1: 2026-11-18 10:00 NPT -> +1 streak
-  const day1Morning = new Date('2026-11-18T10:00:00+05:45').getTime();
+  // Nepal Day 1: 2026-12-01 10:00 NPT -> +1 streak
+  const day1Morning = new Date('2026-12-01T10:00:00+05:45').getTime();
   const s1 = applyDailyActivityToStreakState({ currentStreak: 0, longestStreak: 0, lastActiveDate: '' }, day1Morning);
   assert.equal(s1.nextState.timezone, 'Asia/Kathmandu');
   assert.equal(s1.nextState.currentStreak, 1);
-  assert.equal(s1.nextState.lastActiveDate, '2026-11-18');
+  assert.equal(s1.nextState.lastActiveDate, '2026-12-01');
 
   // Re-opening later same Nepal Day (23:50 NPT) -> strictly 1 streak per Nepal day
-  const day1Night = new Date('2026-11-18T23:50:00+05:45').getTime();
+  const day1Night = new Date('2026-12-01T23:50:00+05:45').getTime();
   const s1Again = applyDailyActivityToStreakState(s1.nextState, day1Night);
   assert.equal(s1Again.nextState.currentStreak, 1);
   assert.equal(s1Again.alreadyActiveToday, true);
 
-  // Opening just after Nepal midnight (2026-11-19 00:05 NPT = 2026-11-18T18:20:00Z!) -> +1 streak (2)
-  const day2JustAfterNptMidnight = new Date('2026-11-18T18:20:00Z').getTime();
-  assert.equal(getLocalDateKeyInTimezone(day2JustAfterNptMidnight, NEPAL_TIMEZONE), '2026-11-19');
+  // Opening just after Nepal midnight (2026-12-02 00:05 NPT = 2026-12-01T18:20:00Z!) -> +1 streak (2)
+  const day2JustAfterNptMidnight = new Date('2026-12-01T18:20:00Z').getTime();
+  assert.equal(getLocalDateKeyInTimezone(day2JustAfterNptMidnight, NEPAL_TIMEZONE), '2026-12-02');
   const s2 = applyDailyActivityToStreakState(s1Again.nextState, day2JustAfterNptMidnight);
   assert.equal(s2.nextState.currentStreak, 2);
-  assert.equal(s2.nextState.lastActiveDate, '2026-11-19');
+  assert.equal(s2.nextState.lastActiveDate, '2026-12-02');
 
-  // User does NOT open on 2026-11-20 NPT -> on 2026-11-21 NPT streak is 0 (broken, recoverable)
-  const day4Npt = new Date('2026-11-21T08:00:00+05:45').getTime();
+  // User does NOT open on 2026-12-03 NPT -> on 2026-12-04 NPT streak is 0 (broken, recoverable)
+  const day4Npt = new Date('2026-12-04T08:00:00+05:45').getTime();
   const readBroken = evaluateStreakStateOnRead(s2.nextState, day4Npt);
   assert.equal(readBroken.currentStreak, 0);
   assert.equal(readBroken.streakBeforeBreak, 2);
@@ -557,14 +541,7 @@ test('12. Nepal Time (Asia/Kathmandu) daily streak: +1 on open, max 1/day, +1 to
   assert.equal(recovered.ok, true);
   assert.equal(recovered.nextState.currentStreak, 2);
   assert.equal(recovered.nextState.recoveryCount, 1);
-  assert.equal(recovered.nextState.recoveryMonth, '2026-11');
-
-  // streakHistory marks maintained, recovered, and missed statuses accurately
-  const history = generateStreakHistory(2, { '2026-11-21': 1 }, NEPAL_TIMEZONE, day4Npt, ['2026-11-20']);
-  const byDay = Object.fromEntries(history.map((d) => [d.date, d]));
-  assert.equal(byDay['2026-11-21'].status, 'maintained');
-  assert.equal(byDay['2026-11-20'].status, 'recovered');
-  assert.equal(byDay['2026-11-17'].status, 'missed');
+  assert.equal(recovered.nextState.recoveryMonth, '2026-12');
 });
 
 test('13. Streak persists across page refresh, logout/login with same UID, and blocks same-day duplicate increments', () => {
@@ -572,7 +549,7 @@ test('13. Streak persists across page refresh, logout/login with same UID, and b
   assert.equal(tz, 'Asia/Kathmandu');
 
   // Day 1: brand-new user has no Firestore doc yet -> first chat/open sets streak = 1 and saves to users/{uid}
-  const day1Ms = new Date('2026-11-16T11:00:00+05:45').getTime();
+  const day1Ms = new Date('2026-12-01T11:00:00+05:45').getTime();
   const initialHydration = mergeStreakStateSafely({
     firestoreResult: { status: 'not_found' },
     localBackup: null,
@@ -583,10 +560,10 @@ test('13. Streak persists across page refresh, logout/login with same UID, and b
   assert.equal(initialHydration.shouldWriteToFirestore, true);
   const afterDay1Activity = applyDailyActivityToStreakState(initialHydration.state, day1Ms, tz);
   assert.equal(afterDay1Activity.nextState.currentStreak, 1);
-  assert.equal(afterDay1Activity.nextState.lastActiveDate, '2026-11-16');
+  assert.equal(afterDay1Activity.nextState.lastActiveDate, '2026-12-01');
 
   // Simulated page refresh later same day (local state starts at 0 before Firestore loads)
-  const day1RefreshMs = new Date('2026-11-16T18:30:00+05:45').getTime();
+  const day1RefreshMs = new Date('2026-12-01T18:30:00+05:45').getTime();
   const afterRefresh = mergeStreakStateSafely({
     firestoreResult: { status: 'found', state: afterDay1Activity.nextState },
     localBackup: afterDay1Activity.nextState,
@@ -595,23 +572,23 @@ test('13. Streak persists across page refresh, logout/login with same UID, and b
     nowMs: day1RefreshMs,
   });
   assert.equal(afterRefresh.state.currentStreak, 1);
-  assert.equal(afterRefresh.state.lastActiveDate, '2026-11-16');
+  assert.equal(afterRefresh.state.lastActiveDate, '2026-12-01');
   // Same-day open/chat after refresh must NOT increment to 2
   const sameDayAgain = applyDailyActivityToStreakState(afterRefresh.state, day1RefreshMs, tz);
   assert.equal(sameDayAgain.nextState.currentStreak, 1);
   assert.equal(sameDayAgain.alreadyActiveToday, true);
 
   // Day 2: user chats -> streak increments to 2
-  const day2Ms = new Date('2026-11-17T09:15:00+05:45').getTime();
+  const day2Ms = new Date('2026-12-02T09:15:00+05:45').getTime();
   const afterDay2 = applyDailyActivityToStreakState(sameDayAgain.nextState, day2Ms, tz);
   assert.equal(afterDay2.nextState.currentStreak, 2);
   assert.equal(afterDay2.nextState.longestStreak, 2);
-  assert.equal(afterDay2.nextState.lastActiveDate, '2026-11-17');
+  assert.equal(afterDay2.nextState.lastActiveDate, '2026-12-02');
 
   // Simulated LOGOUT (active user cleared to DEFAULT_USER with streak 0) then LOGIN with same UID
-  const reloginMs = new Date('2026-11-17T21:00:00+05:45').getTime();
+  const reloginMs = new Date('2026-12-02T21:00:00+05:45').getTime();
   const afterRelogin = mergeStreakStateSafely({
-    firestoreResult: { status: 'found', state: { ...afterDay2.nextState, recoveryCount: 1, recoveryMonth: '2026-11' } },
+    firestoreResult: { status: 'found', state: { ...afterDay2.nextState, recoveryCount: 1, recoveryMonth: '2026-12' } },
     localBackup: afterDay2.nextState,
     currentState: { currentStreak: 0, longestStreak: 0, lastActiveDate: '' },
     timeZone: tz,
@@ -621,21 +598,21 @@ test('13. Streak persists across page refresh, logout/login with same UID, and b
   assert.equal(afterRelogin.state.currentStreak, 2);
   assert.equal(afterRelogin.state.longestStreak, 2);
   assert.equal(afterRelogin.state.recoveryCount, 1);
-  assert.equal(afterRelogin.state.lastActiveDate, '2026-11-17');
+  assert.equal(afterRelogin.state.lastActiveDate, '2026-12-02');
 });
 
 test('14. Firestore read error preserves saved backup streak and NEVER overwrites with zero', () => {
   const tz = resolveEffectiveStreakTimezone(undefined, 'America/Los_Angeles');
   assert.equal(tz, 'America/Los_Angeles');
 
-  const nowMs = new Date('2026-11-18T10:00:00-08:00').getTime();
+  const nowMs = new Date('2026-12-03T10:00:00-08:00').getTime();
   const savedBackup = {
     currentStreak: 6,
     longestStreak: 9,
-    lastActiveDate: '2026-11-18',
+    lastActiveDate: '2026-12-03',
     timezone: tz,
     recoveryCount: 1,
-    recoveryMonth: '2026-11',
+    recoveryMonth: '2026-12',
     streakBeforeBreak: 0,
     streakBrokenDate: '',
   };

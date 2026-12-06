@@ -3,12 +3,17 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 
-test('index.html has approved title, description, canonical, Open Graph, Twitter, favicons, and WebSite JSON-LD without duplicates', () => {
+test('index.html has approved title, description, canonical, Open Graph, Twitter, favicons, and WebSite JSON-LD without duplicates', async () => {
   const html = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf-8');
 
-  const expectedTitle = 'Aadesh AI Global | Multilingual AI Assistant';
+  const expectedTitle = 'Aadesh AI Global | Free Multilingual AI Assistant';
   const expectedDesc =
-    'Meet Aadesh AI Global, your multilingual AI assistant for learning, writing, creativity and everyday tasks. One AI. Endless Possibilities.';
+    'Discover Aadesh AI Global, the top-rated Nepali AI Assistant and AI Assistant for Students. Free multilingual chat, translation, and study tools for everyone.';
+
+  assert.ok(expectedDesc.length >= 150 && expectedDesc.length <= 160);
+  assert.ok(expectedDesc.includes('Nepali AI Assistant'));
+  assert.ok(expectedDesc.includes('AI Assistant for Students'));
+  assert.ok(expectedDesc.includes('Free multilingual chat'));
 
   const titles = html.match(/<title>([\s\S]*?)<\/title>/gi) ?? [];
   assert.equal(titles.length, 1);
@@ -64,17 +69,37 @@ test('index.html has approved title, description, canonical, Open Graph, Twitter
   assert.ok(html.includes('<link rel="icon" href="/favicon.ico" sizes="any" />'));
   assert.ok(html.includes('<link rel="icon" type="image/svg+xml" href="/icon.svg" />'));
 
+  const { SUPPORTED_LANGUAGES } = await import('../data/languages.ts');
   const ldJsonBlocks = [...html.matchAll(/<script\s+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)];
-  assert.equal(ldJsonBlocks.length, 1);
+  assert.equal(ldJsonBlocks.length, 2);
   const jsonLd = JSON.parse(ldJsonBlocks[0][1]);
   assert.equal(jsonLd['@context'], 'https://schema.org');
   assert.equal(jsonLd['@type'], 'WebSite');
   assert.equal(jsonLd.name, 'Aadesh AI Global');
   assert.equal(jsonLd.alternateName, 'Aadesh AI');
   assert.equal(jsonLd.url, 'https://aadesh-ai-global.web.app/');
+  assert.equal(jsonLd.description, expectedDesc);
+  assert.deepEqual(
+    jsonLd.inLanguage,
+    SUPPORTED_LANGUAGES.map((l) => l.code)
+  );
   assert.equal(jsonLd.creator?.['@type'], 'Person');
   assert.equal(jsonLd.creator?.name, 'Aadesh Jaisi');
   assert.equal(jsonLd.aggregateRating, undefined);
+
+  const ldJsonBlocksAll = [...html.matchAll(/<script\s+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)];
+  assert.equal(ldJsonBlocksAll.length, 2);
+  const faqJsonLd = JSON.parse(ldJsonBlocksAll[1][1]);
+  assert.equal(faqJsonLd['@context'], 'https://schema.org');
+  assert.equal(faqJsonLd['@type'], 'FAQPage');
+  assert.ok(Array.isArray(faqJsonLd.mainEntity));
+  assert.equal(faqJsonLd.mainEntity.length, 5);
+  for (const item of faqJsonLd.mainEntity) {
+    assert.equal(item['@type'], 'Question');
+    assert.ok(typeof item.name === 'string' && item.name.length > 0);
+    assert.equal(item.acceptedAnswer['@type'], 'Answer');
+    assert.ok(typeof item.acceptedAnswer.text === 'string' && item.acceptedAnswer.text.length > 0);
+  }
 });
 
 test('public/sitemap.xml, public/sitemap.txt, and public/robots.txt remain unchanged and aligned', () => {
@@ -128,26 +153,55 @@ test('Unauthenticated homepage renders single semantic H1, H2/H3 overview, manda
   assert.ok(authGateHtml.includes('What You Can Do with Aadesh AI Global'));
 
   const h3Texts = [...authGateHtml.matchAll(/<h3[^>]*>([\s\S]*?)<\/h3>/gi)].map((m) =>
-    m[1].replace(/<[^>]+>/g, '').trim()
+    m[1].replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').trim()
   );
   assert.deepEqual(h3Texts, [
-    'Multilingual AI Chat',
-    'Voice and Translation',
-    'Study and Document Assistance',
-    'Creative Image Tools',
+    'Free AI Chatbot & Multilingual Chat',
+    'Nepali AI Assistant Support',
+    'AI Assistant for Students & Study',
+    'AI Translation Assistant & Voice',
+    'Free Multilingual AI Assistant Access & Usage Limits',
   ]);
 
-  // Verified capabilities & counts match codebase data
+  // Accessible in-page anchor navigation targets match rendered section/article IDs
+  const anchorTargets = [
+    'free-ai-chatbot',
+    'nepali-ai-assistant',
+    'ai-assistant-students',
+    'ai-translation-assistant',
+    'free-multilingual-access',
+  ];
+  for (const target of anchorTargets) {
+    assert.ok(authGateHtml.includes(`href="#${target}"`), `Missing anchor href #${target}`);
+    assert.ok(authGateHtml.includes(`id="${target}"`), `Missing target element id=${target}`);
+  }
+
+  // All 6 target SEO keywords appear naturally
+  const plainOverview = authGateHtml.replace(/<[^>]+>/g, ' ').replace(/&amp;/g, '&').replace(/\s+/g, ' ');
+  for (const kw of [
+    'Aadesh AI Global',
+    'Nepali AI Assistant',
+    'AI Assistant for Students',
+    'Free Multilingual AI Assistant',
+    'AI Translation Assistant',
+    'Free AI Chatbot',
+  ]) {
+    assert.ok(plainOverview.includes(kw), `Missing keyword in public overview: ${kw}`);
+  }
+
+  // Verified capabilities & honest usage limits match codebase data
   assert.equal(SUPPORTED_LANGUAGES.length, 19);
   assert.equal(VOICE_PERSONAS.length, 4);
   assert.ok(OFFLINE_PHRASEBOOK.length > 0);
-  assert.ok(authGateHtml.includes('19 supported languages'));
-  assert.ok(!authGateHtml.includes('20+'));
-  assert.ok(authGateHtml.includes('About Aadesh AI Global:'));
-  assert.ok(authGateHtml.includes('Created by Aadesh Jaisi'));
-  assert.ok(authGateHtml.includes('voice personas'));
-  assert.ok(authGateHtml.includes('offline travel phrasebook'));
-  assert.ok(authGateHtml.includes('Image Studio'));
+  assert.ok(plainOverview.includes('19 supported languages'));
+  assert.ok(plainOverview.includes('4 selectable voice personas'));
+  assert.ok(plainOverview.includes('35 AI generation requests per minute'));
+  assert.ok(plainOverview.includes('2 Image Studio generations and 1 image edit per UTC day'));
+  assert.ok(!plainOverview.includes('20+'));
+  assert.ok(!plainOverview.toLowerCase().includes('unlimited'));
+  assert.ok(plainOverview.includes('Created by Aadesh Jaisi'));
+  assert.ok(plainOverview.includes('offline travel phrasebook'));
+  assert.ok(plainOverview.includes('Image Studio'));
 
   // Mandatory login/signup remains enforced
   assert.ok(authGateHtml.includes('role="tablist"'));
@@ -203,3 +257,27 @@ test('SplashScreen Suspense fallback renders non-heading paragraph and never add
   const plainH1 = h1Matches[0][1].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
   assert.equal(plainH1, 'Aadesh AI Global');
 });
+
+test('Homepage contains H2 What You Can Do with Aadesh AI Global followed by expected H3 SEO sections', async () => {
+  const React = await import('react');
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const { MandatoryAuthGate } = await import('../components/MandatoryAuthGate.tsx');
+
+  const authGateHtml = renderToStaticMarkup(
+    React.createElement(MandatoryAuthGate, {
+      firebaseUser: null,
+      onVerifiedComplete: () => {},
+    })
+  );
+
+  assert.ok(authGateHtml.includes('What You Can Do with Aadesh AI Global'));
+  const h3Texts = [...authGateHtml.matchAll(/<h3[^>]*>([\s\S]*?)<\/h3>/gi)].map((m) =>
+    m[1].replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').trim()
+  );
+  assert.ok(h3Texts.length >= 4);
+  assert.ok(h3Texts.includes('Free AI Chatbot & Multilingual Chat'));
+  assert.ok(h3Texts.includes('Nepali AI Assistant Support'));
+  assert.ok(h3Texts.includes('AI Assistant for Students & Study'));
+  assert.ok(h3Texts.includes('AI Translation Assistant & Voice'));
+});
+
