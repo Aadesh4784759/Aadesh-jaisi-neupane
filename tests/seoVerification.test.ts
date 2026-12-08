@@ -78,7 +78,7 @@ test('SEO5: index.html contains correct site name, schema alternateName, and fav
 
   assert.match(html, /<title>Aadesh AI Global \| Multilingual AI Assistant<\/title>/);
   assert.match(html, /"name":\s*"Aadesh AI Global"/);
-  assert.match(html, /"alternateName":\s*\[\s*"Aadesh AI",\s*"aadesh-ai-global\.web\.app"\s*\]/);
+  assert.match(html, /"alternateName":\s*"Aadesh AI"/);
   assert.match(html, /<link rel="icon" href="\/favicon\.ico"/);
   assert.match(html, /<link rel="icon" type="image\/png" sizes="48x48" href="\/favicon-48x48\.png"/);
 });

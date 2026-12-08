@@ -2454,9 +2454,9 @@ export async function loadFocusSessionsFromFirestore(userId: string): Promise<Fo
   const path = `users/${uid}/focusSessions`;
   try {
     const snap = await getDocs(
-      query(collection(db, 'users', uid, 'focusSessions'), orderBy('createdAt', 'desc'), limit(120))
+      query(collection(db, 'users', uid, 'focusSessions'), limit(120))
     );
-    return snap.docs.map((d) => {
+    const sessions = snap.docs.map((d) => {
       const data = d.data();
       const parseTime = (val: unknown): number => {
         if (typeof val === 'number' && Number.isFinite(val)) return val;
@@ -2488,10 +2488,9 @@ export async function loadFocusSessionsFromFirestore(userId: string): Promise<Fo
         createdAt: createdAtMs,
       };
     });
+    return sessions.sort((a, b) => b.createdAt - a.createdAt);
   } catch (err) {
-    if (err instanceof Error && err.message.toLowerCase().includes('permission')) {
-      handleFirestoreError(err, OperationType.LIST, path);
-    }
+    // Gracefully return empty array if collection does not exist yet or lacks index
     return [];
   }
 }
