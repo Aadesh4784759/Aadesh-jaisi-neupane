@@ -125,7 +125,10 @@ test('AND4: GitHub Actions android-build.yml workflow is cleanly separated from 
   assert.match(androidWorkflow, /bun run build/);
   assert.match(androidWorkflow, /actions\/setup-java@v4/);
   assert.match(androidWorkflow, /java-version:\s*'21'/);
-  assert.match(androidWorkflow, /android-actions\/setup-android@v3/);
+  assert.match(androidWorkflow, /android-actions\/setup-android@v4/);
+  assert.match(androidWorkflow, /platform-tools\s+platforms;android-36\s+build-tools;36\.0\.0/);
+  assert.equal(/packages:\s*['"][^'"]*(?:^|\s)tools(?:\s|$)/.test(androidWorkflow), false);
+  assert.match(androidWorkflow, /sdkmanager["']?\s+--licenses/);
   assert.match(androidWorkflow, /cap sync android/);
   assert.match(androidWorkflow, /bundleRelease/);
   assert.match(androidWorkflow, /actions\/upload-artifact@v4/);

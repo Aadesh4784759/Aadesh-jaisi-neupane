@@ -135,7 +135,7 @@ test('index.html has approved title, description, canonical, Open Graph, Twitter
   }
 });
 
-test('Official raster favicon, Apple touch icon, 512x512 logo, and 1200x630 Open Graph assets are valid non-placeholder files', () => {
+test('Official raster favicon, Apple touch icon, maskable 512 icon, 512x512 logo, and 1200x630 Open Graph assets are valid non-placeholder files', () => {
   const pub = (rel: string) => path.resolve(process.cwd(), rel);
 
   for (const icoPath of [pub('public/favicon.ico'), pub('favicon.ico')]) {
@@ -143,29 +143,111 @@ test('Official raster favicon, Apple touch icon, 512x512 logo, and 1200x630 Open
     // Valid ICO signature: reserved=0x0000, type=0x0001 (ICON)
     assert.equal(icoBuf.readUInt16LE(0), 0, `${icoPath} must be ICO header`);
     assert.equal(icoBuf.readUInt16LE(2), 1, `${icoPath} must be ICO type 1 (not JPEG)`);
-    assert.ok(icoBuf.readUInt16LE(4) >= 2, `${icoPath} should bundle multiple icon sizes`);
+    const entryCount = icoBuf.readUInt16LE(4);
+    assert.ok(entryCount >= 4, `${icoPath} should bundle 16, 32, 48, 96+ icon sizes`);
+    const icoSizes = Array.from({ length: entryCount }, (_, i) => {
+      const off = 6 + i * 16;
+      return icoBuf[off] || 256;
+    });
+    for (const requiredSize of [16, 32, 48, 96]) {
+      assert.ok(icoSizes.includes(requiredSize), `${icoPath} missing ${requiredSize}x${requiredSize} frame`);
+    }
   }
 
-  const fav96 = readPngDimensions(pub('public/favicon.png'));
-  assert.ok(fav96.width >= 96 && fav96.height >= 96);
+  for (const [rel, expected] of [
+    ['public/favicon-16x16.png', 16],
+    ['public/favicon-32x32.png', 32],
+    ['public/favicon-48x48.png', 48],
+    ['public/favicon.png', 96],
+    ['public/apple-touch-icon.png', 180],
+    ['public/favicon-192x192.png', 192],
+    ['public/logo-512.png', 512],
+    ['public/maskable-icon-512x512.png', 512],
+  ] as const) {
+    const dims = readPngDimensions(pub(rel));
+    assert.equal(dims.width, expected, `${rel} width must be ${expected}`);
+    assert.equal(dims.height, expected, `${rel} height must be ${expected}`);
+  }
 
-  const fav192 = readPngDimensions(pub('public/favicon-192x192.png'));
-  assert.equal(fav192.width, 192);
-  assert.equal(fav192.height, 192);
+  const iconSvg = fs.readFileSync(pub('public/icon.svg'), 'utf-8');
+  assert.ok(iconSvg.includes('M32 11L49 48H41.8L38 39.2H26L22.2 48H15L32 11Z'));
+  assert.ok(iconSvg.includes('stroke-dasharray="10 5 3 5"'));
 
-  const apple180 = readPngDimensions(pub('public/apple-touch-icon.png'));
-  assert.equal(apple180.width, 180);
-  assert.equal(apple180.height, 180);
-
-  const logo512 = readPngDimensions(pub('public/logo-512.png'));
-  assert.ok(logo512.width >= 112 && logo512.height >= 112);
-  assert.equal(logo512.width, 512);
-  assert.equal(logo512.height, 512);
+  const manifest = JSON.parse(fs.readFileSync(pub('public/manifest.json'), 'utf-8'));
+  assert.equal(manifest.name, 'Aadesh AI Global');
+  assert.equal(manifest.short_name, 'Aadesh AI');
+  assert.ok(manifest.icons.some((i: any) => i.src === '/favicon-48x48.png' && i.sizes === '48x48'));
+  assert.ok(manifest.icons.some((i: any) => i.src === '/logo-512.png' && i.purpose === 'any'));
+  assert.ok(manifest.icons.some((i: any) => i.src === '/maskable-icon-512x512.png' && i.purpose === 'maskable'));
 
   assert.ok(fs.existsSync(pub('public/og-image.jpg')));
   const ogBuf = fs.readFileSync(pub('public/og-image.jpg'));
   assert.equal(ogBuf[0], 0xff);
   assert.equal(ogBuf[1], 0xd8);
+  // Verify SOF0/SOF2 JPEG header dimensions equal 1200x630
+  let sofOffset = 2;
+  let ogWidth = 0;
+  let ogHeight = 0;
+  while (sofOffset + 8 < ogBuf.length) {
+    if (ogBuf[sofOffset] !== 0xff) {
+      sofOffset += 1;
+      continue;
+    }
+    const marker = ogBuf[sofOffset + 1];
+    if (marker === 0xc0 || marker === 0xc2) {
+      ogHeight = ogBuf.readUInt16BE(sofOffset + 5);
+      ogWidth = ogBuf.readUInt16BE(sofOffset + 7);
+      break;
+    }
+    if (marker === 0xd8 || marker === 0xd9 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+      sofOffset += 2;
+      continue;
+    }
+    const segLen = ogBuf.readUInt16BE(sofOffset + 2);
+    sofOffset += 2 + segLen;
+  }
+  assert.equal(ogWidth, 1200, 'og-image.jpg width must be 1200');
+  assert.equal(ogHeight, 630, 'og-image.jpg height must be 630');
+
+  // Verify every asset referenced in sw.js STATIC_ASSETS and HTML icon/manifest links exists in public/
+  const swSource = fs.readFileSync(pub('public/sw.js'), 'utf-8');
+  const swArrayMatch = swSource.match(/const STATIC_ASSETS = \[([\s\S]*?)\];/);
+  assert.ok(swArrayMatch, 'sw.js must define STATIC_ASSETS');
+  const swAssets = [...swArrayMatch[1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
+  assert.ok(swAssets.length >= 6);
+  for (const assetPath of swAssets) {
+    assert.ok(fs.existsSync(pub(`public${assetPath}`)), `Missing SW asset in public/: ${assetPath}`);
+  }
+
+  for (const htmlRel of ['index.html', 'about.html', 'ai-assistant-for-students.html']) {
+    const htmlContent = fs.readFileSync(pub(htmlRel), 'utf-8');
+    assert.ok(htmlContent.includes('<link rel="icon" type="image/png" sizes="48x48" href="/favicon-48x48.png" />'));
+    assert.ok(htmlContent.includes('<meta name="application-name" content="Aadesh AI Global" />'));
+    const hrefAssets = [...htmlContent.matchAll(/<link[^>]+href=["'](\/[^"'#?]+\.(?:ico|png|svg|json))["']/gi)].map(
+      (m) => m[1]
+    );
+    for (const href of hrefAssets) {
+      assert.ok(fs.existsSync(pub(`public${href}`)), `${htmlRel} references missing public asset: ${href}`);
+    }
+  }
+});
+
+test('Raw index.html includes JS-free crawlable semantic homepage content, single H1, official logo, and internal links', () => {
+  const rawIndex = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf-8');
+  const bodyHtml = rawIndex.match(/<body[^>]*>([\s\S]*?)<\/body>/i)?.[1] ?? '';
+  const rootInner = bodyHtml.replace(/<script[\s\S]*?<\/script>/gi, '');
+
+  const h1Matches = [...rootInner.matchAll(/<h1[^>]*>([\s\S]*?)<\/h1>/gi)];
+  assert.equal(h1Matches.length, 1, 'Raw index.html must contain exactly one H1 heading');
+  assert.equal(h1Matches[0][1].replace(/<[^>]+>/g, '').trim(), 'Aadesh AI Global');
+  assert.ok(rootInner.includes('src="/logo-512.png"'), 'Raw index.html must include official /logo-512.png');
+  assert.ok(rootInner.includes('href="/about"'), 'Raw index.html must include crawlable link to /about');
+  assert.ok(
+    rootInner.includes('href="/ai-assistant-for-students"'),
+    'Raw index.html must include crawlable link to /ai-assistant-for-students'
+  );
+  assert.ok(!rootInner.includes('aadeshjaisi6@gmail.com'));
+  assert.ok(!rootInner.includes('AdminDashboardView'));
 });
 
 test('public/sitemap.xml, public/sitemap.txt, and public/robots.txt stay aligned with canonical public URLs and exclude seo-preview', () => {

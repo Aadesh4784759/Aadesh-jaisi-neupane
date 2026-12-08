@@ -184,11 +184,37 @@
         ]
       },
       {
-        "source": "/@(favicon.png|favicon-192x192.png|apple-touch-icon.png|logo-512.png)",
+        "source": "/@(favicon-16x16.png|favicon-32x32.png|favicon-48x48.png|favicon.png|favicon-192x192.png|apple-touch-icon.png|logo-512.png|maskable-icon-512x512.png)",
         "headers": [
           {
             "key": "Content-Type",
             "value": "image/png"
+          },
+          {
+            "key": "Cache-Control",
+            "value": "public, max-age=86400"
+          }
+        ]
+      },
+      {
+        "source": "/favicon.ico",
+        "headers": [
+          {
+            "key": "Content-Type",
+            "value": "image/x-icon"
+          },
+          {
+            "key": "Cache-Control",
+            "value": "public, max-age=86400"
+          }
+        ]
+      },
+      {
+        "source": "/@(icon.svg|logo.svg)",
+        "headers": [
+          {
+            "key": "Content-Type",
+            "value": "image/svg+xml; charset=utf-8"
           },
           {
             "key": "Cache-Control",

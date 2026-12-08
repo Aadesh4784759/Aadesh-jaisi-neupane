@@ -26,9 +26,14 @@
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="application-name" content="Aadesh AI Global" />
     <meta name="apple-mobile-web-app-title" content="Aadesh AI Global" />
     <link rel="manifest" href="/manifest.json" />
     <link rel="icon" href="/favicon.ico" sizes="any" />
+    <link rel="shortcut icon" href="/favicon.ico" />
+    <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
+    <link rel="icon" type="image/png" sizes="48x48" href="/favicon-48x48.png" />
     <link rel="icon" type="image/png" sizes="96x96" href="/favicon.png" />
     <link rel="icon" type="image/png" sizes="192x192" href="/favicon-192x192.png" />
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
@@ -156,7 +161,75 @@
     <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
   </head>
   <body class="bg-[#070510] text-[#f5f3ff] font-sans antialiased selection:bg-purple-500/30 selection:text-purple-200">
-    <div id="root"></div>
+    <div id="root">
+      <div class="min-h-screen bg-[#070510] text-[#f5f3ff]">
+        <header class="border-b border-white/10 bg-[#070510]/90">
+          <div class="max-w-5xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+            <a href="/" class="flex items-center gap-2.5 text-white font-extrabold text-sm sm:text-base">
+              <img
+                src="/favicon-192x192.png"
+                alt="Aadesh AI Global official emblem"
+                width="32"
+                height="32"
+                decoding="async"
+                class="w-8 h-8 rounded-xl shrink-0"
+              />
+              <span>Aadesh AI Global</span>
+            </a>
+            <nav aria-label="Public navigation" class="flex items-center gap-5 text-xs font-semibold text-purple-200">
+              <a href="/ai-assistant-for-students" class="hover:text-white">Students Guide</a>
+              <a href="/about" class="hover:text-white">About</a>
+            </nav>
+          </div>
+        </header>
+
+        <main class="max-w-4xl mx-auto px-4 sm:px-6 py-10 sm:py-14 space-y-8">
+          <section class="text-center space-y-4">
+            <img
+              src="/logo-512.png"
+              alt="Aadesh AI Global official logo"
+              width="88"
+              height="88"
+              decoding="async"
+              class="w-20 h-20 sm:w-22 sm:h-22 rounded-2xl mx-auto"
+            />
+            <h1 class="text-3xl sm:text-4xl font-extrabold tracking-tight text-white">Aadesh AI Global</h1>
+            <p class="text-sm font-semibold text-purple-200">One AI. Endless Possibilities.</p>
+            <p class="text-sm text-gray-300 max-w-2xl mx-auto leading-relaxed">
+              Created by Aadesh Jaisi, <strong class="font-semibold text-white">Aadesh AI Global</strong> is a multilingual AI assistant for students and everyday users across 19 supported languages—including English, Nepali (नेपाली), Hindi, Arabic, Urdu, Japanese, Spanish, French, and German.
+            </p>
+            <noscript>
+              <p class="text-xs text-purple-200 bg-[#131026] border border-purple-400/30 rounded-xl px-4 py-3 max-w-xl mx-auto">
+                Enable JavaScript in your browser to launch the interactive Aadesh AI Global dashboard, or explore the <a href="/about" class="underline">About page</a> and <a href="/ai-assistant-for-students" class="underline">AI Assistant for Students</a> guide.
+              </p>
+            </noscript>
+          </section>
+
+          <section aria-label="Capabilities overview" class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <article class="rounded-2xl border border-white/10 bg-[#100c22] p-5 space-y-1.5">
+              <h2 class="text-sm font-bold text-purple-200">Free AI Chatbot &amp; Study Mode</h2>
+              <p class="text-xs text-gray-300 leading-relaxed">
+                Ask questions, explore difficult subjects step by step, summarize .txt and .md files, generate study notes, and check grammar in 19 supported languages.
+              </p>
+            </article>
+            <article class="rounded-2xl border border-white/10 bg-[#100c22] p-5 space-y-1.5">
+              <h2 class="text-sm font-bold text-purple-200">Nepali AI, Translation &amp; Voice</h2>
+              <p class="text-xs text-gray-300 leading-relaxed">
+                Dedicated Nepali AI Assistant support, two-way live translation with pronunciation notes, offline phrasebook, hands-free voice chat, and controlled Image Studio tools.
+              </p>
+            </article>
+          </section>
+        </main>
+
+        <footer class="border-t border-white/10 py-6 text-center text-xs text-gray-400">
+          <p>
+            Aadesh AI Global · Created by Aadesh Jaisi ·
+            <a href="/about" class="text-purple-300 underline ml-1">About</a> ·
+            <a href="/ai-assistant-for-students" class="text-purple-300 underline ml-1">AI Assistant for Students</a>
+          </p>
+        </footer>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
     <script>
       if (

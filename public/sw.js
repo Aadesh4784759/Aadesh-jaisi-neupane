@@ -1,10 +1,14 @@
 // Aadesh AI Global Hub Service Worker
-const CACHE_NAME = 'aadesh-ai-v6';
+const CACHE_NAME = 'aadesh-ai-v7';
 const STATIC_ASSETS = [
   '/manifest.json',
   '/icon.svg',
+  '/favicon-16x16.png',
+  '/favicon-32x32.png',
+  '/favicon-48x48.png',
   '/favicon.png',
   '/favicon-192x192.png',
+  '/maskable-icon-512x512.png',
 ];
 
 self.addEventListener('install', (event) => {
