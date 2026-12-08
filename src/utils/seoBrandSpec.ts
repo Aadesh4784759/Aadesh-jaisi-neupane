@@ -19,7 +19,7 @@ export const OFFICIAL_BRAND_IDENTITY = {
   audience: 'Students and general users worldwide',
   productType: 'Multilingual AI assistant (19 languages)',
   hosting: 'Firebase Hosting (frontend) + Vercel / Express API (backend)',
-  homepageTitle: 'Aadesh AI Global | Multilingual AI Assistant',
+  homepageTitle: 'Aadesh AI Global',
   homepageDescription:
     'Discover Aadesh AI Global, a multilingual AI assistant for students and everyday users. Explore AI chat, translation and study support in one platform.',
   aboutTitle: 'About Aadesh AI Global | Creator, Mission & Platform',
@@ -33,7 +33,7 @@ export const FAVICON_AND_LOGO_ASSETS = [
   {
     name: 'Multi-size ICO Favicon',
     path: '/favicon.ico',
-    format: 'ICO (16x16, 32x32, 48x48, 96x96)',
+    format: 'ICO (16x16, 32x32, 48x48)',
     usage: 'Legacy browsers & Google Favicon crawler fallback',
   },
   {

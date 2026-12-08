@@ -76,9 +76,27 @@ test('SEO5: index.html contains correct site name, schema alternateName, and fav
   const htmlPath = path.resolve(process.cwd(), 'index.html');
   const html = fs.readFileSync(htmlPath, 'utf8');
 
-  assert.match(html, /<title>Aadesh AI Global \| Multilingual AI Assistant<\/title>/);
+  assert.match(html, /<title>Aadesh AI Global<\/title>/);
   assert.match(html, /"name":\s*"Aadesh AI Global"/);
   assert.match(html, /"alternateName":\s*"Aadesh AI"/);
   assert.match(html, /<link rel="icon" href="\/favicon\.ico"/);
   assert.match(html, /<link rel="icon" type="image\/png" sizes="48x48" href="\/favicon-48x48\.png"/);
+});
+
+test('SEO6: favicon.ico contains exactly 3 frames: 16x16, 32x32, and 48x48', () => {
+  const icoPath = path.resolve(process.cwd(), 'public/favicon.ico');
+  const buf = fs.readFileSync(icoPath);
+  assert.equal(buf.readUInt16LE(0), 0);
+  assert.equal(buf.readUInt16LE(2), 1);
+  const count = buf.readUInt16LE(4);
+  assert.equal(count, 3, 'favicon.ico must contain exactly 3 embedded sizes');
+
+  const sizes = [];
+  for (let i = 0; i < count; i++) {
+    const offset = 6 + i * 16;
+    const w = buf[offset] === 0 ? 256 : buf[offset];
+    const h = buf[offset + 1] === 0 ? 256 : buf[offset + 1];
+    sizes.push(`${w}x${h}`);
+  }
+  assert.deepEqual(sizes, ['16x16', '32x32', '48x48']);
 });

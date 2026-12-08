@@ -16,11 +16,11 @@ function readPngDimensions(filePath: string): { width: number; height: number } 
 test('index.html has approved title, description, canonical, Open Graph, Twitter, complete favicons, and connected @graph JSON-LD', async () => {
   const html = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf-8');
 
-  const expectedTitle = 'Aadesh AI Global | Multilingual AI Assistant';
+  const expectedTitle = 'Aadesh AI Global';
   const expectedDesc =
     'Discover Aadesh AI Global, a multilingual AI assistant for students and everyday users. Explore AI chat, translation and study support in one platform.';
 
-  assert.ok(expectedTitle.length >= 30 && expectedTitle.length <= 60);
+  assert.ok(expectedTitle.length >= 10 && expectedTitle.length <= 60);
   assert.ok(expectedDesc.length >= 120 && expectedDesc.length <= 160);
   assert.ok(!expectedDesc.toLowerCase().includes('top-rated'));
   assert.ok(!expectedDesc.toLowerCase().includes('number one'));
@@ -144,14 +144,12 @@ test('Official raster favicon, Apple touch icon, maskable 512 icon, 512x512 logo
     assert.equal(icoBuf.readUInt16LE(0), 0, `${icoPath} must be ICO header`);
     assert.equal(icoBuf.readUInt16LE(2), 1, `${icoPath} must be ICO type 1 (not JPEG)`);
     const entryCount = icoBuf.readUInt16LE(4);
-    assert.ok(entryCount >= 4, `${icoPath} should bundle 16, 32, 48, 96+ icon sizes`);
+    assert.equal(entryCount, 3, `${icoPath} must bundle exactly 16, 32, and 48 icon sizes`);
     const icoSizes = Array.from({ length: entryCount }, (_, i) => {
       const off = 6 + i * 16;
       return icoBuf[off] || 256;
     });
-    for (const requiredSize of [16, 32, 48, 96]) {
-      assert.ok(icoSizes.includes(requiredSize), `${icoPath} missing ${requiredSize}x${requiredSize} frame`);
-    }
+    assert.deepEqual(icoSizes, [16, 32, 48], `${icoPath} frames must be 16, 32, and 48`);
   }
 
   for (const [rel, expected] of [
@@ -506,7 +504,7 @@ test('seo-preview.html enforces noindex and GoogleSearchSimulator renders clear 
   assert.ok(
     simHtml.includes('Illustrative Google Search Preview. This is not a live Google search result or a guaranteed Google display.')
   );
-  assert.ok(simHtml.includes('Aadesh AI Global | Multilingual AI Assistant'));
+  assert.ok(simHtml.includes('Aadesh AI Global'));
   assert.ok(simHtml.includes('Unavailable (Pending Creation)'));
   assert.ok(!simHtml.includes('aadeshjaisi6@gmail.com'));
 });
