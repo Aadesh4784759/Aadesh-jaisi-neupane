@@ -294,18 +294,18 @@ test('IMG3: callCloudflareImageGeneration handles binary PNG, JSON base64, negat
   assert.match(editRes.imageDataUrl, /^data:image\/png;base64,/);
 });
 
-test('IMG4: Atomic UTC daily quotas enforce max 2 generations & 1 edit under concurrent bursts, idempotency deduplicates retries, and failures roll back slots', async () => {
+test('IMG4: Atomic UTC daily quotas enforce max 3 generations & 3 edits under concurrent bursts, idempotency deduplicates retries, and failures roll back slots', async () => {
   const store = createInMemoryTransactionalQuotaStore();
   setQuotaStoreForTests(store);
 
   try {
     const uid = 'user_quota_test_1';
 
-    // 1. Concurrent generation burst: 5 parallel attempts at limit=2 -> strictly 2 succeed, 3 hit 429
+    // 1. Concurrent generation burst: 6 parallel attempts at limit=3 -> strictly 3 succeed, 3 hit 429
     const genResults = await Promise.allSettled(
-      Array.from({ length: 5 }, (_, idx) =>
+      Array.from({ length: 6 }, (_, idx) =>
         atomicReserveAndExecuteQuota(
-          { scope: `image_gen_${uid}`, limit: 2, releaseOnFailure: true, store },
+          { scope: `image_gen_${uid}`, limit: 3, releaseOnFailure: true, store },
           async () => ({ idx })
         )
       )
@@ -314,32 +314,32 @@ test('IMG4: Atomic UTC daily quotas enforce max 2 generations & 1 edit under con
     const genRejected = genResults.filter(
       (r): r is PromiseRejectedResult => r.status === 'rejected'
     );
-    assert.equal(genFulfilled.length, 2);
+    assert.equal(genFulfilled.length, 3);
     assert.equal(genRejected.length, 3);
     assert.ok(genRejected.every((r) => r.reason?.status === 429 && r.reason?.code === 'DAILY_CEILING_REACHED'));
 
-    const genStatus = await getDailyQuotaStatus({ scope: `image_gen_${uid}`, limit: 2, store });
-    assert.equal(genStatus.used, 2);
+    const genStatus = await getDailyQuotaStatus({ scope: `image_gen_${uid}`, limit: 3, store });
+    assert.equal(genStatus.used, 3);
     assert.equal(genStatus.remaining, 0);
 
-    // 2. Concurrent edit burst: 4 parallel attempts at limit=1 -> strictly 1 succeeds, 3 hit 429
+    // 2. Concurrent edit burst: 5 parallel attempts at limit=3 -> strictly 3 succeed, 2 hit 429
     const editResults = await Promise.allSettled(
-      Array.from({ length: 4 }, (_, idx) =>
+      Array.from({ length: 5 }, (_, idx) =>
         atomicReserveAndExecuteQuota(
-          { scope: `image_edit_${uid}`, limit: 1, releaseOnFailure: true, store },
+          { scope: `image_edit_${uid}`, limit: 3, releaseOnFailure: true, store },
           async () => ({ idx })
         )
       )
     );
-    assert.equal(editResults.filter((r) => r.status === 'fulfilled').length, 1);
-    assert.equal(editResults.filter((r) => r.status === 'rejected').length, 3);
+    assert.equal(editResults.filter((r) => r.status === 'fulfilled').length, 3);
+    assert.equal(editResults.filter((r) => r.status === 'rejected').length, 2);
 
     // 3. Failure reconciliation restores reserved slot
     const failUid = 'user_quota_rollback';
     await assert.rejects(
       () =>
         atomicReserveAndExecuteQuota(
-          { scope: `image_gen_${failUid}`, limit: 2, releaseOnFailure: true, store },
+          { scope: `image_gen_${failUid}`, limit: 3, releaseOnFailure: true, store },
           async () => {
             throw new Error('Upstream provider failed');
           }
@@ -348,11 +348,11 @@ test('IMG4: Atomic UTC daily quotas enforce max 2 generations & 1 edit under con
     );
     const afterFailStatus = await getDailyQuotaStatus({
       scope: `image_gen_${failUid}`,
-      limit: 2,
+      limit: 3,
       store,
     });
     assert.equal(afterFailStatus.used, 0);
-    assert.equal(afterFailStatus.remaining, 2);
+    assert.equal(afterFailStatus.remaining, 3);
 
     // 4. Idempotency key prevents duplicate execution & double-charging quota
     const idemUid = 'user_idem_test';
@@ -362,7 +362,7 @@ test('IMG4: Atomic UTC daily quotas enforce max 2 generations & 1 edit under con
         { idempotencyKey: 'imgreq-same-key-001', uid: idemUid, scope: 'img_generate', store },
         async () =>
           atomicReserveAndExecuteQuota(
-            { scope: `image_gen_${idemUid}`, limit: 2, releaseOnFailure: true, store },
+            { scope: `image_gen_${idemUid}`, limit: 3, releaseOnFailure: true, store },
             async () => {
               executions += 1;
               return { imageDataUrl: 'data:image/png;base64,AAAA', executions };
@@ -376,11 +376,11 @@ test('IMG4: Atomic UTC daily quotas enforce max 2 generations & 1 edit under con
     assert.deepEqual(replay, first);
     const idemStatus = await getDailyQuotaStatus({
       scope: `image_gen_${idemUid}`,
-      limit: 2,
+      limit: 3,
       store,
     });
     assert.equal(idemStatus.used, 1);
-    assert.equal(idemStatus.remaining, 1);
+    assert.equal(idemStatus.remaining, 2);
   } finally {
     setQuotaStoreForTests(null);
   }
@@ -413,8 +413,8 @@ test('IMG5: Image Studio backend endpoints enforce auth, paid-model gate, quota 
 
   // Static security & integrity verification across backend & frontend
   const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf8');
-  assert.match(serverSrc, /IMAGE_GENERATION_DAILY_LIMIT\s*=\s*2/);
-  assert.match(serverSrc, /IMAGE_EDIT_DAILY_LIMIT\s*=\s*1/);
+  assert.match(serverSrc, /IMAGE_GENERATION_DAILY_LIMIT\s*=\s*3/);
+  assert.match(serverSrc, /IMAGE_EDIT_DAILY_LIMIT\s*=\s*3/);
   assert.match(serverSrc, /PAID_MODEL_DISABLED/);
   assert.match(serverSrc, /GEMINI_ALLOW_PAID_IMAGE/);
   assert.match(serverSrc, /allowVectorFallback:\s*false/);

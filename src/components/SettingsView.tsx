@@ -46,6 +46,16 @@ import {
   CreditCard,
   Laptop,
   Target,
+  Pause,
+  RotateCcw,
+  BookOpen,
+  Coffee,
+  CheckCheck,
+  ArrowUpRight,
+  Info,
+  ShieldAlert,
+  CheckCircle2,
+  Timer,
 } from 'lucide-react';
 import {
   AIConnectionHealth,
@@ -53,10 +63,14 @@ import {
   AppSettings,
   ChatSession,
   EngagementMetrics,
+  FocusSessionLog,
   GeotaggedMedia,
   LoginActivityEntry,
   MemoryCategory,
+  NotificationCategory,
+  NotificationItem,
   NotificationPreferences,
+  PlanTier,
   UsageSummaryPayload,
   UserProfile,
   UserSessionItem,
@@ -117,6 +131,19 @@ import {
   resolveProviderHealthDisplay,
 } from '../utils/aiProviders';
 import { getNotificationReadinessSnapshot } from '../utils/notifications';
+import {
+  POMODORO_PRESETS,
+  PomodoroPhase,
+  PomodoroState,
+  createInitialPomodoroState,
+  formatCountdown,
+  formatSessionDuration,
+  togglePomodoroStartPause,
+  resetPomodoroTimer,
+  switchPomodoroPhase,
+  applyPomodoroPreset,
+  setPomodoroActiveSubject,
+} from '../utils/pomodoroTimer';
 import { AIProviderSelector } from './AIProviderSelector';
 import { LiveAIControlCenter } from './LiveAIControlCenter';
 import { PowerMemorySection } from './PowerMemorySection';
@@ -179,6 +206,37 @@ interface SettingsViewProps {
   onDeleteAccount?: (confirmText: string) => Promise<{ ok: boolean; error?: string }>;
   dailyGoalMinutes?: number;
   onUpdateDailyGoalMinutes?: (minutes: number) => void;
+  planTier?: PlanTier;
+  notifications?: NotificationItem[];
+  notificationsLoading?: boolean;
+  unreadNotificationsCount?: number;
+  onRefreshNotifications?: () => void;
+  onMarkNotificationRead?: (id: string) => void;
+  onMarkAllNotificationsRead?: () => void;
+  onDeleteNotification?: (id: string) => void;
+  onNavigateTab?: (tab: string) => void;
+  pomodoroState?: PomodoroState;
+  onTogglePomodoro?: () => void;
+  onResetPomodoro?: () => void;
+  onSwitchPomodoroPhase?: (phase: PomodoroPhase) => void;
+  onSelectPomodoroPreset?: (focusMinutes: number, breakMinutes: number) => void;
+  onTogglePomodoroSound?: () => void;
+  availableStudySubjects?: string[];
+  onSelectPomodoroSubject?: (subject: string) => void;
+  focusSessions?: FocusSessionLog[];
+  onCreateFocusSession?: (input: {
+    subject: string;
+    topic?: string;
+    durationSeconds: number;
+    phase?: 'focus' | 'break';
+    completedPomodoros?: number;
+    startedAt?: number;
+    endedAt?: number;
+  }) => Promise<void> | void;
+  onDeleteFocusSession?: (logId: string) => Promise<void> | void;
+  activeChatSessionId?: string;
+  activeChatSessionTitle?: string;
+  onOpenStudyMode?: () => void;
 }
 
 const PillSwitch: React.FC<{
@@ -251,6 +309,28 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onDeleteAccount,
   dailyGoalMinutes = 30,
   onUpdateDailyGoalMinutes,
+  planTier,
+  notifications = [],
+  notificationsLoading = false,
+  unreadNotificationsCount,
+  onRefreshNotifications,
+  onMarkNotificationRead,
+  onMarkAllNotificationsRead,
+  onDeleteNotification,
+  onNavigateTab,
+  pomodoroState,
+  onTogglePomodoro,
+  onResetPomodoro,
+  onSwitchPomodoroPhase,
+  onSelectPomodoroPreset,
+  onTogglePomodoroSound,
+  availableStudySubjects = ['General Study', 'Mathematics', 'Science', 'Programming', 'Languages'],
+  onSelectPomodoroSubject,
+  focusSessions = [],
+  onCreateFocusSession,
+  onDeleteFocusSession,
+  activeChatSessionTitle,
+  onOpenStudyMode,
 }) => {
   const [section, setSection] = useState<'profile' | 'settings'>(initialSection);
   const [localMemories, setLocalMemories] = useState<AIMemoryItem[]>(() => getStoredMemories(user.id));
@@ -304,6 +384,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [exportingServerArchive, setExportingServerArchive] = useState(false);
   const [revokingSessionId, setRevokingSessionId] = useState<string | null>(null);
   const [revokingOthers, setRevokingOthers] = useState(false);
+  const [notifFilter, setNotifFilter] = useState<'all' | 'unread' | NotificationCategory>('all');
+  const [localPomodoro, setLocalPomodoro] = useState<PomodoroState>(() => createInitialPomodoroState());
+  const [focusTopicNote, setFocusTopicNote] = useState('');
+  const [loggingFocus, setLoggingFocus] = useState(false);
 
   const avatarFileInputRef = useRef<HTMLInputElement>(null);
   const themeCarouselRef = useRef<HTMLDivElement>(null);
@@ -1220,29 +1304,90 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             onTestProvider={onTestProvider}
           />
 
-          {/* 0. PLAN & SERVER USAGE QUOTA */}
+          {/* A. ACCOUNT & SUBSCRIPTION (Moved from top header) */}
           <section
-            aria-label="Subscription and Usage Quota"
-            className="v2-neu-card rounded-3xl p-5 border border-purple-400/30 space-y-3"
+            aria-label="Account and Subscription"
+            className="v2-neu-card rounded-3xl p-5 border border-purple-400/30 space-y-4"
           >
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-3">
-              <div className="flex items-center gap-2">
-                <CreditCard className="w-4 h-4 text-purple-300" />
-                <h2 className="text-sm font-bold text-white">Plan &amp; AI Usage Quota</h2>
-              </div>
-              <div className="flex items-center gap-2">
-                {onOpenSupport && (
-                  <button
-                    type="button"
-                    onClick={onOpenSupport}
-                    className="px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] font-bold text-purple-200 flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <LifeBuoy className="w-3.5 h-3.5 text-sky-300" />
-                    <span>Help &amp; Support</span>
-                  </button>
-                )}
-              </div>
-            </div>
+            {(() => {
+              const effectivePlanTier: PlanTier = (planTier || usageSummary?.planTier || user.planTier || 'free') as PlanTier;
+              const planBadgeLabel =
+                effectivePlanTier === 'enterprise'
+                  ? 'ENTERPRISE'
+                  : effectivePlanTier === 'pro'
+                  ? 'PRO'
+                  : 'FREE';
+              const planTitle =
+                usageSummary?.plan?.name ||
+                (effectivePlanTier === 'enterprise'
+                  ? 'Aadesh Enterprise'
+                  : effectivePlanTier === 'pro'
+                  ? 'Aadesh Pro'
+                  : 'Free Starter');
+              return (
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-3">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <CreditCard className="w-4 h-4 text-purple-300 shrink-0" />
+                      <h2 className="text-sm font-bold text-white">A. Account &amp; Subscription</h2>
+                      <span className="px-2.5 py-0.5 rounded-full bg-purple-500/25 border border-purple-400/45 text-[10px] font-black uppercase tracking-wider text-purple-100">
+                        {planBadgeLabel} Plan
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {onOpenSupport && (
+                        <button
+                          type="button"
+                          onClick={onOpenSupport}
+                          className="px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] font-bold text-purple-200 flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <LifeBuoy className="w-3.5 h-3.5 text-sky-300" />
+                          <span>Help &amp; Support</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                    <div className="p-3.5 rounded-2xl v2-neu-inset border border-white/10 space-y-1">
+                      <div className="text-[11px] text-purple-300/80">Current Plan</div>
+                      <div className="text-sm font-black text-white flex items-center gap-2">
+                        <span>{planTitle}</span>
+                        <span className="text-[10px] uppercase font-bold px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/35 text-emerald-200">
+                          Active
+                        </span>
+                      </div>
+                      <p className="text-[10.5px] text-purple-200/70">
+                        {usageSummary?.plan?.tagline ||
+                          'Core multilingual AI chat, Study Mode, and starter creative tools.'}
+                      </p>
+                    </div>
+
+                    <div className="p-3.5 rounded-2xl v2-neu-inset border border-white/10 space-y-1">
+                      <div className="text-[11px] text-purple-300/80">Account Holder</div>
+                      <div className="text-xs font-bold text-white truncate">
+                        {fbAuthUser?.email || user.email || user.name}
+                      </div>
+                      <p className="text-[10.5px] text-purple-200/70 capitalize">
+                        {user.provider || 'firebase'} auth · {usageSummary?.dateUtc || new Date().toISOString().slice(0, 10)} UTC cycle
+                      </p>
+                    </div>
+
+                    <div className="p-3.5 rounded-2xl v2-neu-inset border border-white/10 space-y-1">
+                      <div className="text-[11px] text-purple-300/80">Shared Media Quotas</div>
+                      <div className="text-xs font-bold text-white tabular-nums">
+                        {usageSummary?.daily.features?.image_generate?.remaining ?? 3} / {usageSummary?.daily.features?.image_generate?.limit ?? 3} Image Gen ·{' '}
+                        {usageSummary?.daily.features?.image_edit?.remaining ?? 3} / {usageSummary?.daily.features?.image_edit?.limit ?? 3} Edits
+                      </div>
+                      <p className="text-[10.5px] text-purple-200/70">
+                        Shared daily allowance across Normal Chat (Cloud AI) and Image Studio.
+                      </p>
+                    </div>
+                  </div>
+                </>
+              );
+            })()}
+
             <UsageQuotaMeter
               usage={usageSummary}
               loading={usageLoading}
@@ -1251,39 +1396,644 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             />
           </section>
 
-          {/* 1. GENERAL SETTINGS */}
-          <section className="v2-neu-card rounded-3xl p-5 border border-sky-400/25 space-y-4">
+          {/* B. NOTIFICATIONS (Moved from top header: unread badge, full history, filters & preferences) */}
+          <section
+            aria-label="Notifications"
+            className="v2-neu-card rounded-3xl p-5 border border-sky-400/25 space-y-4"
+          >
+            {(() => {
+              const effectiveUnread =
+                typeof unreadNotificationsCount === 'number'
+                  ? unreadNotificationsCount
+                  : notifications.filter((n) => !n.read).length;
+
+              const filteredNotifications = notifications.filter((item) => {
+                if (notifFilter === 'all') return true;
+                if (notifFilter === 'unread') return !item.read;
+                if (notifFilter === 'quota_warning') {
+                  return item.category === 'quota_warning' || item.category === 'quota_exceeded';
+                }
+                if (notifFilter === 'security_login') {
+                  return item.category === 'security_login' || item.category === 'account_status';
+                }
+                if (notifFilter === 'subscription_update') {
+                  return item.category === 'subscription_update' || item.category === 'billing_receipt';
+                }
+                return item.category === notifFilter;
+              });
+
+              const notifPrefs: NotificationPreferences = {
+                quotaAlerts: true,
+                securityAlerts: true,
+                studyReminders: true,
+                supportUpdates: true,
+                systemAnnouncements: true,
+                ...(settings.notificationPreferences || {}),
+              };
+
+              const toggleNotifPref = (key: keyof NotificationPreferences) => {
+                onUpdateSettings({
+                  notificationPreferences: {
+                    ...notifPrefs,
+                    [key]: !notifPrefs[key],
+                  },
+                });
+              };
+
+              return (
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-3">
+                    <div className="flex items-center gap-2">
+                      <Bell className="w-4 h-4 text-sky-400" />
+                      <h2 className="text-sm font-bold text-white">B. Notifications</h2>
+                      {effectiveUnread > 0 && (
+                        <span
+                          aria-label={`${effectiveUnread} unread notifications`}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-rose-500/25 border border-rose-400/50 text-[10.5px] font-black text-rose-100 tabular-nums"
+                        >
+                          <span className="w-1.5 h-1.5 rounded-full bg-rose-400 animate-pulse" />
+                          <span>{effectiveUnread} Unread</span>
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-[11px] text-purple-300/75 capitalize">
+                        Browser Permission: {notifPermission}
+                      </span>
+                      {onRefreshNotifications && (
+                        <button
+                          type="button"
+                          onClick={onRefreshNotifications}
+                          disabled={notificationsLoading}
+                          aria-label="Refresh notification history"
+                          className="px-2.5 py-1 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] font-bold text-purple-100 inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                        >
+                          <RefreshCw className={`w-3 h-3 ${notificationsLoading ? 'animate-spin' : ''}`} />
+                          <span>Refresh</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Notification Preferences & Sound */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <PillSwitch
+                      checked={settings.notificationsEnabled ?? true}
+                      onChange={handleToggleNotifications}
+                      label="Enable Notifications"
+                      description="Live alerts for quota notices, replies & schedules."
+                    />
+                    <PillSwitch
+                      checked={Boolean(settings.emailUpdatesEnabled)}
+                      onChange={() =>
+                        onUpdateSettings({ emailUpdatesEnabled: !settings.emailUpdatesEnabled })
+                      }
+                      label="Email Updates"
+                      description="Receive account summaries and milestone recaps."
+                    />
+                    <PillSwitch
+                      checked={settings.soundEffects ?? true}
+                      onChange={() => onUpdateSettings({ soundEffects: !(settings.soundEffects ?? true) })}
+                      label="App Sound Effects"
+                      description="Soft tactile chimes for completed replies."
+                    />
+                  </div>
+
+                  {/* Notification History Panel */}
+                  <div className="p-4 rounded-2xl v2-neu-inset border border-sky-400/20 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-xs font-bold text-white flex items-center gap-1.5">
+                        <History className="w-3.5 h-3.5 text-sky-400" />
+                        <span>Notification History ({notifications.length})</span>
+                      </div>
+                      {effectiveUnread > 0 && onMarkAllNotificationsRead && (
+                        <button
+                          type="button"
+                          onClick={onMarkAllNotificationsRead}
+                          className="px-3 py-1 rounded-xl bg-purple-600/25 hover:bg-purple-600/40 border border-purple-400/35 text-[11px] font-bold text-purple-100 inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <CheckCheck className="w-3.5 h-3.5 text-emerald-300" />
+                          <span>Mark all as read</span>
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scroll-pane">
+                      {(
+                        [
+                          { id: 'all', label: 'All' },
+                          { id: 'unread', label: `Unread (${effectiveUnread})` },
+                          { id: 'quota_warning', label: 'Quota Alerts' },
+                          { id: 'security_login', label: 'Security' },
+                          { id: 'subscription_update', label: 'Plan & Billing' },
+                          { id: 'support_reply', label: 'Support' },
+                          { id: 'system_announcement', label: 'Announcements' },
+                        ] as const
+                      ).map((cat) => (
+                        <button
+                          key={cat.id}
+                          type="button"
+                          onClick={() => setNotifFilter(cat.id)}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap border cursor-pointer transition-colors ${
+                            notifFilter === cat.id
+                              ? 'bg-purple-500/30 border-purple-400/60 text-white'
+                              : 'bg-white/5 border-white/10 text-purple-200/75 hover:border-purple-400/35'
+                          }`}
+                        >
+                          {cat.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="space-y-2 max-h-64 overflow-y-auto pr-1 scroll-pane">
+                      {filteredNotifications.length === 0 ? (
+                        <div className="text-center py-6 space-y-1.5">
+                          <Bell className="w-6 h-6 text-purple-300/40 mx-auto" />
+                          <div className="text-xs font-bold text-purple-100">No notifications in this view</div>
+                          <p className="text-[11px] text-purple-200/60">
+                            Security logins, quota alerts, plan updates, and announcements appear here.
+                          </p>
+                        </div>
+                      ) : (
+                        filteredNotifications.map((item) => {
+                          const dateLabel = item.createdAt
+                            ? new Date(item.createdAt).toLocaleString([], {
+                                month: 'short',
+                                day: 'numeric',
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })
+                            : '';
+                          const icon =
+                            item.priority === 'critical' ? (
+                              <ShieldAlert className="w-4 h-4 text-rose-300 shrink-0" />
+                            ) : item.priority === 'warning' ? (
+                              <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0" />
+                            ) : item.priority === 'success' ? (
+                              <CheckCircle2 className="w-4 h-4 text-emerald-300 shrink-0" />
+                            ) : (
+                              <Info className="w-4 h-4 text-sky-300 shrink-0" />
+                            );
+                          return (
+                            <div
+                              key={item.id}
+                              className={`rounded-2xl border p-3 space-y-1.5 ${
+                                item.read
+                                  ? 'border-white/10 bg-white/[0.03] opacity-85'
+                                  : 'border-purple-400/45 bg-purple-950/35 ring-1 ring-purple-400/30'
+                              }`}
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="flex items-start gap-2 min-w-0">
+                                  <div className="mt-0.5">{icon}</div>
+                                  <div className="min-w-0">
+                                    <div className="text-xs font-extrabold text-white flex items-center gap-1.5">
+                                      {!item.read && (
+                                        <span className="w-2 h-2 rounded-full bg-sky-400 shrink-0" aria-label="Unread" />
+                                      )}
+                                      <span className="break-words">{item.title}</span>
+                                    </div>
+                                    <p className="text-[11px] text-purple-100/85 mt-0.5 break-words">
+                                      {item.message}
+                                    </p>
+                                  </div>
+                                </div>
+                                {onDeleteNotification && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onDeleteNotification(item.id)}
+                                    aria-label="Delete notification"
+                                    className="p-1 rounded-lg text-purple-200/60 hover:text-rose-300 hover:bg-white/5 cursor-pointer shrink-0"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </div>
+                              <div className="flex items-center justify-between gap-2 text-[10px] text-purple-200/65">
+                                <span>{dateLabel}</span>
+                                <div className="flex items-center gap-2.5">
+                                  {!item.read && onMarkNotificationRead && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onMarkNotificationRead(item.id)}
+                                      className="font-bold text-sky-300 hover:text-sky-200 cursor-pointer"
+                                    >
+                                      Mark read
+                                    </button>
+                                  )}
+                                  {item.actionTab && onNavigateTab && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        if (!item.read && onMarkNotificationRead) onMarkNotificationRead(item.id);
+                                        onNavigateTab(item.actionTab!);
+                                      }}
+                                      className="inline-flex items-center gap-0.5 font-bold text-purple-200 hover:text-white cursor-pointer"
+                                    >
+                                      <span>Open</span>
+                                      <ArrowUpRight className="w-3 h-3" />
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+
+                  {/* In-App Notification Category Preferences */}
+                  <div className="p-4 rounded-2xl v2-neu-inset border border-purple-400/20 space-y-2.5">
+                    <div className="text-xs font-bold text-white flex items-center gap-1.5">
+                      <Bell className="w-3.5 h-3.5 text-purple-300" />
+                      <span>In-App Notification Categories</span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 text-[11px]">
+                      {(
+                        [
+                          { key: 'quotaAlerts', label: 'Quota & Usage Warnings' },
+                          { key: 'securityAlerts', label: 'New Device & Security Alerts' },
+                          { key: 'studyReminders', label: 'Study & Streak Reminders' },
+                          { key: 'supportUpdates', label: 'Support Ticket Replies' },
+                          { key: 'systemAnnouncements', label: 'Platform Announcements' },
+                        ] as const
+                      ).map((item) => (
+                        <label
+                          key={item.key}
+                          className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white/[0.04] border border-white/10 cursor-pointer"
+                        >
+                          <span className="text-purple-100 font-semibold">{item.label}</span>
+                          <input
+                            type="checkbox"
+                            checked={Boolean(notifPrefs[item.key])}
+                            onChange={() => toggleNotifPref(item.key)}
+                            className="accent-purple-400 cursor-pointer"
+                          />
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                </>
+              );
+            })()}
+          </section>
+
+          {/* C. FOCUS & PRODUCTIVITY (Moved 25:00 Pomodoro Timer, Presets, Logging & Daily Goal) */}
+          <section
+            aria-label="Focus and Productivity"
+            className="v2-neu-card rounded-3xl p-5 border border-purple-400/30 space-y-4"
+          >
+            {(() => {
+              const effectivePomodoro = pomodoroState || localPomodoro;
+              const isRunning = effectivePomodoro.status === 'running';
+              const isFocusPhase = effectivePomodoro.phase === 'focus';
+              const activeGoalMins = settings.dailyGoalMinutes ?? dailyGoalMinutes;
+              const goalSeconds = Math.max(60, activeGoalMins * 60);
+              const goalProgressPct = Math.min(
+                100,
+                Math.round((effectivePomodoro.todayFocusSeconds / goalSeconds) * 100)
+              );
+
+              const handleToggleStartPause = () => {
+                if (onTogglePomodoro) onTogglePomodoro();
+                else setLocalPomodoro((prev) => togglePomodoroStartPause(prev));
+              };
+              const handleReset = () => {
+                if (onResetPomodoro) onResetPomodoro();
+                else setLocalPomodoro((prev) => resetPomodoroTimer(prev));
+              };
+              const handlePhaseSwitch = (phase: PomodoroPhase) => {
+                if (onSwitchPomodoroPhase) onSwitchPomodoroPhase(phase);
+                else setLocalPomodoro((prev) => switchPomodoroPhase(prev, phase));
+              };
+              const handlePresetPick = (focusMin: number, breakMin: number) => {
+                if (onSelectPomodoroPreset) onSelectPomodoroPreset(focusMin, breakMin);
+                else setLocalPomodoro((prev) => applyPomodoroPreset(prev, focusMin, breakMin));
+              };
+              const handleSoundToggle = () => {
+                if (onTogglePomodoroSound) onTogglePomodoroSound();
+                else setLocalPomodoro((prev) => ({ ...prev, soundEnabled: !prev.soundEnabled }));
+              };
+              const handleSubjectPick = (subj: string) => {
+                if (onSelectPomodoroSubject) onSelectPomodoroSubject(subj);
+                else setLocalPomodoro((prev) => setPomodoroActiveSubject(prev, subj));
+              };
+
+              const handleManualLogSession = async () => {
+                if (!onCreateFocusSession || loggingFocus) return;
+                setLoggingFocus(true);
+                try {
+                  const durationToLog = Math.max(
+                    60,
+                    effectivePomodoro.unloggedFocusSeconds || effectivePomodoro.focusMinutes * 60
+                  );
+                  await onCreateFocusSession({
+                    subject: effectivePomodoro.activeSubject || 'General Study',
+                    topic: focusTopicNote.trim() || activeChatSessionTitle || undefined,
+                    durationSeconds: durationToLog,
+                    phase: effectivePomodoro.phase,
+                    completedPomodoros: effectivePomodoro.completedPomodoros,
+                  });
+                  setFocusTopicNote('');
+                  showToast(`Logged focus session for ${effectivePomodoro.activeSubject}.`);
+                } finally {
+                  setLoggingFocus(false);
+                }
+              };
+
+              return (
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-3">
+                    <div className="flex items-center gap-2">
+                      <Timer className="w-4 h-4 text-sky-400" />
+                      <h2 className="text-sm font-bold text-white">C. Focus &amp; Productivity</h2>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase border ${
+                          isFocusPhase
+                            ? 'bg-purple-500/25 border-purple-400/40 text-purple-100'
+                            : 'bg-emerald-500/25 border-emerald-400/40 text-emerald-100'
+                        }`}
+                      >
+                        {isFocusPhase ? 'Focus' : 'Break'}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-[11px] font-semibold text-purple-200/80 tabular-nums">
+                        {effectivePomodoro.completedPomodoros} completed · Today{' '}
+                        {formatSessionDuration(effectivePomodoro.todayFocusSeconds)}
+                      </span>
+                      {onOpenStudyMode && (
+                        <button
+                          type="button"
+                          onClick={onOpenStudyMode}
+                          className="px-2.5 py-1 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 text-[11px] font-bold text-sky-100 inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <BookOpen className="w-3 h-3" />
+                          <span>Study Mode</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Interactive 25:00 Pomodoro Timer Card */}
+                  <div className="p-4 rounded-2xl v2-neu-inset border border-purple-400/25 space-y-4">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                      <div className="flex items-center gap-4">
+                        <div className="px-4 py-2.5 rounded-2xl bg-[#0e091f]/90 border border-purple-400/40 text-center min-w-[116px]">
+                          <div className="text-[10px] uppercase tracking-wider font-bold text-purple-300/80">
+                            {isFocusPhase ? 'Focus Session' : 'Break Time'}
+                          </div>
+                          <div
+                            data-testid="settings-pomodoro-countdown"
+                            className="text-2xl sm:text-3xl font-black font-mono text-white tabular-nums tracking-tight"
+                          >
+                            {formatCountdown(effectivePomodoro.remainingSeconds)}
+                          </div>
+                        </div>
+
+                        <div className="space-y-1">
+                          <div className="inline-flex p-1 rounded-xl bg-white/5 border border-white/10">
+                            <button
+                              type="button"
+                              onClick={() => handlePhaseSwitch('focus')}
+                              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer ${
+                                isFocusPhase ? 'electric-purple-btn text-white' : 'text-purple-200/75'
+                              }`}
+                            >
+                              <Zap className="w-3 h-3" />
+                              <span>Focus</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handlePhaseSwitch('break')}
+                              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer ${
+                                !isFocusPhase ? 'bg-emerald-600 text-white' : 'text-purple-200/75'
+                              }`}
+                            >
+                              <Coffee className="w-3 h-3" />
+                              <span>Break</span>
+                            </button>
+                          </div>
+                          <div className="text-[11px] text-purple-200/70">
+                            Subject: <strong className="text-white">{effectivePomodoro.activeSubject}</strong>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={handleToggleStartPause}
+                          className="min-h-[38px] px-4 py-1.5 rounded-xl electric-purple-btn text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          {isRunning ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                          <span>
+                            {isRunning ? 'Pause' : effectivePomodoro.status === 'paused' ? 'Resume' : 'Start'}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleReset}
+                          aria-label="Reset Pomodoro timer"
+                          className="min-h-[38px] px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/15 text-xs font-semibold text-purple-100 inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          <span>Reset</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleSoundToggle}
+                          aria-label="Toggle Pomodoro chime sound"
+                          className={`min-h-[38px] px-3 py-1.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
+                            effectivePomodoro.soundEnabled
+                              ? 'bg-sky-500/20 border-sky-400/40 text-sky-100'
+                              : 'bg-white/5 border-white/10 text-purple-200/65'
+                          }`}
+                        >
+                          <Volume2 className="w-3.5 h-3.5" />
+                          <span>{effectivePomodoro.soundEnabled ? 'Chime On' : 'Muted'}</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Presets */}
+                    <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-white/10">
+                      <span className="text-[11px] font-bold text-purple-200/80">Timer Presets:</span>
+                      {POMODORO_PRESETS.map((preset) => {
+                        const selected =
+                          effectivePomodoro.focusMinutes === preset.focusMinutes &&
+                          effectivePomodoro.breakMinutes === preset.breakMinutes;
+                        return (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            onClick={() => handlePresetPick(preset.focusMinutes, preset.breakMinutes)}
+                            className={`px-2.5 py-1 rounded-xl border text-xs font-mono font-bold cursor-pointer ${
+                              selected
+                                ? 'bg-purple-500/30 border-purple-400 text-white'
+                                : 'bg-white/5 border-white/10 text-purple-200/75 hover:text-white'
+                            }`}
+                          >
+                            {preset.label}m
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* Subject Picker & Manual Session Log */}
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 pt-1">
+                      <select
+                        aria-label="Pomodoro study subject"
+                        value={effectivePomodoro.activeSubject}
+                        onChange={(e) => handleSubjectPick(e.target.value)}
+                        className="sm:col-span-4 min-h-[38px] px-3 py-1.5 rounded-xl bg-[#140e2a] border border-purple-400/30 text-xs text-white outline-none"
+                      >
+                        {availableStudySubjects.map((subj) => (
+                          <option key={subj} value={subj}>
+                            {subj}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        type="text"
+                        value={focusTopicNote}
+                        onChange={(e) => setFocusTopicNote(e.target.value)}
+                        placeholder="Optional topic or study note..."
+                        aria-label="Focus session topic note"
+                        className="sm:col-span-5 min-h-[38px] px-3 py-1.5 rounded-xl bg-[#140e2a] border border-purple-400/30 text-xs text-white placeholder-purple-300/50 outline-none"
+                      />
+                      {onCreateFocusSession && (
+                        <button
+                          type="button"
+                          disabled={loggingFocus}
+                          onClick={() => void handleManualLogSession()}
+                          className="sm:col-span-3 min-h-[38px] px-3 py-1.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-xs font-bold text-emerald-100 cursor-pointer disabled:opacity-50"
+                        >
+                          {loggingFocus ? 'Logging...' : 'Log Focus Session'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Daily Study Goal & Progress */}
+                  <div className="p-4 rounded-2xl v2-neu-inset border border-sky-400/20 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <Target className="w-4 h-4 text-sky-300" />
+                        <div>
+                          <div className="text-xs font-bold text-white">Daily Study Goal</div>
+                          <div className="text-[11px] text-purple-200/70">
+                            {formatSessionDuration(effectivePomodoro.todayFocusSeconds)} logged today ({goalProgressPct}%)
+                          </div>
+                        </div>
+                      </div>
+                      <span className="px-2.5 py-0.5 rounded-full bg-sky-500/20 border border-sky-400/35 text-xs font-mono font-bold text-sky-200 tabular-nums">
+                        {activeGoalMins} min / day
+                      </span>
+                    </div>
+                    <div className="w-full h-2 rounded-full bg-white/10 overflow-hidden">
+                      <div
+                        className="h-full bg-gradient-to-r from-sky-400 to-purple-500 transition-all duration-300"
+                        style={{ width: `${goalProgressPct}%` }}
+                      />
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {[15, 30, 45, 60, 90, 120].map((mins) => {
+                        const active = activeGoalMins === mins;
+                        return (
+                          <button
+                            key={`goal-${mins}`}
+                            type="button"
+                            onClick={() => {
+                              onUpdateSettings({ dailyGoalMinutes: mins });
+                              onUpdateDailyGoalMinutes?.(mins);
+                            }}
+                            className={`px-3 py-1.5 rounded-xl border text-xs font-bold tabular-nums cursor-pointer transition-colors ${
+                              active
+                                ? 'electric-purple-btn text-white border-sky-400/60'
+                                : 'bg-white/5 border-white/10 text-purple-200/80 hover:text-white'
+                            }`}
+                          >
+                            {mins}m
+                          </button>
+                        );
+                      })}
+                      <input
+                        type="range"
+                        aria-label="Daily study goal minutes"
+                        min={5}
+                        max={180}
+                        step={5}
+                        value={activeGoalMins}
+                        onChange={(e) => {
+                          const next = Number(e.target.value);
+                          onUpdateSettings({ dailyGoalMinutes: next });
+                          onUpdateDailyGoalMinutes?.(next);
+                        }}
+                        className="flex-1 min-w-[140px] accent-sky-400 cursor-pointer"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Recent Focus Sessions History */}
+                  {focusSessions.length > 0 && (
+                    <div className="p-4 rounded-2xl v2-neu-inset border border-white/10 space-y-2.5">
+                      <div className="text-xs font-bold text-white flex items-center justify-between">
+                        <span>Recent Focus Sessions ({focusSessions.length})</span>
+                        <span className="text-[11px] text-purple-200/65">Synced with Study Mode</span>
+                      </div>
+                      <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1 scroll-pane">
+                        {focusSessions.slice(0, 8).map((log) => (
+                          <div
+                            key={log.id}
+                            className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white/[0.04] border border-white/10 text-[11px]"
+                          >
+                            <div className="min-w-0">
+                              <span className="font-bold text-white">{log.subject}</span>
+                              {log.topic && (
+                                <span className="text-purple-200/75 ml-1.5">· {log.topic}</span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <span className="font-mono font-bold text-sky-300 tabular-nums">
+                                {formatSessionDuration(log.durationSeconds)}
+                              </span>
+                              {onDeleteFocusSession && (
+                                <button
+                                  type="button"
+                                  onClick={() => void onDeleteFocusSession(log.id)}
+                                  aria-label="Delete focus session"
+                                  className="text-purple-200/60 hover:text-rose-300 cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </>
+              );
+            })()}
+          </section>
+
+          {/* E. LANGUAGE & F. CHAT PREFERENCES */}
+          <section
+            aria-label="Language and Chat Preferences"
+            className="v2-neu-card rounded-3xl p-5 border border-sky-400/25 space-y-4"
+          >
             <div className="flex items-center justify-between border-b border-white/10 pb-3">
               <div className="flex items-center gap-2">
-                <Bell className="w-4 h-4 text-sky-400" />
-                <h2 className="text-sm font-bold text-white">1. General Settings</h2>
+                <Globe className="w-4 h-4 text-sky-400" />
+                <h2 className="text-sm font-bold text-white">E. Language &amp; F. Chat Preferences</h2>
               </div>
-              <span className="text-[11px] text-purple-300/75 capitalize">
-                Browser Permission: {notifPermission}
-              </span>
+              <span className="text-[11px] text-purple-300/75">Multilingual &amp; Session Defaults</span>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <PillSwitch
-                checked={settings.notificationsEnabled ?? true}
-                onChange={handleToggleNotifications}
-                label="Notifications"
-                description="Show live alerts when responses or schedules complete."
-              />
-              <PillSwitch
-                checked={Boolean(settings.emailUpdatesEnabled)}
-                onChange={() =>
-                  onUpdateSettings({ emailUpdatesEnabled: !settings.emailUpdatesEnabled })
-                }
-                label="Email Updates"
-                description="Receive account summaries and milestone recaps."
-              />
-              <PillSwitch
-                checked={settings.soundEffects ?? true}
-                onChange={() => onUpdateSettings({ soundEffects: !(settings.soundEffects ?? true) })}
-                label="App Sound Effects"
-                description="Soft tactile chimes for completed replies."
-              />
               <PillSwitch
                 checked={Boolean(settings.privateAccount)}
                 onChange={() => onUpdateSettings({ privateAccount: !settings.privateAccount })}
@@ -1299,112 +2049,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 description="Start new sessions in incognito mode (excluded from cloud history and Smart Memory)."
               />
             </div>
-
-            {/* Daily Study Goal Configuration */}
-            <div className="p-4 rounded-2xl v2-neu-inset border border-sky-400/20 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Target className="w-4 h-4 text-sky-300" />
-                  <div>
-                    <div className="text-xs font-bold text-white">Daily Study Goal</div>
-                    <div className="text-[11px] text-purple-200/70">
-                      Synced to Pomodoro focus widget &amp; Study Mode daily target ring.
-                    </div>
-                  </div>
-                </div>
-                <span className="px-2.5 py-0.5 rounded-full bg-sky-500/20 border border-sky-400/35 text-xs font-mono font-bold text-sky-200 tabular-nums">
-                  {settings.dailyGoalMinutes ?? dailyGoalMinutes} min / day
-                </span>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                {[15, 30, 45, 60, 90, 120].map((mins) => {
-                  const active = (settings.dailyGoalMinutes ?? dailyGoalMinutes) === mins;
-                  return (
-                    <button
-                      key={`goal-${mins}`}
-                      type="button"
-                      onClick={() => {
-                        onUpdateSettings({ dailyGoalMinutes: mins });
-                        onUpdateDailyGoalMinutes?.(mins);
-                      }}
-                      className={`px-3 py-1.5 rounded-xl border text-xs font-bold tabular-nums cursor-pointer transition-colors ${
-                        active
-                          ? 'electric-purple-btn text-white border-sky-400/60'
-                          : 'bg-white/5 border-white/10 text-purple-200/80 hover:text-white'
-                      }`}
-                    >
-                      {mins}m
-                    </button>
-                  );
-                })}
-                <input
-                  type="range"
-                  aria-label="Daily study goal minutes"
-                  min={5}
-                  max={180}
-                  step={5}
-                  value={settings.dailyGoalMinutes ?? dailyGoalMinutes}
-                  onChange={(e) => {
-                    const next = Number(e.target.value);
-                    onUpdateSettings({ dailyGoalMinutes: next });
-                    onUpdateDailyGoalMinutes?.(next);
-                  }}
-                  className="flex-1 min-w-[140px] accent-sky-400 cursor-pointer"
-                />
-              </div>
-            </div>
-
-            {/* Granular Notification Preferences */}
-            {(() => {
-              const prefs: NotificationPreferences = {
-                quotaAlerts: true,
-                securityAlerts: true,
-                studyReminders: true,
-                supportUpdates: true,
-                systemAnnouncements: true,
-                ...(settings.notificationPreferences || {}),
-              };
-              const togglePref = (key: keyof NotificationPreferences) => {
-                onUpdateSettings({
-                  notificationPreferences: {
-                    ...prefs,
-                    [key]: !prefs[key],
-                  },
-                });
-              };
-              return (
-                <div className="p-4 rounded-2xl v2-neu-inset border border-purple-400/20 space-y-2.5">
-                  <div className="text-xs font-bold text-white flex items-center gap-1.5">
-                    <Bell className="w-3.5 h-3.5 text-purple-300" />
-                    <span>In-App Notification Categories</span>
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 text-[11px]">
-                    {(
-                      [
-                        { key: 'quotaAlerts', label: 'Quota & Usage Warnings' },
-                        { key: 'securityAlerts', label: 'New Device & Security Alerts' },
-                        { key: 'studyReminders', label: 'Study & Streak Reminders' },
-                        { key: 'supportUpdates', label: 'Support Ticket Replies' },
-                        { key: 'systemAnnouncements', label: 'Platform Announcements' },
-                      ] as const
-                    ).map((item) => (
-                      <label
-                        key={item.key}
-                        className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white/[0.04] border border-white/10 cursor-pointer"
-                      >
-                        <span className="text-purple-100 font-semibold">{item.label}</span>
-                        <input
-                          type="checkbox"
-                          checked={Boolean(prefs[item.key])}
-                          onChange={() => togglePref(item.key)}
-                          className="accent-purple-400 cursor-pointer"
-                        />
-                      </label>
-                    ))}
-                  </div>
-                </div>
-              );
-            })()}
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs pt-1">
               <label className="space-y-1.5">
@@ -1554,12 +2198,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
           </section>
 
-          {/* 2. PRIVACY & SECURITY */}
+          {/* G. PRIVACY, SECURITY & MEMORY */}
           <section className="v2-neu-card rounded-3xl p-5 border border-purple-400/25 space-y-4">
             <div className="flex items-center justify-between border-b border-white/10 pb-3">
               <div className="flex items-center gap-2">
                 <Shield className="w-4 h-4 text-purple-300" />
-                <h2 className="text-sm font-bold text-white">2. Privacy &amp; Security</h2>
+                <h2 className="text-sm font-bold text-white">G. Privacy, Security &amp; Memory</h2>
               </div>
               <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-400/35">
                 TLS Encrypted
@@ -2240,7 +2884,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             onClearAllMemories={onClearAllMemories || fallbackClearMemories}
           />
 
-          {/* 3. APPEARANCE & THEME SWITCHER */}
+          {/* D. APPEARANCE & THEME SWITCHER */}
           <section
             aria-label="Theme Switcher"
             className="v2-neu-card rounded-3xl p-5 border border-purple-400/25 space-y-4"
@@ -2248,7 +2892,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-3">
               <div className="flex items-center gap-2">
                 <Palette className="w-4 h-4 text-sky-400" />
-                <h2 className="text-sm font-bold text-white">3. Appearance &amp; Theme Switcher</h2>
+                <h2 className="text-sm font-bold text-white">D. Appearance &amp; Theme Switcher</h2>
               </div>
               <span className="text-[11px] font-semibold text-sky-300">
                 Active:{' '}
@@ -2452,12 +3096,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
           </section>
 
-          {/* 4. AI & VOICE CONTROLS */}
+          {/* H. VOICE & AUDIO + I. AI PREFERENCES */}
           <section className="v2-neu-card rounded-3xl p-5 border border-purple-400/25 space-y-4">
             <div className="flex items-center justify-between border-b border-white/10 pb-3">
               <div className="flex items-center gap-2">
                 <Sliders className="w-4 h-4 text-sky-400" />
-                <h2 className="text-sm font-bold text-white">4. AI &amp; Voice Controls</h2>
+                <h2 className="text-sm font-bold text-white">H. Voice &amp; Audio · I. AI Preferences</h2>
               </div>
               <button
                 type="button"

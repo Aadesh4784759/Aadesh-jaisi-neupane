@@ -157,9 +157,16 @@ interface ChatViewProps {
     attachmentContent?: string;
     location?: LocationData;
     isVoice?: boolean;
+    capability?: string;
     targetLanguage: string;
     handledByVoiceView?: boolean;
   }) => Promise<{ reply: string; translation?: string } | void>;
+  onSendChatImage?: (params: {
+    prompt: string;
+    referenceImageData?: string;
+    referenceImageMimeType?: string;
+    location?: LocationData;
+  }) => Promise<{ ok: boolean; error?: string; openImageGeneratorSuggested?: boolean }>;
   onStopGeneration?: () => void;
   onRetryPersistMessage?: (messageId: string) => Promise<void> | void;
   onUpdateSessionTargetLang: (lang: string) => void;
@@ -268,6 +275,8 @@ function extractRelatedTerms(text: string): string[] {
     .sort((a, b) => b.score - a.score)
     .slice(0, 4)
     .map((entry) => entry.word);
+}
+
 export interface MentionToolItem {
   id: 'study' | 'image' | 'research' | 'document' | 'voice' | 'translator';
   label: string;
@@ -289,6 +298,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onDeleteSession,
   onClearCurrentSession,
   onSendMessage,
+  onSendChatImage,
   onStopGeneration,
   onRetryPersistMessage,
   onUpdateSessionTargetLang,
@@ -477,6 +487,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [playbackState, setPlaybackState] = useState<VoicePlaybackState>(() => voiceAssistant.getPlaybackState());
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [chatError, setChatError] = useState<string | null>(null);
+  const [chatErrorOpenImageStudio, setChatErrorOpenImageStudio] = useState<boolean>(false);
   const [retryingPersistId, setRetryingPersistId] = useState<string | null>(null);
   const [translatingMsgId, setTranslatingMsgId] = useState<string | null>(null);
   const [translationErrors, setTranslationErrors] = useState<Record<string, string>>({});
@@ -1195,33 +1206,97 @@ export const ChatView: React.FC<ChatViewProps> = ({
     voiceAssistant.stopSpeaking();
     setSpeakingId(null);
     setChatError(null);
-    const payload = {
-      text: textToSend || (selectedVideo ? `Analyze uploaded video "${selectedVideo.name}"` : ''),
-      imageData: selectedImage?.base64,
-      imageMimeType: selectedImage?.mimeType,
-      attachmentName: selectedFile?.name || selectedVideo?.name,
-      attachmentContent: selectedFile?.content,
-      location: attachedLocation,
-      isVoice: isVoice || isRecording,
-      targetLanguage: currentSession.targetLanguage,
-    };
+    setChatErrorOpenImageStudio(false);
+
+    const { classifyNormalChatImageIntent } = await import('../utils/chatImageIntent');
+    const intent = classifyNormalChatImageIntent({
+      text: textToSend,
+      selectedToolId: selectedMentionTool?.id,
+      hasAttachedImage: Boolean(selectedImage),
+      hasAttachedFileOrVideo: Boolean(selectedFile || selectedVideo),
+    });
+
+    const resolvedMentionTool =
+      selectedMentionTool ||
+      (intent.matchedToolId
+        ? MENTION_TOOLS.find((tool) => tool.id === intent.matchedToolId) || null
+        : null);
 
     const prevInput = inputText;
     const prevImage = selectedImage;
     const prevFile = selectedFile;
     const prevVideo = selectedVideo;
     const prevLoc = attachedLocation;
+    const prevMentionTool = selectedMentionTool;
 
     shouldForceScrollRef.current = true;
     isNearBottomRef.current = true;
     setShowScrollToBottom(false);
+
+    // Normal Chat Image Generation & Editing -> Cloud AI ONLY (never Nano Banana fallback)
+    if (
+      onSendChatImage &&
+      (intent.route === 'chat_image_generate' || intent.route === 'chat_image_edit')
+    ) {
+      setInputText('');
+      setSelectedImage(null);
+      setSelectedFile(null);
+      setSelectedVideo(null);
+      setAttachedLocation(undefined);
+      setSelectedMentionTool(null);
+      setPlusMenuOpen(false);
+      setMentionOpen(false);
+      setVoiceInterimTranscript('');
+
+      const imgRes = await onSendChatImage({
+        prompt: intent.cleanedPrompt || textToSend,
+        ...(intent.route === 'chat_image_edit' && prevImage
+          ? {
+              referenceImageData: prevImage.base64,
+              referenceImageMimeType: prevImage.mimeType,
+            }
+          : {}),
+        location: prevLoc,
+      });
+
+      if (!imgRes.ok) {
+        setChatError(
+          imgRes.error ||
+            'Cloud AI image service is currently unavailable. Open the Image Generator to use Gemini Nano Banana.'
+        );
+        setChatErrorOpenImageStudio(Boolean(imgRes.openImageGeneratorSuggested));
+        if (customText === undefined) setInputText(prevInput);
+        setSelectedImage(prevImage);
+        setSelectedFile(prevFile);
+        setSelectedVideo(prevVideo);
+        setAttachedLocation(prevLoc);
+        setSelectedMentionTool(prevMentionTool);
+      }
+      return;
+    }
+
+    const payload = {
+      text:
+        (resolvedMentionTool && !selectedMentionTool ? intent.cleanedPrompt || textToSend : textToSend) ||
+        (selectedVideo ? `Analyze uploaded video "${selectedVideo.name}"` : ''),
+      imageData: selectedImage?.base64,
+      imageMimeType: selectedImage?.mimeType,
+      attachmentName: selectedFile?.name || selectedVideo?.name,
+      attachmentContent: selectedFile?.content,
+      location: attachedLocation,
+      isVoice: isVoice || isRecording || Boolean(resolvedMentionTool?.isVoice),
+      capability: resolvedMentionTool?.capability,
+      targetLanguage: currentSession.targetLanguage,
+    };
 
     setInputText('');
     setSelectedImage(null);
     setSelectedFile(null);
     setSelectedVideo(null);
     setAttachedLocation(undefined);
+    setSelectedMentionTool(null);
     setPlusMenuOpen(false);
+    setMentionOpen(false);
     setVoiceInterimTranscript('');
 
     try {
@@ -1235,6 +1310,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         setSelectedFile(prevFile);
         setSelectedVideo(prevVideo);
         setAttachedLocation(prevLoc);
+        setSelectedMentionTool(prevMentionTool);
       }
     }
   };
@@ -4998,9 +5074,26 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     <Cpu className="w-3 h-3 text-sky-300" />
                     <span>Change Model</span>
                   </button>
+                  {chatErrorOpenImageStudio && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setChatError(null);
+                        setChatErrorOpenImageStudio(false);
+                        setActivePlusTool('image-gen');
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-purple-600/40 hover:bg-purple-600/60 border border-purple-400/50 text-[11px] font-bold text-white inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Wand2 className="w-3 h-3 text-purple-200" />
+                      <span>Open Image Generator</span>
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={() => setChatError(null)}
+                    onClick={() => {
+                      setChatError(null);
+                      setChatErrorOpenImageStudio(false);
+                    }}
                     className="p-1 text-amber-200/80 hover:text-white shrink-0 cursor-pointer"
                     aria-label="Dismiss warning"
                     title="Dismiss warning"
@@ -5125,10 +5218,33 @@ export const ChatView: React.FC<ChatViewProps> = ({
               </div>
             )}
 
-            {/* Attached context chip (photo, file, video, or geotag) */}
-            {(selectedImage || selectedFile || selectedVideo || attachedLocation) && (
+            {/* Selected @ Mention Tool Chip & Attached Context Chip */}
+            {(selectedMentionTool || selectedImage || selectedFile || selectedVideo || attachedLocation) && (
               <div className="glass-card rounded-2xl p-2 px-3 flex flex-wrap items-center justify-between gap-2 border border-purple-500/40 text-xs shadow-md">
                 <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+                  {selectedMentionTool && (
+                    <div
+                      data-testid="selected-mention-chip"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-purple-600/30 border border-purple-400/55 text-purple-50 font-semibold"
+                    >
+                      <span aria-hidden="true">{selectedMentionTool.icon}</span>
+                      <span>{selectedMentionTool.label}</span>
+                      <span className="font-mono text-[10px] text-sky-300">@{selectedMentionTool.id}</span>
+                      {selectedMentionTool.id === 'image' && (
+                        <span className="text-[9.5px] px-1.5 py-0.2 rounded bg-sky-500/20 text-sky-200 border border-sky-400/35">
+                          Cloud AI
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setSelectedMentionTool(null)}
+                        aria-label="Remove selected mention tool"
+                        className="text-purple-200/80 hover:text-white ml-0.5 cursor-pointer"
+                      >
+                        ✕
+                      </button>
+                    </div>
+                  )}
                   {selectedImage && (
                     <div className="relative w-11 h-11 rounded-xl overflow-hidden border border-purple-500/50 shrink-0">
                       <img src={selectedImage.base64} alt="Attached" className="w-full h-full object-cover" />
@@ -5189,13 +5305,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   )}
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => setActivePlusTool('attachments')}
-                  className="text-[11px] text-purple-300 hover:text-white underline shrink-0 cursor-pointer"
-                >
-                  Manage
-                </button>
+                {(selectedImage || selectedFile || selectedVideo || attachedLocation) && (
+                  <button
+                    type="button"
+                    onClick={() => setActivePlusTool('attachments')}
+                    className="text-[11px] text-purple-300 hover:text-white underline shrink-0 cursor-pointer"
+                  >
+                    Manage
+                  </button>
+                )}
               </div>
             )}
 
@@ -5291,17 +5409,26 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
                       <button
                         type="button"
+                        data-testid="chat-mention-button"
                         onClick={() => {
-                          setMentionOpen(true);
-                          setMentionQuery('');
-                          setMentionSelectedIndex(0);
-                          if (textareaRef.current) {
-                            textareaRef.current.focus();
-                          }
+                          setMentionOpen((prev) => {
+                            const next = !prev;
+                            if (next) {
+                              setMentionQuery('');
+                              setMentionSelectedIndex(0);
+                              window.setTimeout(() => mentionSearchInputRef.current?.focus(), 30);
+                            }
+                            return next;
+                          });
                         }}
+                        aria-expanded={mentionOpen}
                         aria-label="Mention assistant or tool with @ symbol"
                         title="Mention Tool / Assistant (@study, @image, @research, @document, @voice, @translator)"
-                        className="min-w-[38px] min-h-[42px] px-2 rounded-2xl bg-purple-950/60 hover:bg-purple-900/70 text-purple-200 border border-purple-400/35 flex items-center justify-center font-extrabold text-xs cursor-pointer transition-all shrink-0"
+                        className={`min-w-[38px] min-h-[42px] px-2 rounded-2xl border flex items-center justify-center font-extrabold text-xs cursor-pointer transition-all shrink-0 ${
+                          mentionOpen || selectedMentionTool
+                            ? 'purple-glow-btn text-white border-purple-300/60'
+                            : 'bg-purple-950/60 hover:bg-purple-900/70 text-purple-200 border-purple-400/35'
+                        }`}
                       >
                         @
                       </button>
@@ -5309,46 +5436,92 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
                     {/* 2. Message Input Field & Mention Popup */}
                     <div className="flex-1 relative min-w-0">
-                      {mentionOpen && (
-                        <div
-                          role="dialog"
-                          aria-label="Mention Assistant or Tool"
-                          className="absolute bottom-full mb-2 left-0 right-0 z-50 rounded-2xl glass-card border border-purple-400/40 p-2 shadow-[0_18px_48px_rgba(4,2,14,0.88)] space-y-1 max-h-60 overflow-y-auto"
-                        >
-                          <div className="px-3 py-1.5 text-[11px] font-bold text-purple-300 border-b border-white/10 flex items-center justify-between">
-                            <span>Mention Assistant or Tool</span>
-                            <span className="text-[10px] text-purple-200/60">Use Up/Down &amp; Enter</span>
+                      {mentionOpen && (() => {
+                        const filteredTools = MENTION_TOOLS.filter((t) =>
+                          t.label.toLowerCase().includes(mentionQuery) ||
+                          t.id.toLowerCase().includes(mentionQuery) ||
+                          t.description.toLowerCase().includes(mentionQuery)
+                        );
+                        return (
+                          <div
+                            ref={mentionPopupRef}
+                            role="dialog"
+                            aria-label="Mention Assistant or Tool"
+                            className="absolute bottom-full mb-2 left-0 w-[min(92vw,380px)] sm:w-full z-50 rounded-2xl glass-card border border-purple-400/40 p-2.5 shadow-[0_18px_48px_rgba(4,2,14,0.92)] space-y-2 max-h-72 overflow-y-auto"
+                          >
+                            <div className="px-1.5 pt-0.5 flex items-center justify-between gap-2 text-[11px] font-bold text-purple-300">
+                              <span>Mention Assistant or Tool</span>
+                              <button
+                                type="button"
+                                onClick={() => setMentionOpen(false)}
+                                aria-label="Close mention tool menu"
+                                className="text-purple-200/70 hover:text-white cursor-pointer text-[10px]"
+                              >
+                                Esc ✕
+                              </button>
+                            </div>
+                            <input
+                              ref={mentionSearchInputRef}
+                              type="text"
+                              value={mentionQuery}
+                              onChange={(e) => {
+                                setMentionQuery(e.target.value.toLowerCase());
+                                setMentionSelectedIndex(0);
+                              }}
+                              onKeyDown={(e) => {
+                                if (filteredTools.length === 0) return;
+                                if (e.key === 'ArrowDown') {
+                                  e.preventDefault();
+                                  setMentionSelectedIndex((prev) => (prev + 1) % filteredTools.length);
+                                } else if (e.key === 'ArrowUp') {
+                                  e.preventDefault();
+                                  setMentionSelectedIndex((prev) => (prev - 1 + filteredTools.length) % filteredTools.length);
+                                } else if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  handleSelectMentionTool(filteredTools[mentionSelectedIndex] || filteredTools[0]);
+                                }
+                              }}
+                              placeholder="Search tools (@study, @image, @research...)"
+                              aria-label="Search mention tools"
+                              className="w-full px-3 py-1.5 rounded-xl bg-[#0e091f] border border-purple-400/35 focus:border-sky-400 text-xs text-white placeholder-purple-300/50 outline-none"
+                            />
+                            <div className="space-y-1">
+                              {filteredTools.length === 0 ? (
+                                <div className="px-3 py-3 text-center text-[11px] text-purple-200/65">
+                                  No matching tools for &ldquo;{mentionQuery}&rdquo;.
+                                </div>
+                              ) : (
+                                filteredTools.map((tool, idx) => {
+                                  const isSelected = idx === mentionSelectedIndex;
+                                  return (
+                                    <button
+                                      key={tool.id}
+                                      type="button"
+                                      onClick={() => handleSelectMentionTool(tool)}
+                                      className={`w-full px-3 py-2 rounded-xl text-left flex items-center gap-2.5 cursor-pointer transition-colors ${
+                                        isSelected
+                                          ? 'bg-purple-600/35 border border-purple-400/50 text-white'
+                                          : 'hover:bg-purple-600/20 text-purple-100'
+                                      }`}
+                                    >
+                                      <span className="text-base shrink-0">{tool.icon}</span>
+                                      <div className="min-w-0 flex-1">
+                                        <div className="text-xs font-bold flex items-center gap-2">
+                                          <span>{tool.label}</span>
+                                          <span className="font-mono text-[10px] text-sky-300">@{tool.id}</span>
+                                        </div>
+                                        <div className="text-[10.5px] text-purple-200/70 truncate">
+                                          {tool.description}
+                                        </div>
+                                      </div>
+                                    </button>
+                                  );
+                                })
+                              )}
+                            </div>
                           </div>
-                          <div className="space-y-1">
-                            {MENTION_TOOLS.filter((t) =>
-                              t.label.toLowerCase().includes(mentionQuery) ||
-                              t.id.toLowerCase().includes(mentionQuery) ||
-                              t.description.toLowerCase().includes(mentionQuery)
-                            ).map((tool, idx) => {
-                              const isSelected = idx === mentionSelectedIndex;
-                              return (
-                                <button
-                                  key={tool.id}
-                                  type="button"
-                                  onClick={() => handleSelectMentionTool(tool)}
-                                  className={`w-full px-3 py-2 rounded-xl text-left flex items-center gap-2.5 cursor-pointer transition-colors ${
-                                    isSelected ? 'bg-purple-600/35 border border-purple-400/50 text-white' : 'hover:bg-purple-600/20 text-purple-100'
-                                  }`}
-                                >
-                                  <span className="text-base shrink-0">{tool.icon}</span>
-                                  <div className="min-w-0 flex-1">
-                                    <div className="text-xs font-bold flex items-center gap-2">
-                                      <span>{tool.label}</span>
-                                      <span className="font-mono text-[10px] text-sky-300">@{tool.id}</span>
-                                    </div>
-                                    <div className="text-[10.5px] text-purple-200/70 truncate">{tool.description}</div>
-                                  </div>
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      )}
+                        );
+                      })()}
 
                       <textarea
                         ref={textareaRef}

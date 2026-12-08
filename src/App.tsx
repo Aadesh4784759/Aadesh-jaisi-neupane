@@ -68,6 +68,11 @@ import {
 import { SUPPORTED_LANGUAGES } from './data/languages';
 import { detectUserCountry, detectCountryApproxViaIP, resolveCountryForProfile } from './utils/country';
 import { buildApiUrl } from './utils/apiConfig';
+import {
+  configureNativeSystemBars,
+  hideNativeSplashScreen,
+  registerAndroidLifecycleAndBackHandler,
+} from './utils/capacitorRuntime';
 import { Header } from './components/Header';
 import { NavigationDock, BottomNavTab } from './components/NavigationDock';
 import { FuturisticBackground } from './components/FuturisticBackground';
@@ -1297,7 +1302,7 @@ export default function App() {
     applyAvatarDynamicTheme(presetHex || user.avatarColor, settings.dynamicAvatarTheme !== false || Boolean(presetHex));
   }, [settings.colorTheme, user.avatarColor, settings.dynamicAvatarTheme]);
 
-  // Sync light/dark theme, font size, and high-contrast classes reactively
+  // Sync light/dark theme, font size, high-contrast classes, and Android system bars reactively
   useEffect(() => {
     const isLight = settings.theme === 'light';
     document.body.classList.toggle('light-theme', isLight);
@@ -1305,7 +1310,20 @@ export default function App() {
     document.body.classList.toggle('font-size-large', settings.fontSize === 'large');
     document.body.classList.toggle('font-size-xlarge', settings.fontSize === 'xlarge');
     document.body.classList.toggle('high-contrast', Boolean(settings.highContrast));
+    void configureNativeSystemBars(isLight ? 'light' : 'dark');
   }, [settings.theme, settings.fontSize, settings.highContrast]);
+
+  // Ref holding live modal/tab state for synchronous Android hardware back-button resolution
+  const androidBackStateRef = useRef({
+    activeTab: 'chat' as AppTab,
+    isAuthModalOpen: false,
+    isSettingsModalOpen: false,
+    isGamificationModalOpen: false,
+    isInstallModalOpen: false,
+    isNotificationsOpen: false,
+    isPlansOpen: false,
+    isSupportOpen: false,
+  });
 
   // Detect Android/iOS virtual keyboard open state via visualViewport
   useEffect(() => {
@@ -1328,6 +1346,82 @@ export default function App() {
       window.removeEventListener('focusin', updateKeyboardState);
       window.removeEventListener('focusout', updateKeyboardState);
     };
+  }, []);
+
+  // Keep androidBackStateRef synchronized with live tab & modal states
+  useEffect(() => {
+    androidBackStateRef.current = {
+      activeTab,
+      isAuthModalOpen,
+      isSettingsModalOpen,
+      isGamificationModalOpen,
+      isInstallModalOpen,
+      isNotificationsOpen,
+      isPlansOpen,
+      isSupportOpen,
+    };
+  }, [
+    activeTab,
+    isAuthModalOpen,
+    isSettingsModalOpen,
+    isGamificationModalOpen,
+    isInstallModalOpen,
+    isNotificationsOpen,
+    isPlansOpen,
+    isSupportOpen,
+  ]);
+
+  // Register Capacitor Android hardware back navigation, lifecycle resume, native keyboard & splash hide
+  useEffect(() => {
+    void hideNativeSplashScreen();
+    return registerAndroidLifecycleAndBackHandler({
+      onBackButton: () => {
+        const snap = androidBackStateRef.current;
+        if (snap.isSupportOpen) {
+          setIsSupportOpen(false);
+          return true;
+        }
+        if (snap.isPlansOpen) {
+          setIsPlansOpen(false);
+          return true;
+        }
+        if (snap.isNotificationsOpen) {
+          setIsNotificationsOpen(false);
+          return true;
+        }
+        if (snap.isInstallModalOpen) {
+          setIsInstallModalOpen(false);
+          return true;
+        }
+        if (snap.isGamificationModalOpen) {
+          setIsGamificationModalOpen(false);
+          return true;
+        }
+        if (snap.isAuthModalOpen) {
+          setIsAuthModalOpen(false);
+          return true;
+        }
+        if (snap.isSettingsModalOpen) {
+          setIsSettingsModalOpen(false);
+          return true;
+        }
+        if (snap.activeTab !== 'chat') {
+          setActiveTab('chat');
+          return true;
+        }
+        return false;
+      },
+      onResume: () => {
+        if (typeof navigator !== 'undefined') {
+          setIsBrowserOnline(navigator.onLine);
+        }
+        void checkAIHealth(false);
+        void refreshNotificationsList();
+      },
+      onKeyboardVisibilityChange: (isOpen) => {
+        setIsKeyboardOpen(isOpen);
+      },
+    });
   }, []);
 
   // Reset document scroll cleanly when switching between non-chat scrollable views
@@ -2418,6 +2512,7 @@ export default function App() {
     attachmentContent?: string;
     location?: LocationData;
     isVoice?: boolean;
+    capability?: string;
     targetLanguage: string;
     handledByVoiceView?: boolean;
     overrideMessages?: ChatMessage[];
@@ -2844,6 +2939,7 @@ export default function App() {
             aiModel: activeRequestedModel,
             autoFailover: settingsRef.current.autoFailover !== false,
             isVoice: Boolean(params.isVoice),
+            capability: params.capability || 'normal',
           }),
         });
 
@@ -3094,6 +3190,7 @@ export default function App() {
             autoFailover: settingsRef.current.autoFailover !== false,
             mode: 'chat',
             isVoice: Boolean(params.isVoice),
+            capability: params.capability || 'normal',
           }),
         });
 
@@ -4606,6 +4703,157 @@ export default function App() {
     }
   };
 
+  const handleSendChatImage = async (params: {
+    prompt: string;
+    referenceImageData?: string;
+    referenceImageMimeType?: string;
+    location?: LocationData;
+  }): Promise<{ ok: boolean; error?: string; openImageGeneratorSuggested?: boolean }> => {
+    if (!fbAuthUser || !fbAuthUser.emailVerified) {
+      return { ok: false, error: 'Authentication and email verification required.' };
+    }
+    if ((accountSecurityRef.current?.status || userRef.current.status) === 'suspended') {
+      return {
+        ok: false,
+        error: 'Your account is currently suspended. AI requests are disabled.',
+      };
+    }
+    if (isSendingRef.current) {
+      return { ok: false, error: 'A message is already in progress. Please wait a moment.' };
+    }
+    if (!isOnline) {
+      return {
+        ok: false,
+        error: 'Image generation and editing require an active internet connection.',
+      };
+    }
+
+    const cleanPrompt = params.prompt.trim();
+    const isEdit = Boolean(params.referenceImageData);
+    if (!cleanPrompt) {
+      return {
+        ok: false,
+        error: isEdit ? 'Please describe how to edit this image.' : 'Please describe the image to generate.',
+      };
+    }
+
+    hasUserPickedSessionRef.current = true;
+    isSendingRef.current = true;
+    setIsLoading(true);
+    const startTime = Date.now();
+
+    try {
+      const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await fetch(buildApiUrl('/api/images/generate'), {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          entryPoint: 'chat',
+          mode: isEdit ? 'edit' : 'generate',
+          prompt: cleanPrompt,
+          style: 'Realistic',
+          aspectRatio: '1:1',
+          provider: 'cloudflare',
+          allowGeminiFallback: false,
+          ...(isEdit
+            ? {
+                referenceImageData: params.referenceImageData,
+                referenceImageMimeType: params.referenceImageMimeType || 'image/jpeg',
+              }
+            : {}),
+          idempotencyKey: `chatimg-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        }),
+      });
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.imageDataUrl || !String(data.imageDataUrl).startsWith('data:image/')) {
+        return {
+          ok: false,
+          error:
+            data?.error ||
+            'Cloud AI image service is currently unavailable. Open Image Generator to use Gemini Nano Banana.',
+          openImageGeneratorSuggested: true,
+        };
+      }
+
+      const sessionIsTemporary = Boolean(isTemporaryChatRef.current);
+      const baseSession: ChatSession = sessionIsTemporary
+        ? { ...temporarySessionRef.current, isTemporary: true }
+        : currentSession;
+      const now = Date.now();
+      const userMsg: ChatMessage = {
+        id: `user-${now}`,
+        role: 'user',
+        senderName: user.name || 'You',
+        senderAvatarUrl: user.avatarUrl || undefined,
+        content: cleanPrompt,
+        timestamp: now,
+        ...(params.referenceImageData ? { imageUrl: params.referenceImageData } : {}),
+        ...(params.location ? { location: params.location } : {}),
+        ...(sessionIsTemporary || !user.isLoggedIn ? {} : { syncStatus: 'synced' as const }),
+      };
+      const aiMsg: ChatMessage = {
+        id: `model-${now + 1}`,
+        role: 'model',
+        senderName: 'Aadesh AI',
+        content: isEdit
+          ? `Edited image using Cloud AI (${data.modelUsed || 'Cloudflare Workers AI'}): "${cleanPrompt}"`
+          : `Generated image using Cloud AI (${data.modelUsed || 'Cloudflare Workers AI'}): "${cleanPrompt}"`,
+        imageUrl: data.imageDataUrl,
+        isGeneratedImage: true,
+        imagePrompt: cleanPrompt,
+        imageAspectRatio: data.aspectRatio || '1:1',
+        provider: 'cloudflare',
+        modelUsed: data.modelUsed,
+        status: 'completed',
+        ...(sessionIsTemporary || !user.isLoggedIn ? {} : { persistenceStatus: 'persisted' as const }),
+        completedAt: new Date().toISOString(),
+        timestamp: now + 1,
+        latencyMs: data.latencyMs || Date.now() - startTime,
+      };
+
+      const sessionTitle =
+        !sessionIsTemporary && baseSession.messages.length <= 1
+          ? cleanPrompt.slice(0, 36) + (cleanPrompt.length > 36 ? '...' : '')
+          : baseSession.title;
+
+      const updatedSession: ChatSession = {
+        ...baseSession,
+        title: sessionTitle,
+        updatedAt: Date.now(),
+        messages: [...baseSession.messages, userMsg, aiMsg],
+      };
+
+      if (sessionIsTemporary) {
+        temporarySessionRef.current = updatedSession;
+        setTemporarySession(updatedSession);
+      } else {
+        setSessions((prev) => {
+          const next = prev.map((s) => (s.id === baseSession.id ? updatedSession : s));
+          saveStoredSessions(next, user.id);
+          return next;
+        });
+        if (user.isLoggedIn) {
+          void saveConversationAndMessagesToFirestore(user.id, updatedSession).catch(() => {});
+        }
+      }
+
+      handleImageGenerated(aiMsg.latencyMs || 400);
+      return { ok: true };
+    } catch (err: any) {
+      return {
+        ok: false,
+        error:
+          err?.message ||
+          'Cloud AI image request failed. Open Image Generator to use Gemini Nano Banana.',
+        openImageGeneratorSuggested: true,
+      };
+    } finally {
+      isSendingRef.current = false;
+      setIsLoading(false);
+    }
+  };
+
   const handleRecordTranslationMetric = (_langA: string, langB: string, latencyMs: number) => {
     recordMetricEvent({
       isTranslation: true,
@@ -4941,6 +5189,7 @@ export default function App() {
             onSendMessage={async (params) => {
               await handleSendMessage(params);
             }}
+            onSendChatImage={handleSendChatImage}
             onStopGeneration={handleStopGeneration}
             onRetryPersistMessage={handleRetryPersistMessage}
             onUpdateSessionTargetLang={handleUpdateSessionTargetLang}
@@ -5168,6 +5417,39 @@ export default function App() {
             isOwnerAdmin={isOwnerAdmin}
             onOpenAdmin={() => setActiveTab('admin')}
             onOpenStudyMode={() => setActiveTab('study')}
+            pomodoroState={pomodoroState}
+            onTogglePomodoro={() =>
+              setPomodoroState((prev) => togglePomodoroStartPause(prev))
+            }
+            onResetPomodoro={() =>
+              setPomodoroState((prev) => resetPomodoroTimer(prev))
+            }
+            onSwitchPomodoroPhase={(phase) =>
+              setPomodoroState((prev) => switchPomodoroPhase(prev, phase))
+            }
+            onSelectPomodoroPreset={(focusMinutes, breakMinutes) =>
+              setPomodoroState((prev) =>
+                applyPomodoroPreset(prev, focusMinutes, breakMinutes)
+              )
+            }
+            onTogglePomodoroSound={() =>
+              setPomodoroState((prev) => ({
+                ...prev,
+                soundEnabled: !prev.soundEnabled,
+              }))
+            }
+            availableStudySubjects={[
+              ...BUILT_IN_STUDY_SUBJECTS.map((s) => s.name),
+              ...loadCustomStudySubjects(user.id).map((s) => s.name),
+            ]}
+            onSelectPomodoroSubject={(subject) =>
+              setPomodoroState((prev) => setPomodoroActiveSubject(prev, subject))
+            }
+            focusSessions={focusSessions}
+            onCreateFocusSession={handleCreateFocusSession}
+            onDeleteFocusSession={handleDeleteFocusSession}
+            dailyGoalMinutes={settings.dailyGoalMinutes ?? 30}
+            activeChatSessionTitle={currentSession.title}
           />
         )}
 
@@ -5228,6 +5510,64 @@ export default function App() {
             onUpdateDailyGoalMinutes={(minutes) =>
               handleUpdateSettings({ dailyGoalMinutes: minutes })
             }
+            planTier={(accountSecurity?.planTier || user.planTier || usageSummary?.planTier || 'free') as PlanTier}
+            notifications={notifications}
+            notificationsLoading={notificationsLoading}
+            unreadNotificationsCount={unreadNotificationsCount}
+            onRefreshNotifications={() => void refreshNotificationsList()}
+            onMarkNotificationRead={(id) => void handleMarkNotificationRead(id)}
+            onMarkAllNotificationsRead={() => void handleMarkAllNotificationsRead()}
+            onDeleteNotification={(id) => void handleDeleteNotification(id)}
+            onNavigateTab={(tab) => {
+              if (tab === 'plans') {
+                setIsPlansOpen(true);
+              } else if (tab === 'support') {
+                openSupportModal('other', '');
+              } else if (
+                tab === 'settings' ||
+                tab === 'chat' ||
+                tab === 'study' ||
+                tab === 'admin' ||
+                tab === 'analysis' ||
+                tab === 'more'
+              ) {
+                setActiveTab(tab as AppTab);
+              }
+            }}
+            pomodoroState={pomodoroState}
+            onTogglePomodoro={() =>
+              setPomodoroState((prev) => togglePomodoroStartPause(prev))
+            }
+            onResetPomodoro={() =>
+              setPomodoroState((prev) => resetPomodoroTimer(prev))
+            }
+            onSwitchPomodoroPhase={(phase) =>
+              setPomodoroState((prev) => switchPomodoroPhase(prev, phase))
+            }
+            onSelectPomodoroPreset={(focusMinutes, breakMinutes) =>
+              setPomodoroState((prev) =>
+                applyPomodoroPreset(prev, focusMinutes, breakMinutes)
+              )
+            }
+            onTogglePomodoroSound={() =>
+              setPomodoroState((prev) => ({
+                ...prev,
+                soundEnabled: !prev.soundEnabled,
+              }))
+            }
+            availableStudySubjects={[
+              ...BUILT_IN_STUDY_SUBJECTS.map((s) => s.name),
+              ...loadCustomStudySubjects(user.id).map((s) => s.name),
+            ]}
+            onSelectPomodoroSubject={(subject) =>
+              setPomodoroState((prev) => setPomodoroActiveSubject(prev, subject))
+            }
+            focusSessions={focusSessions}
+            onCreateFocusSession={handleCreateFocusSession}
+            onDeleteFocusSession={handleDeleteFocusSession}
+            activeChatSessionId={currentSession.id}
+            activeChatSessionTitle={currentSession.title}
+            onOpenStudyMode={() => setActiveTab('study')}
           />
         )}
 

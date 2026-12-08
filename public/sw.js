@@ -1,5 +1,5 @@
 // Aadesh AI Global Hub Service Worker
-const CACHE_NAME = 'aadesh-ai-v5';
+const CACHE_NAME = 'aadesh-ai-v6';
 const STATIC_ASSETS = [
   '/manifest.json',
   '/icon.svg',
@@ -29,18 +29,26 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   const reqUrl = event.request.url;
-  // Skip non-GET, cross-origin backend calls (e.g. Vercel API), and /api/ routes
+  const parsedUrl = new URL(reqUrl);
+  const pathname = parsedUrl.pathname;
+
+  // Skip non-GET, cross-origin backend calls (e.g. Vercel API), /api/ routes, and Vite dev/module requests
   if (
     event.request.method !== 'GET' ||
     !reqUrl.startsWith(self.location.origin) ||
-    reqUrl.includes('/api/')
+    pathname.startsWith('/api/') ||
+    pathname.startsWith('/src/') ||
+    pathname.startsWith('/@') ||
+    pathname.startsWith('/node_modules/') ||
+    parsedUrl.searchParams.has('t') ||
+    parsedUrl.searchParams.has('v') ||
+    parsedUrl.searchParams.has('import')
   ) {
     return;
   }
 
   // Always network-first for HTML / navigation so deployments never serve stale index.html -> old JS hashes
   const acceptHeader = event.request.headers.get('accept') || '';
-  const pathname = new URL(reqUrl).pathname;
   const isNavigationOrHtml =
     event.request.mode === 'navigate' ||
     acceptHeader.includes('text/html') ||
@@ -66,6 +74,18 @@ self.addEventListener('fetch', (event) => {
           caches.match(event.request).then((cached) => cached || caches.match('/index.html'))
         )
     );
+    return;
+  }
+
+  const isCacheableStaticAsset =
+    pathname.startsWith('/assets/') ||
+    STATIC_ASSETS.includes(pathname) ||
+    pathname === '/favicon.ico' ||
+    pathname === '/apple-touch-icon.png' ||
+    pathname === '/logo-512.png' ||
+    pathname === '/og-image.jpg';
+
+  if (!isCacheableStaticAsset) {
     return;
   }
 

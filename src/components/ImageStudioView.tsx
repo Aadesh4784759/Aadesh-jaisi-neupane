@@ -163,8 +163,8 @@ const DEFAULT_IMAGE_MODELS: ImageModelOption[] = [
 
 const DEFAULT_QUOTAS: ImageQuotaState = {
   dateUtc: new Date().toISOString().slice(0, 10),
-  generation: { used: 0, limit: 2, remaining: 2 },
-  edit: { used: 0, limit: 1, remaining: 1 },
+  generation: { used: 0, limit: 3, remaining: 3 },
+  edit: { used: 0, limit: 3, remaining: 3 },
 };
 
 const STYLE_PRESETS: ImageStylePreset[] = [
@@ -542,6 +542,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
 
       const payload: Record<string, any> = {
         mode,
+        entryPoint: mode === 'edit' ? 'image_edit' : 'image_generator',
         prompt: promptToUse,
         style,
         aspectRatio,

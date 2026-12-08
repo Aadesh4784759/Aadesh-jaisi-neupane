@@ -17,3 +17,9 @@ google-services.json
 GoogleService-Info.plist
 DRAFT_firestore.rules
 .aistudio/
+android/.gradle/
+android/build/
+android/app/build/
+android/capacitor-cordova-android-plugins/build/
+android/local.properties
+android/app/src/main/assets/public/

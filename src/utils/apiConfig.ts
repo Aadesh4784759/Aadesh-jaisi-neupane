@@ -29,10 +29,37 @@ export function isFirebaseHostingHostname(hostname?: string | null): boolean {
   return false;
 }
 
+export function isCapacitorNativeOrigin(options?: {
+  isNativePlatform?: boolean;
+  windowOrigin?: string | null;
+}): boolean {
+  if (options && typeof options.isNativePlatform === 'boolean') {
+    return options.isNativePlatform;
+  }
+  if (typeof window !== 'undefined') {
+    const cap = (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
+    if (cap && typeof cap.isNativePlatform === 'function' && cap.isNativePlatform()) {
+      return true;
+    }
+  }
+  const origin = String(
+    options && 'windowOrigin' in options
+      ? options.windowOrigin || ''
+      : typeof window !== 'undefined' && window.location
+      ? window.location.origin
+      : ''
+  )
+    .trim()
+    .toLowerCase();
+
+  return origin.startsWith('capacitor://') || origin.startsWith('ionic://');
+}
+
 export function resolveApiBaseUrl(options?: {
   envApiBaseUrl?: string | null;
   windowOrigin?: string | null;
   windowHostname?: string | null;
+  isNativePlatform?: boolean;
 }): string {
   const envRaw =
     options && 'envApiBaseUrl' in options
@@ -70,7 +97,10 @@ export function resolveApiBaseUrl(options?: {
     }
   }
 
-  if (isFirebaseHostingHostname(currentHostname)) {
+  if (
+    isFirebaseHostingHostname(currentHostname) ||
+    isCapacitorNativeOrigin({ isNativePlatform: options?.isNativePlatform, windowOrigin: currentOrigin })
+  ) {
     return PRODUCTION_VERCEL_API_ORIGIN;
   }
 
@@ -83,6 +113,7 @@ export function buildApiUrl(
     envApiBaseUrl?: string | null;
     windowOrigin?: string | null;
     windowHostname?: string | null;
+    isNativePlatform?: boolean;
   }
 ): string {
   const normalizedPath = path.startsWith('/') ? path : `/${path}`;

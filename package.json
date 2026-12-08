@@ -10,9 +10,18 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test tests/bugfixes.test.ts tests/liveImageGeneration.test.ts tests/responsePersistenceAndInspection.test.ts src/tests/firestore.test.ts src/tests/providers.test.ts src/tests/cloudflare.test.ts src/tests/imageStudioAndQuota.test.ts src/tests/isolatedRestore.test.ts src/tests/ownerAdmin.test.ts src/tests/backupAndTrends.test.ts src/tests/health.test.ts src/tests/studyModeAndPomodoro.test.ts src/tests/securityAndUsageUpgrade.test.ts"
+    "test": "tsx --test tests/bugfixes.test.ts tests/liveImageGeneration.test.ts tests/responsePersistenceAndInspection.test.ts tests/imageProviderRouting.test.ts tests/capacitorAndroid.test.ts src/tests/firestore.test.ts src/tests/providers.test.ts src/tests/cloudflare.test.ts src/tests/imageStudioAndQuota.test.ts src/tests/isolatedRestore.test.ts src/tests/ownerAdmin.test.ts src/tests/backupAndTrends.test.ts src/tests/health.test.ts src/tests/studyModeAndPomodoro.test.ts src/tests/securityAndUsageUpgrade.test.ts"
   },
   "dependencies": {
+    "@capacitor/android": "^8.6.3",
+    "@capacitor/app": "^8.1.2",
+    "@capacitor/assets": "^4.0.0",
+    "@capacitor/browser": "^8.0.5",
+    "@capacitor/cli": "^8.6.3",
+    "@capacitor/core": "^8.6.3",
+    "@capacitor/keyboard": "^8.0.6",
+    "@capacitor/splash-screen": "^8.0.2",
+    "@capacitor/status-bar": "^8.0.4",
     "@google/genai": "^3.0.0",
     "@tailwindcss/vite": "^4.3.3",
     "@types/canvas-confetti": "^1.9.0",

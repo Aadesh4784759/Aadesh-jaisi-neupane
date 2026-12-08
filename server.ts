@@ -102,6 +102,7 @@ import {
   registerPlatformApiExtensions,
 } from './server/apiExtensions';
 import { emitNotification } from './server/notificationService';
+import { resolveImageRoutePolicy } from './server/imageRoutingPolicy';
 import type { MeteredFeatureType } from './server/aiQuotaService';
 
 dotenv.config();
@@ -472,6 +473,7 @@ const ALLOWED_CORS_ORIGIN_PATTERNS: RegExp[] = [
   /^https:\/\/aadesh-ai-global(?:--[a-z0-9-]+)?\.(?:web\.app|firebaseapp\.com)$/i,
   /^https:\/\/aadesh-jaisi-neupane(?:-[a-z0-9-]+)?\.vercel\.app$/i,
   /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d{1,5})?$/i,
+  /^(?:capacitor|ionic):\/\/localhost$/i,
   /^https:\/\/ais-[a-z0-9-]+\.[a-z0-9-]+\.run\.app$/i,
 ];
 
@@ -5837,8 +5839,8 @@ app.get('/api/admin/owner/audit-logs', requireAadeshAdmin, async (req: Request, 
 });
 
 // 5. IMAGE GENERATION & STUDIO ENDPOINTS
-const IMAGE_GENERATION_DAILY_LIMIT = 2;
-const IMAGE_EDIT_DAILY_LIMIT = 1;
+const IMAGE_GENERATION_DAILY_LIMIT = 3;
+const IMAGE_EDIT_DAILY_LIMIT = 3;
 
 const IMAGE_MODEL_CAPABILITIES = {
   'gemini-3.1-flash-lite-image': {
@@ -6471,14 +6473,31 @@ app.post('/api/images/generate', ...requireActiveAiUser, async (req: Request, re
     }
   }
 
-  // Determine provider cleanly without silent paid fallback
-  const inferredProvider =
-    requestedProvider ||
-    (requestedModel.startsWith('@cf/')
-      ? 'cloudflare'
-      : requestedModel === 'gemini-3-pro-image'
-      ? 'gemini-pro'
-      : 'gemini');
+  // Enforce entryPoint-based provider routing strictly on the server:
+  // Normal Chat -> Cloud AI (cloudflare) only, zero Nano Banana fallback.
+  // Dedicated Image Generator / Image Edit -> User-selectable Nano Banana (gemini) or Cloud AI (cloudflare).
+  const policyDecision = resolveImageRoutePolicy({
+    entryPoint: req.body?.entryPoint,
+    mode,
+    requestedProvider,
+    requestedModel,
+    allowGeminiFallback,
+  });
+
+  if (!policyDecision.ok) {
+    res.status(policyDecision.status).json({
+      ok: false,
+      code: policyDecision.code,
+      error: policyDecision.error,
+      entryPoint: policyDecision.entryPoint,
+      openImageGeneratorSuggested: policyDecision.openImageGeneratorSuggested,
+    });
+    return;
+  }
+
+  const entryPoint = policyDecision.entryPoint;
+  const inferredProvider = policyDecision.provider;
+  const effectiveAllowGeminiFallback = policyDecision.allowGeminiFallback;
 
   const allowPaidPro = process.env.GEMINI_ALLOW_PAID_IMAGE === 'true';
   if ((inferredProvider === 'gemini-pro' || requestedModel === 'gemini-3-pro-image') && !allowPaidPro) {
@@ -6540,8 +6559,12 @@ app.post('/api/images/generate', ...requireActiveAiUser, async (req: Request, re
                   latencyMs: Date.now() - startTime,
                 };
               } catch (cfErr: any) {
-                const ai = allowGeminiFallback ? getGeminiClient() : null;
-                if (allowGeminiFallback && ai) {
+                // Normal Chat NEVER falls back to Gemini Nano Banana under any circumstance
+                const ai =
+                  entryPoint !== 'chat' && effectiveAllowGeminiFallback
+                    ? getGeminiClient()
+                    : null;
+                if (entryPoint !== 'chat' && effectiveAllowGeminiFallback && ai) {
                   const gemFallback = await generateRasterImageWithGemini({
                     ai,
                     prompt,
@@ -6613,6 +6636,9 @@ app.post('/api/images/generate', ...requireActiveAiUser, async (req: Request, re
       code: err?.code || undefined,
       error: sanitizeErrorMessage(err?.message || 'Unable to process image request.'),
       quotas,
+      entryPoint,
+      providerAttempted: inferredProvider,
+      ...(entryPoint === 'chat' ? { openImageGeneratorSuggested: true } : {}),
       latencyMs: Date.now() - startTime,
     });
   }
@@ -6631,7 +6657,23 @@ app.post('/api/studio/image', ...requireActiveAiUser, async (req: Request, res: 
       aspectRatio,
       resolution,
       model,
+      entryPoint: rawEntryPoint,
     } = req.body;
+
+    const cleanEntryPoint = String(rawEntryPoint || '').trim().toLowerCase();
+    if (
+      (cleanEntryPoint === 'chat' || cleanEntryPoint === 'normal_chat' || cleanEntryPoint === 'chat_composer') &&
+      (task === 'generate-image' || task === 'generate-svg')
+    ) {
+      res.status(403).json({
+        ok: false,
+        code: 'CHAT_PROVIDER_RESTRICTED',
+        error:
+          'Normal Chat image generation uses Cloud AI only (/api/images/generate). Open Image Studio to use Gemini Nano Banana.',
+        openImageGeneratorSuggested: true,
+      });
+      return;
+    }
 
     const allowPaidPro = process.env.GEMINI_ALLOW_PAID_IMAGE === 'true';
     if (task === 'generate-image' && String(model || '').trim() === 'gemini-3-pro-image' && !allowPaidPro) {

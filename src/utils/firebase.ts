@@ -225,8 +225,8 @@ export function formatAuthError(errorCodeOrMessage: string): string {
   if (code.includes('auth/popup-closed-by-user') || code.includes('auth/cancelled-popup-request')) {
     return 'Sign-in popup was closed before completion. Please try again.';
   }
-  if (code.includes('auth/popup-blocked')) {
-    return 'Sign-in popup was blocked by your browser. Please allow popups for this site and retry.';
+  if (code.includes('auth/popup-blocked') || code.includes('disallowed_useragent') || code.includes('auth/operation-not-supported-in-this-environment')) {
+    return 'Google sign-in popup was blocked in this browser/app container. Allow popups or sign in directly using Email & Password below.';
   }
   if (code.includes('auth/network-request-failed')) {
     return 'Network connection error. Please check your internet connection and retry.';

@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Aadesh AI Global</string>
+    <string name="title_activity_main">Aadesh AI Global</string>
+    <string name="package_name">com.aadeshjaisi.aadeshai</string>
+    <string name="custom_url_scheme">com.aadeshjaisi.aadeshai</string>
+</resources>
