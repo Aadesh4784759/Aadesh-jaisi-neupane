@@ -2456,7 +2456,7 @@ export async function loadFocusSessionsFromFirestore(userId: string): Promise<Fo
     const snap = await getDocs(
       query(collection(db, 'users', uid, 'focusSessions'), limit(120))
     );
-    const sessions = snap.docs.map((d) => {
+    const sessions: FocusSessionLog[] = snap.docs.map((d): FocusSessionLog => {
       const data = d.data();
       const parseTime = (val: unknown): number => {
         if (typeof val === 'number' && Number.isFinite(val)) return val;
@@ -2469,6 +2469,7 @@ export async function loadFocusSessionsFromFirestore(userId: string): Promise<Fo
       const createdAtMs = parseTime(data.createdAt);
       const startedAtMs = parseTime(data.startedAt);
       const endedAtMs = parseTime(data.endedAt);
+      const phase: 'focus' | 'break' = data.phase === 'break' ? 'break' : 'focus';
       return {
         id: data.id || d.id,
         userId: uid,
@@ -2478,7 +2479,7 @@ export async function loadFocusSessionsFromFirestore(userId: string): Promise<Fo
           typeof data.durationSeconds === 'number' && Number.isFinite(data.durationSeconds)
             ? Math.max(1, Math.floor(data.durationSeconds))
             : 60,
-        phase: data.phase === 'break' ? 'break' : 'focus',
+        phase,
         completedPomodoros:
           typeof data.completedPomodoros === 'number' && Number.isFinite(data.completedPomodoros)
             ? Math.max(0, Math.floor(data.completedPomodoros))
