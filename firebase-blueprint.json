@@ -209,10 +209,36 @@
           "description": "Account status",
           "enum": ["active", "suspended"]
         },
+        "suspendedReason": {
+          "type": "string",
+          "description": "Server-assigned suspension reason when suspended",
+          "maxLength": 500
+        },
         "role": {
           "type": "string",
           "description": "Account role",
           "enum": ["user", "admin"]
+        },
+        "planTier": {
+          "type": "string",
+          "description": "Server-managed subscription plan tier",
+          "enum": ["free", "pro", "enterprise"]
+        },
+        "bonusCredits": {
+          "type": "number",
+          "description": "Owner-granted daily quota bonus credits"
+        },
+        "dailyGoalMinutes": {
+          "type": "number",
+          "description": "Daily study focus goal target in minutes"
+        },
+        "temporaryChatDefault": {
+          "type": "boolean",
+          "description": "Whether new chats default to Temporary (Incognito) mode"
+        },
+        "notificationPreferences": {
+          "type": "object",
+          "description": "User notification delivery preferences"
         },
         "provider": {
           "type": "string",
@@ -274,6 +300,11 @@
           "type": "string",
           "description": "Folder or category label for grouping the conversation",
           "maxLength": 48
+        },
+        "projectId": {
+          "type": "string",
+          "description": "Optional ProjectWorkspace folder identifier",
+          "maxLength": 128
         },
         "messageCount": {
           "type": "number",
@@ -870,13 +901,231 @@
         "targetEmail": { "type": "string", "maxLength": 160 },
         "action": {
           "type": "string",
-          "enum": ["profile_update", "streak_update", "status_change", "conversation_inspect", "country_timezone_update"]
+          "enum": [
+            "profile_update",
+            "streak_update",
+            "status_change",
+            "conversation_inspect",
+            "country_timezone_update",
+            "plan_override",
+            "quota_bonus",
+            "quota_reset",
+            "feature_flag_update",
+            "provider_config_update",
+            "support_reply",
+            "broadcast_notification"
+          ]
         },
         "reason": { "type": "string", "maxLength": 500 },
         "beforeSnapshot": { "type": "object" },
         "afterSnapshot": { "type": "object" }
       },
       "required": ["id", "timestamp", "actorUid", "actorEmail", "targetUid", "action", "reason"]
+    },
+    "Subscription": {
+      "title": "Subscription",
+      "description": "Server-managed user subscription tier record",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "planTier": { "type": "string", "enum": ["free", "pro", "enterprise"] },
+        "status": { "type": "string", "enum": ["active", "trialing", "past_due", "cancelled", "owner_granted"] },
+        "billingCycle": { "type": "string", "enum": ["none", "monthly", "yearly"] },
+        "provider": { "type": "string", "enum": ["none", "owner_override", "stripe_scaffold"] },
+        "currentPeriodStart": { "type": "string", "maxLength": 50 },
+        "currentPeriodEnd": { "type": "string", "maxLength": 50 },
+        "updatedAt": { "type": "string", "maxLength": 50 }
+      },
+      "required": ["userId", "planTier", "status", "updatedAt"]
+    },
+    "Invoice": {
+      "title": "Invoice",
+      "description": "Server-recorded billing invoice record",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "planTier": { "type": "string", "enum": ["free", "pro", "enterprise"] },
+        "amountUsd": { "type": "number" },
+        "currency": { "type": "string", "maxLength": 12 },
+        "status": { "type": "string", "enum": ["draft", "paid", "void", "scaffold"] },
+        "createdAt": { "type": "string", "maxLength": 50 }
+      },
+      "required": ["id", "userId", "planTier", "amountUsd", "status", "createdAt"]
+    },
+    "PaymentHistory": {
+      "title": "PaymentHistory",
+      "description": "Verified payment transaction audit log",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "invoiceId": { "type": "string", "maxLength": 128 },
+        "amountUsd": { "type": "number" },
+        "currency": { "type": "string", "maxLength": 12 },
+        "provider": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["succeeded", "failed", "refunded", "pending"] },
+        "createdAt": { "type": "string", "maxLength": 50 }
+      },
+      "required": ["id", "userId", "amountUsd", "status", "createdAt"]
+    },
+    "UsageLedger": {
+      "title": "UsageLedger",
+      "description": "Server-enforced daily and monthly UTC usage and estimated cost ledger",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 160 },
+        "uid": { "type": "string", "maxLength": 128 },
+        "periodType": { "type": "string", "enum": ["daily", "monthly"] },
+        "periodKey": { "type": "string", "maxLength": 20 },
+        "aiMessages": { "type": "number" },
+        "inputTokens": { "type": "number" },
+        "outputTokens": { "type": "number" },
+        "totalTokens": { "type": "number" },
+        "imageGenerations": { "type": "number" },
+        "imageEdits": { "type": "number" },
+        "imageAnalyses": { "type": "number" },
+        "voiceTts": { "type": "number" },
+        "voiceStt": { "type": "number" },
+        "fileAnalyses": { "type": "number" },
+        "researchRequests": { "type": "number" },
+        "studyRequests": { "type": "number" },
+        "codingRequests": { "type": "number" },
+        "agentRequests": { "type": "number" },
+        "automationRequests": { "type": "number" },
+        "translateRequests": { "type": "number" },
+        "apiRequests": { "type": "number" },
+        "estimatedCostUsd": { "type": "number" },
+        "updatedAt": { "type": "string", "maxLength": 50 }
+      },
+      "required": ["id", "uid", "periodType", "periodKey", "updatedAt"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "In-app user notification with category, priority, and read state",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "category": { "type": "string", "maxLength": 48 },
+        "priority": { "type": "string", "enum": ["info", "warning", "critical", "success"] },
+        "title": { "type": "string", "maxLength": 160 },
+        "message": { "type": "string", "maxLength": 1000 },
+        "read": { "type": "boolean" },
+        "actionTab": { "type": "string", "maxLength": 32 },
+        "createdAt": { "type": "string", "maxLength": 50 }
+      },
+      "required": ["id", "userId", "category", "priority", "title", "message", "read", "createdAt"]
+    },
+    "NotificationDelivery": {
+      "title": "NotificationDelivery",
+      "description": "Server-side delivery receipt log for notifications",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 160 },
+        "notificationId": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "channel": { "type": "string", "enum": ["in_app", "email_digest"] },
+        "status": { "type": "string", "enum": ["delivered", "read", "failed"] },
+        "timestamp": { "type": "string", "maxLength": 50 }
+      },
+      "required": ["id", "notificationId", "userId", "channel", "status", "timestamp"]
+    },
+    "ProjectWorkspace": {
+      "title": "ProjectWorkspace",
+      "description": "User-organized project workspace with custom instructions and grouped chats",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 500 },
+        "instructions": { "type": "string", "maxLength": 2000 },
+        "color": { "type": "string", "maxLength": 24 },
+        "createdAt": { "type": "string", "maxLength": 50 },
+        "updatedAt": { "type": "string", "maxLength": 50 }
+      },
+      "required": ["id", "userId", "name", "createdAt", "updatedAt"]
+    },
+    "UserSession": {
+      "title": "UserSession",
+      "description": "Tracked device login session with masked IP and revocation state",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "deviceLabel": { "type": "string", "maxLength": 120 },
+        "browser": { "type": "string", "maxLength": 64 },
+        "os": { "type": "string", "maxLength": 64 },
+        "ipMasked": { "type": "string", "maxLength": 64 },
+        "revoked": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 50 },
+        "lastSeenAt": { "type": "string", "maxLength": 50 }
+      },
+      "required": ["id", "userId", "deviceLabel", "revoked", "createdAt", "lastSeenAt"]
+    },
+    "SupportTicket": {
+      "title": "SupportTicket",
+      "description": "Helpdesk and suspended-account appeal ticket",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "userEmail": { "type": "string", "maxLength": 160 },
+        "subject": { "type": "string", "maxLength": 160 },
+        "category": { "type": "string", "enum": ["account_appeal", "billing", "bug_report", "feature_request", "ai_quality", "other"] },
+        "message": { "type": "string", "maxLength": 3000 },
+        "status": { "type": "string", "enum": ["open", "in_review", "resolved", "closed"] },
+        "ownerReply": { "type": "string", "maxLength": 3000 },
+        "createdAt": { "type": "string", "maxLength": 50 },
+        "updatedAt": { "type": "string", "maxLength": 50 }
+      },
+      "required": ["id", "userId", "subject", "category", "message", "status", "createdAt", "updatedAt"]
+    },
+    "FeatureFlag": {
+      "title": "FeatureFlag",
+      "description": "Platform feature flag configuration managed by owner",
+      "type": "object",
+      "properties": {
+        "key": { "type": "string", "maxLength": 64 },
+        "label": { "type": "string", "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 300 },
+        "enabled": { "type": "boolean" },
+        "rolloutTier": { "type": "string", "enum": ["all", "pro", "enterprise", "owner_only"] },
+        "updatedAt": { "type": "string", "maxLength": 50 },
+        "updatedBy": { "type": "string", "maxLength": 160 }
+      },
+      "required": ["key", "enabled", "rolloutTier", "updatedAt"]
+    },
+    "ProviderConfig": {
+      "title": "ProviderConfig",
+      "description": "Server-only AI provider routing & limit configuration managed by owner",
+      "type": "object",
+      "properties": {
+        "providerId": { "type": "string", "enum": ["gemini", "groq", "openrouter", "cloudflare"] },
+        "enabled": { "type": "boolean" },
+        "priorityOrder": { "type": "number" },
+        "maxRequestsPerMinute": { "type": "number" },
+        "allowPaidModels": { "type": "boolean" },
+        "updatedAt": { "type": "string", "maxLength": 50 }
+      },
+      "required": ["providerId", "enabled", "priorityOrder", "updatedAt"]
+    },
+    "ApiTelemetry": {
+      "title": "ApiTelemetry",
+      "description": "Server-recorded API latency and error telemetry",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "uid": { "type": "string", "maxLength": 128 },
+        "route": { "type": "string", "maxLength": 120 },
+        "method": { "type": "string", "maxLength": 16 },
+        "statusCode": { "type": "number" },
+        "latencyMs": { "type": "number" },
+        "provider": { "type": "string", "maxLength": 40 },
+        "timestamp": { "type": "string", "maxLength": 50 }
+      },
+      "required": ["id", "route", "statusCode", "latencyMs", "timestamp"]
     }
   },
   "firestore": {
@@ -928,6 +1177,10 @@
       "schema": "SuggestionAnalytics",
       "description": "Per-user click frequency analytics for Suggested Replies to personalize future AI suggestions"
     },
+    "/users/{userId}/projects/{projectId}": {
+      "schema": "ProjectWorkspace",
+      "description": "User organized project workspaces with custom system instructions"
+    },
     "/usage_analytics/{eventId}": {
       "schema": "UsageAnalytics",
       "description": "Platform usage analytics written and read by the owning authenticated user for streaks/metrics, and read globally by owner admin"
@@ -947,6 +1200,50 @@
     "/owner_audit_logs/{logId}": {
       "schema": "OwnerAuditLog",
       "description": "Append-only owner control panel audit logs strictly readable and writable only by verified platform owner aadeshjaisi6@gmail.com"
+    },
+    "/subscriptions/{userId}": {
+      "schema": "Subscription",
+      "description": "Server-managed user subscriptions readable by owning user and owner admin"
+    },
+    "/invoices/{invoiceId}": {
+      "schema": "Invoice",
+      "description": "Server-managed user invoices readable by owning user and owner admin"
+    },
+    "/payment_history/{paymentId}": {
+      "schema": "PaymentHistory",
+      "description": "Server-managed payment transaction log readable by owning user and owner admin"
+    },
+    "/usage_ledger/{ledgerId}": {
+      "schema": "UsageLedger",
+      "description": "Server-managed atomic UTC usage ledger readable by owning user and owner admin"
+    },
+    "/notifications/{notificationId}": {
+      "schema": "Notification",
+      "description": "User in-app notifications readable/marked read/deleted by owning user and owner admin"
+    },
+    "/notification_delivery/{deliveryId}": {
+      "schema": "NotificationDelivery",
+      "description": "Server-recorded notification delivery receipts"
+    },
+    "/user_sessions/{sessionId}": {
+      "schema": "UserSession",
+      "description": "Server-tracked user sessions readable by owning user and owner admin"
+    },
+    "/support_tickets/{ticketId}": {
+      "schema": "SupportTicket",
+      "description": "Support & suspended account appeal tickets creatable and readable by authenticated user"
+    },
+    "/feature_flags/{flagKey}": {
+      "schema": "FeatureFlag",
+      "description": "Feature flags readable by authenticated users and writable only by owner admin"
+    },
+    "/provider_configs/{providerId}": {
+      "schema": "ProviderConfig",
+      "description": "Server-only provider configurations (never client readable or writable)"
+    },
+    "/api_telemetry/{telemetryId}": {
+      "schema": "ApiTelemetry",
+      "description": "Server-recorded API telemetry readable by owner admin only"
     }
   }
 }

@@ -90,6 +90,19 @@ import {
   isValidDiagnosticServiceId,
   runOwnerServiceDiagnosticTest,
 } from './server/diagnosticsService';
+import {
+  invalidateAccountSecurityCache,
+  requireActiveAccount,
+  resolveAccountSecurityState,
+} from './server/accountSecurityService';
+import {
+  ActiveUsageContext,
+  beginMeteredUsage,
+  finalizeMeteredUsage,
+  registerPlatformApiExtensions,
+} from './server/apiExtensions';
+import { emitNotification } from './server/notificationService';
+import type { MeteredFeatureType } from './server/aiQuotaService';
 
 dotenv.config();
 
@@ -131,6 +144,35 @@ function getFirebaseWebApiKey(): string {
 const AUTH_TOKEN_CACHE_TTL_MS = 90 * 1000;
 const authTokenCache = new Map<string, { expiresAt: number; user: AuthenticatedFirebaseUser }>();
 
+type TestAuthVerifier = (
+  req: Request
+) => Promise<{
+  ok: boolean;
+  status: number;
+  code?: string;
+  error?: string;
+  user?: AuthenticatedFirebaseUser;
+}>;
+let testAuthVerifierOverride: TestAuthVerifier | null = null;
+
+export function setFirebaseAuthVerifierForTests(verifier: TestAuthVerifier | null): void {
+  if (process.env.NODE_ENV === 'test' || process.env.AADESH_TEST_MODE === '1') {
+    testAuthVerifierOverride = verifier;
+  }
+}
+
+export function invalidateAuthTokenCacheForUid(uid?: string): void {
+  if (!uid) {
+    authTokenCache.clear();
+    return;
+  }
+  for (const [tokenHash, entry] of authTokenCache.entries()) {
+    if (entry.user.uid === uid) {
+      authTokenCache.delete(tokenHash);
+    }
+  }
+}
+
 function hashIdToken(idToken: string): string {
   return crypto.createHash('sha256').update(idToken).digest('hex');
 }
@@ -142,6 +184,13 @@ async function verifyFirebaseUserFromRequest(req: Request): Promise<{
   error?: string;
   user?: AuthenticatedFirebaseUser;
 }> {
+  if (
+    testAuthVerifierOverride &&
+    (process.env.NODE_ENV === 'test' || process.env.AADESH_TEST_MODE === '1')
+  ) {
+    return testAuthVerifierOverride(req);
+  }
+
   const authHeader = String(req.headers.authorization || '');
   const idToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
   if (!idToken) {
@@ -395,7 +444,14 @@ const HOST = getCliArg('--host') || '0.0.0.0';
 const app = express();
 app.set('trust proxy', 1);
 app.disable('x-powered-by');
-app.use(express.json({ limit: '25mb' }));
+app.use(
+  express.json({
+    limit: '25mb',
+    verify: (req: any, _res, buf) => {
+      req.rawBody = buf.toString('utf8');
+    },
+  })
+);
 app.use(express.urlencoded({ extended: true, limit: '25mb' }));
 
 // Baseline security headers compatible with AI Studio preview iframe
@@ -446,7 +502,7 @@ app.use('/api', (req: Request, res: Response, next: NextFunction): void => {
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
       res.setHeader(
         'Access-Control-Allow-Headers',
-        'Content-Type, Authorization, X-Requested-With, Accept, Cache-Control'
+        'Content-Type, Authorization, X-Requested-With, Accept, Cache-Control, X-Aadesh-Signature'
       );
       res.setHeader(
         'Access-Control-Expose-Headers',
@@ -457,9 +513,10 @@ app.use('/api', (req: Request, res: Response, next: NextFunction): void => {
         res.status(204).end();
         return;
       }
-    } else if (req.method === 'OPTIONS') {
+    } else {
       res.status(403).json({
         ok: false,
+        code: 'CORS_ORIGIN_FORBIDDEN',
         error: 'Origin not allowed by CORS policy.',
       });
       return;
@@ -599,15 +656,81 @@ function recordServerError(route: string, message: string): void {
   }
 }
 
+const requireActiveAiUser = [
+  requireAuthenticatedUser,
+  requireActiveAccount,
+  aiGenerationRateLimiter.middleware,
+];
+const requireActiveProviderTestUser = [
+  requireAuthenticatedUser,
+  requireActiveAccount,
+  providerTestRateLimiter.middleware,
+];
+
+async function reserveFeatureUsageOrRespond(
+  req: Request,
+  res: Response,
+  feature: MeteredFeatureType
+): Promise<{ ok: true; ctx: ActiveUsageContext | null } | { ok: false }> {
+  try {
+    const ctx = await beginMeteredUsage(req, feature);
+    return { ok: true, ctx };
+  } catch (quotaErr: any) {
+    const code = quotaErr?.code || 'QUOTA_EXCEEDED';
+    if (code === 'QUOTA_EXCEEDED' || code === 'MONTHLY_QUOTA_EXCEEDED') {
+      res.status(429).json({
+        ok: false,
+        code,
+        error: quotaErr.message || 'Daily quota limit reached. Please upgrade or wait until UTC midnight.',
+        used: quotaErr.used,
+        limit: quotaErr.limit,
+        remaining: 0,
+        retryable: false,
+      });
+      return { ok: false };
+    }
+    // Fail-open cleanly when non-quota backend store is unavailable so inference isn't broken
+    return { ok: true, ctx: null };
+  }
+}
+
+function attachMeteredUsageFinalizer(
+  res: Response,
+  ctx: ActiveUsageContext | null,
+  route: string,
+  getMeta: (body: any) => { provider?: string; modelUsed?: string; inputText?: string; outputText?: string }
+): void {
+  if (!ctx) return;
+  let finalized = false;
+  const origJson = res.json.bind(res);
+  res.json = ((body: any) => {
+    if (!finalized) {
+      finalized = true;
+      const status = res.statusCode || 200;
+      const ok = status >= 200 && status < 400 && body?.ok !== false && !body?.error;
+      const meta = getMeta(body);
+      void finalizeMeteredUsage(ctx, {
+        success: ok,
+        route,
+        provider: meta.provider,
+        modelUsed: meta.modelUsed,
+        inputText: meta.inputText,
+        outputText: meta.outputText,
+        statusCode: status,
+        errorCode: ok ? undefined : String(body?.code || 'ROUTE_ERROR').slice(0, 64),
+      });
+    }
+    return origJson(body);
+  }) as any;
+}
+
 app.use('/api', (req: Request, _res: Response, next: NextFunction): void => {
   if (req.path !== '/health') {
     serverTelemetry.totalApiRequests += 1;
   }
   next();
 });
-app.use('/api/providers/test', providerTestRateLimiter.middleware);
 app.use('/api/geo', publicGeoRateLimiter.middleware);
-app.use(['/api/chat', '/api/translate', '/api/media', '/api/study', '/api/automation'], aiGenerationRateLimiter.middleware);
 
 app.get('/api', (_req: Request, res: Response): void => {
   res.json({
@@ -2172,7 +2295,10 @@ async function streamOpenAICompatibleCompletion(params: {
 app.get('/api/health', async (req: Request, res: Response): Promise<void> => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
   try {
-    const forceRefresh = req.query.force === '1' || req.query.force === 'true';
+    const hasBearer = String(req.headers.authorization || '').startsWith('Bearer ');
+    const authCheck = hasBearer ? await verifyFirebaseUserFromRequest(req) : null;
+    const isHealthAuthenticated = Boolean(authCheck?.ok && authCheck.user);
+    const forceRefresh = isHealthAuthenticated && (req.query.force === '1' || req.query.force === 'true');
     const requestedProvider = normalizeAIProviderId(req.query.provider);
     const requestedModelParam =
       requestedProvider === 'gemini' && typeof req.query.model === 'string' && req.query.model.trim()
@@ -2184,113 +2310,39 @@ app.get('/api/health', async (req: Request, res: Response): Promise<void> => {
     );
 
     const activeInfo = providers[requestedProvider];
-    const providerSummary: Record<
-      AIProviderId,
-      Pick<
-        AIProviderStatusInfo,
-        | 'id'
-        | 'name'
-        | 'badge'
-        | 'envVarName'
-        | 'configured'
-        | 'status'
-        | 'generationVerified'
-        | 'lastTestedAt'
-        | 'lastVerifiedModel'
-        | 'defaultModel'
-        | 'activeModel'
-        | 'freeModelsCount'
-        | 'paidModelsCount'
-        | 'latencyMs'
-        | 'checkedAt'
-        | 'error'
-        | 'errorLog'
-        | 'enabled'
-        | 'allowPaidModels'
-        | 'dailyUsage'
-        | 'latencyBreakdown'
-      >
-    > = {
-      gemini: {
-        id: providers.gemini.id,
-        name: providers.gemini.name,
-        badge: providers.gemini.badge,
-        envVarName: providers.gemini.envVarName,
-        configured: providers.gemini.configured,
-        status: providers.gemini.status,
-        generationVerified: Boolean(providers.gemini.generationVerified),
-        lastTestedAt: providers.gemini.lastTestedAt ?? null,
-        ...(providers.gemini.lastVerifiedModel ? { lastVerifiedModel: providers.gemini.lastVerifiedModel } : {}),
-        defaultModel: providers.gemini.defaultModel,
-        activeModel: providers.gemini.activeModel,
-        freeModelsCount: providers.gemini.freeModelsCount,
-        paidModelsCount: providers.gemini.paidModelsCount,
-        latencyMs: providers.gemini.latencyMs,
-        checkedAt: providers.gemini.checkedAt,
-        ...(providers.gemini.error ? { error: providers.gemini.error } : {}),
-        errorLog: providers.gemini.errorLog || [],
-      },
-      groq: {
-        id: providers.groq.id,
-        name: providers.groq.name,
-        badge: providers.groq.badge,
-        envVarName: providers.groq.envVarName,
-        configured: providers.groq.configured,
-        status: providers.groq.status,
-        generationVerified: Boolean(providers.groq.generationVerified),
-        lastTestedAt: providers.groq.lastTestedAt ?? null,
-        ...(providers.groq.lastVerifiedModel ? { lastVerifiedModel: providers.groq.lastVerifiedModel } : {}),
-        defaultModel: providers.groq.defaultModel,
-        activeModel: providers.groq.activeModel,
-        freeModelsCount: providers.groq.freeModelsCount,
-        paidModelsCount: providers.groq.paidModelsCount,
-        latencyMs: providers.groq.latencyMs,
-        checkedAt: providers.groq.checkedAt,
-        ...(providers.groq.error ? { error: providers.groq.error } : {}),
-        errorLog: providers.groq.errorLog || [],
-      },
-      openrouter: {
-        id: providers.openrouter.id,
-        name: providers.openrouter.name,
-        badge: providers.openrouter.badge,
-        envVarName: providers.openrouter.envVarName,
-        configured: providers.openrouter.configured,
-        status: providers.openrouter.status,
-        generationVerified: Boolean(providers.openrouter.generationVerified),
-        lastTestedAt: providers.openrouter.lastTestedAt ?? null,
-        ...(providers.openrouter.lastVerifiedModel ? { lastVerifiedModel: providers.openrouter.lastVerifiedModel } : {}),
-        defaultModel: providers.openrouter.defaultModel,
-        activeModel: providers.openrouter.activeModel,
-        freeModelsCount: providers.openrouter.freeModelsCount,
-        paidModelsCount: providers.openrouter.paidModelsCount,
-        latencyMs: providers.openrouter.latencyMs,
-        checkedAt: providers.openrouter.checkedAt,
-        ...(providers.openrouter.error ? { error: providers.openrouter.error } : {}),
-        errorLog: providers.openrouter.errorLog || [],
-      },
-      cloudflare: {
-        id: providers.cloudflare.id,
-        name: providers.cloudflare.name,
-        badge: providers.cloudflare.badge,
-        envVarName: providers.cloudflare.envVarName,
-        configured: providers.cloudflare.configured,
-        status: providers.cloudflare.status,
-        generationVerified: Boolean(providers.cloudflare.generationVerified),
-        lastTestedAt: providers.cloudflare.lastTestedAt ?? null,
-        ...(providers.cloudflare.lastVerifiedModel ? { lastVerifiedModel: providers.cloudflare.lastVerifiedModel } : {}),
-        defaultModel: providers.cloudflare.defaultModel,
-        activeModel: providers.cloudflare.activeModel,
-        freeModelsCount: providers.cloudflare.freeModelsCount,
-        paidModelsCount: providers.cloudflare.paidModelsCount,
-        latencyMs: providers.cloudflare.latencyMs,
-        checkedAt: providers.cloudflare.checkedAt,
-        ...(providers.cloudflare.error ? { error: providers.cloudflare.error } : {}),
-        errorLog: providers.cloudflare.errorLog || [],
-        enabled: providers.cloudflare.enabled,
-        allowPaidModels: providers.cloudflare.allowPaidModels,
-        dailyUsage: providers.cloudflare.dailyUsage,
-        latencyBreakdown: getLatestCloudflarePerformance() || undefined,
-      },
+    const redactProvider = (info: AIProviderStatusInfo) => ({
+      id: info.id,
+      name: info.name,
+      badge: info.badge,
+      ...(isHealthAuthenticated ? { envVarName: info.envVarName } : {}),
+      configured: info.configured,
+      status: info.status,
+      generationVerified: Boolean(info.generationVerified),
+      lastTestedAt: info.lastTestedAt ?? null,
+      ...(info.lastVerifiedModel ? { lastVerifiedModel: info.lastVerifiedModel } : {}),
+      defaultModel: info.defaultModel,
+      activeModel: info.activeModel,
+      freeModelsCount: info.freeModelsCount,
+      paidModelsCount: info.paidModelsCount,
+      latencyMs: info.latencyMs,
+      checkedAt: info.checkedAt,
+      ...(isHealthAuthenticated && info.error ? { error: info.error } : {}),
+      ...(isHealthAuthenticated ? { errorLog: info.errorLog || [] } : {}),
+      ...(info.id === 'cloudflare'
+        ? {
+            enabled: info.enabled,
+            allowPaidModels: info.allowPaidModels,
+            dailyUsage: info.dailyUsage,
+            latencyBreakdown: getLatestCloudflarePerformance() || undefined,
+          }
+        : {}),
+    });
+
+    const providerSummary = {
+      gemini: redactProvider(providers.gemini),
+      groq: redactProvider(providers.groq),
+      openrouter: redactProvider(providers.openrouter),
+      cloudflare: redactProvider(providers.cloudflare),
     };
 
     const cfPerf = getLatestCloudflarePerformance();
@@ -2301,6 +2353,7 @@ app.get('/api/health', async (req: Request, res: Response): Promise<void> => {
     res.json({
       status: 'ok',
       authRequired: true,
+      authenticatedHealth: isHealthAuthenticated,
       backendConnected: true,
       activeProvider: requestedProvider,
       activeProviderConfigured: activeInfo.configured,
@@ -2312,14 +2365,14 @@ app.get('/api/health', async (req: Request, res: Response): Promise<void> => {
       fallbackModels: requestedProvider === 'gemini' ? getCandidateModels().filter((m) => m !== activeInfo.activeModel) : [],
       providers: providerSummary,
       cloudflarePerformance: cfPerf,
-      connectionHistory: connectionHistory.slice(0, 30),
+      ...(isHealthAuthenticated ? { connectionHistory: connectionHistory.slice(0, 30) } : {}),
       checkedAt: activeInfo.checkedAt || checkedAtIso,
       lastConnectedAt:
         lastSuccessfulProviderConnectedAt[requestedProvider] ||
         (activeInfo.generationVerified ? activeInfo.lastTestedAt ?? null : null) ||
         (requestedProvider === 'gemini' ? lastSuccessfulGeminiConnectedAt : null),
       latencyMs: activeInfo.latencyMs ?? 0,
-      ...(activeInfo.error ? { error: activeInfo.error } : {}),
+      ...(isHealthAuthenticated && activeInfo.error ? { error: activeInfo.error } : {}),
       version: '2.6.0',
       platform: 'Aadesh AI',
     });
@@ -2461,7 +2514,7 @@ app.get('/api/providers/models', requireAuthenticatedUser, async (req: Request, 
 
 // REAL AI GENERATION CONNECTION TEST ENDPOINT (tests actual AI generation, not just key presence)
 // NOTE: Cloudflare diagnostics are strictly owner-only via POST /api/admin/owner/cloudflare/test.
-app.post('/api/providers/test', requireAuthenticatedUser, async (req: Request, res: Response): Promise<void> => {
+app.post('/api/providers/test', ...requireActiveProviderTestUser, async (req: Request, res: Response): Promise<void> => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
   const provider = normalizeAIProviderId(req.body?.provider);
   const requestedModel = typeof req.body?.model === 'string' ? req.body.model.trim() : '';
@@ -2710,16 +2763,35 @@ app.post('/api/providers/test', requireAuthenticatedUser, async (req: Request, r
 });
 
 // AUTHENTICATED SESSION VERIFICATION ENDPOINT
-app.get('/api/auth/session', requireAuthenticatedUser, (req: Request, res: Response): void => {
-  const authUser = (req as Request & { authUser?: AuthenticatedFirebaseUser }).authUser;
+app.get('/api/auth/session', requireAuthenticatedUser, async (req: Request, res: Response): Promise<void> => {
+  const authUser = (req as Request & { authUser?: AuthenticatedFirebaseUser }).authUser!;
+  const security = await resolveAccountSecurityState({
+    uid: authUser.uid,
+    email: authUser.email,
+    isOwnerAdmin: authUser.isOwnerAdmin,
+  });
   res.json({
     authenticated: true,
     user: authUser,
+    accountSecurity: {
+      status: security.status,
+      suspendedReason: security.suspendedReason,
+      role: security.role,
+      planTier: security.planTier,
+      bonusCredits: security.bonusCredits,
+    },
   });
 });
 
+// PLATFORM EXTENSIONS (Usage Ledger, Notifications, Billing, Sessions, Support, Owner Telemetry/Flags)
+registerPlatformApiExtensions(app, {
+  requireAuthenticatedUser,
+  requireAadeshAdmin,
+  invalidateTokenCache: invalidateAuthTokenCacheForUid,
+});
+
 // 1. CHAT & MULTIMODAL ENDPOINT (Google Gemini, Groq, OpenRouter)
-app.post('/api/chat', requireAuthenticatedUser, async (req: Request, res: Response): Promise<void> => {
+app.post('/api/chat', ...requireActiveAiUser, async (req: Request, res: Response): Promise<void> => {
   const startTime = Date.now();
   const requestedProvider = normalizeAIProviderId(req.body?.aiProvider);
   const requestedModel = typeof req.body?.aiModel === 'string' ? req.body.aiModel.trim() : '';
@@ -2770,11 +2842,36 @@ app.post('/api/chat', requireAuthenticatedUser, async (req: Request, res: Respon
     }
   }
 
+  let usageCtx: ActiveUsageContext | null = null;
+  const chatInputPrompt = String(req.body?.currentMessage || req.body?.attachmentContent || '');
+
   const sendChatSuccess = async (payload: Record<string, any>) => {
     const finalPayload = {
       ...payload,
       ...(cleanRequestId ? { requestId: cleanRequestId } : {}),
     };
+    if (usageCtx) {
+      await finalizeMeteredUsage(usageCtx, {
+        success: true,
+        route: '/api/chat',
+        provider: payload.provider,
+        modelUsed: payload.modelUsed,
+        inputText: chatInputPrompt,
+        outputText: String(payload.reply || ''),
+        statusCode: 200,
+      });
+      usageCtx = null;
+    }
+    if (payload.failoverOccurred && authUser?.uid) {
+      void emitNotification({
+        userId: authUser.uid,
+        category: 'provider_failover',
+        priority: 'info',
+        title: `Switched to ${String(payload.provider || 'fallback').toUpperCase()}`,
+        message: `${String(payload.originalProvider || 'Primary')} hit rate limits (${payload.failoverReasonCode || '429'}). Replied seamlessly via ${payload.provider}.`,
+        dedupeKey: `failover_${payload.originalProvider}_${payload.provider}_${new Date().toISOString().slice(0, 13)}`,
+      });
+    }
     if (idempotencyAcquired && idempotencyDocId) {
       await resolveQuotaStore()
         .completeIdempotency({ docId: idempotencyDocId, result: finalPayload })
@@ -2785,6 +2882,15 @@ app.post('/api/chat', requireAuthenticatedUser, async (req: Request, res: Respon
   };
 
   const releaseChatIdempotency = async (reason: string) => {
+    if (usageCtx) {
+      await finalizeMeteredUsage(usageCtx, {
+        success: false,
+        route: '/api/chat',
+        statusCode: 502,
+        errorCode: reason.slice(0, 64),
+      });
+      usageCtx = null;
+    }
     if (idempotencyAcquired && idempotencyDocId) {
       idempotencyAcquired = false;
       await resolveQuotaStore()
@@ -2792,6 +2898,15 @@ app.post('/api/chat', requireAuthenticatedUser, async (req: Request, res: Respon
         .catch(() => {});
     }
   };
+
+  const chatCapabilityFeature: MeteredFeatureType =
+    req.body?.capability === 'web_search' ? 'research' : 'ai_chat';
+  const quotaGate = await reserveFeatureUsageOrRespond(req, res, chatCapabilityFeature);
+  if (!quotaGate.ok) {
+    await releaseChatIdempotency('QUOTA_EXCEEDED');
+    return;
+  }
+  usageCtx = quotaGate.ctx;
 
   try {
     const {
@@ -3540,7 +3655,7 @@ Return valid JSON matching this schema:
 });
 
 // 1B. STREAMING CHAT ENDPOINT (SSE for Google Gemini, Groq, and OpenRouter)
-app.post('/api/chat/stream', requireAuthenticatedUser, async (req: Request, res: Response): Promise<void> => {
+app.post('/api/chat/stream', ...requireActiveAiUser, async (req: Request, res: Response): Promise<void> => {
   const startTime = Date.now();
   const requestedProvider = normalizeAIProviderId(req.body?.aiProvider);
   const requestedModel = typeof req.body?.aiModel === 'string' ? req.body.aiModel.trim() : '';
@@ -3610,7 +3725,22 @@ app.post('/api/chat/stream', requireAuthenticatedUser, async (req: Request, res:
   }
 
   let streamedReplyBuffer = '';
+  let streamUsageCtx: ActiveUsageContext | null = null;
+  const streamInputText = String(req.body?.currentMessage || req.body?.attachmentContent || '');
+
   const completeStreamIdempotency = async (meta: { provider: AIProviderId; modelUsed?: string }) => {
+    if (streamUsageCtx) {
+      await finalizeMeteredUsage(streamUsageCtx, {
+        success: true,
+        route: '/api/chat/stream',
+        provider: meta.provider,
+        modelUsed: meta.modelUsed,
+        inputText: streamInputText,
+        outputText: streamedReplyBuffer,
+        statusCode: 200,
+      });
+      streamUsageCtx = null;
+    }
     if (streamIdempotencyAcquired && streamIdempotencyDocId) {
       streamIdempotencyAcquired = false;
       await resolveQuotaStore()
@@ -3627,6 +3757,15 @@ app.post('/api/chat/stream', requireAuthenticatedUser, async (req: Request, res:
     }
   };
   const releaseStreamIdempotency = async (reason: string) => {
+    if (streamUsageCtx) {
+      await finalizeMeteredUsage(streamUsageCtx, {
+        success: false,
+        route: '/api/chat/stream',
+        statusCode: 502,
+        errorCode: reason.slice(0, 64),
+      });
+      streamUsageCtx = null;
+    }
     if (streamIdempotencyAcquired && streamIdempotencyDocId) {
       streamIdempotencyAcquired = false;
       await resolveQuotaStore()
@@ -3634,6 +3773,15 @@ app.post('/api/chat/stream', requireAuthenticatedUser, async (req: Request, res:
         .catch(() => {});
     }
   };
+
+  const streamFeature: MeteredFeatureType =
+    req.body?.capability === 'web_search' ? 'research' : 'ai_chat';
+  const streamQuotaGate = await reserveFeatureUsageOrRespond(req, res, streamFeature);
+  if (!streamQuotaGate.ok) {
+    await releaseStreamIdempotency('QUOTA_EXCEEDED');
+    return;
+  }
+  streamUsageCtx = streamQuotaGate.ctx;
 
   try {
     const {
@@ -4372,7 +4520,7 @@ Tone: ${personaInstruction}${memoryBlock}`;
 });
 
 // 1C. CONTEXT-AWARE SUGGESTED REPLIES ENDPOINT
-app.post('/api/chat/suggested-replies', requireAuthenticatedUser, async (req: Request, res: Response): Promise<void> => {
+app.post('/api/chat/suggested-replies', ...requireActiveAiUser, async (req: Request, res: Response): Promise<void> => {
   const startTime = Date.now();
   const requestedProvider = normalizeAIProviderId(req.body?.aiProvider);
   const requestedModel = typeof req.body?.aiModel === 'string' ? req.body.aiModel.trim() : '';
@@ -4693,7 +4841,7 @@ ${trimmedReply.slice(0, 1600)}
 });
 
 // 2. DEDICATED REAL-TIME TRANSLATION & GRAMMAR ENDPOINT
-app.post('/api/translate', requireAuthenticatedUser, async (req: Request, res: Response): Promise<void> => {
+app.post('/api/translate', ...requireActiveAiUser, async (req: Request, res: Response): Promise<void> => {
   const startTime = Date.now();
   const requestedProvider = normalizeAIProviderId(req.body?.aiProvider);
   const requestedModel = typeof req.body?.aiModel === 'string' ? req.body.aiModel.trim() : '';
@@ -4711,6 +4859,16 @@ app.post('/api/translate', requireAuthenticatedUser, async (req: Request, res: R
     res.status(400).json({ error: 'Text is required' });
     return;
   }
+
+  const translateQuota = await reserveFeatureUsageOrRespond(req, res, 'translate');
+  if (!translateQuota.ok) return;
+  attachMeteredUsageFinalizer(res, translateQuota.ctx, '/api/translate', (b) => ({
+    provider: b?.provider || requestedProvider,
+    modelUsed: b?.modelUsed,
+    inputText: String(text || ''),
+    outputText: String(b?.translatedText || ''),
+  }));
+  let translateSuccess = false;
 
   try {
     const modeInstructions =
@@ -4885,6 +5043,16 @@ ${String(text).slice(0, 18000)}
     );
 
     const parsed = extractJsonText(response.text);
+    translateSuccess = true;
+    await finalizeMeteredUsage(translateQuota.ctx, {
+      success: true,
+      route: '/api/translate',
+      provider: 'gemini',
+      modelUsed,
+      inputText: String(text),
+      outputText: String(parsed.translatedText || ''),
+      statusCode: 200,
+    });
     res.json({
       translatedText: parsed.translatedText || response.text || text,
       detectedSourceLang: parsed.detectedSourceLang || 'en',
@@ -4897,6 +5065,15 @@ ${String(text).slice(0, 18000)}
       latencyMs: Date.now() - startTime,
     });
   } catch (err: any) {
+    if (!translateSuccess) {
+      await finalizeMeteredUsage(translateQuota.ctx, {
+        success: false,
+        route: '/api/translate',
+        provider: requestedProvider,
+        statusCode: 502,
+        errorCode: 'TRANSLATE_ERROR',
+      });
+    }
     const safeError = sanitizeErrorMessage(err);
     console.error('Error in /api/translate:', safeError);
     const classified = classifyProviderError(
@@ -4912,7 +5089,7 @@ ${String(text).slice(0, 18000)}
 });
 
 // 2B. CONCISE MESSAGE SUMMARIZER ENDPOINT (For Quick Context menu)
-app.post('/api/summarize', requireAuthenticatedUser, async (req: Request, res: Response): Promise<void> => {
+app.post('/api/summarize', ...requireActiveAiUser, async (req: Request, res: Response): Promise<void> => {
   const startTime = Date.now();
   const requestedProvider = normalizeAIProviderId(req.body?.aiProvider);
   const requestedModel = typeof req.body?.aiModel === 'string' ? req.body.aiModel.trim() : '';
@@ -4925,6 +5102,14 @@ app.post('/api/summarize', requireAuthenticatedUser, async (req: Request, res: R
   }
 
   const clippedText = rawText.slice(0, 16000);
+  const sumQuota = await reserveFeatureUsageOrRespond(req, res, 'ai_chat');
+  if (!sumQuota.ok) return;
+  attachMeteredUsageFinalizer(res, sumQuota.ctx, '/api/summarize', (b) => ({
+    provider: b?.provider || requestedProvider,
+    modelUsed: b?.modelUsed,
+    inputText: clippedText,
+    outputText: String(b?.summary || ''),
+  }));
 
   try {
     const langHint = targetLang && LANGUAGE_NAMES[targetLang]
@@ -5088,6 +5273,15 @@ ${clippedText}
       ? parsed.keyPoints.filter((p: unknown) => typeof p === 'string' && p.trim()).slice(0, 5)
       : [];
 
+    await finalizeMeteredUsage(sumQuota.ctx, {
+      success: true,
+      route: '/api/summarize',
+      provider: 'gemini',
+      modelUsed,
+      inputText: clippedText,
+      outputText: summary,
+      statusCode: 200,
+    });
     res.json({
       summary,
       keyPoints,
@@ -5097,6 +5291,13 @@ ${clippedText}
       originalChars: rawText.length,
     });
   } catch (err: any) {
+    await finalizeMeteredUsage(sumQuota.ctx, {
+      success: false,
+      route: '/api/summarize',
+      provider: requestedProvider,
+      statusCode: 502,
+      errorCode: 'SUMMARIZE_ERROR',
+    });
     const safeError = sanitizeErrorMessage(err);
     console.error('Error in /api/summarize:', safeError);
     const classified = classifyProviderError(
@@ -5112,7 +5313,7 @@ ${clippedText}
 });
 
 // 3. MEDIA GEOTAG ANALYZER ENDPOINT
-app.post('/api/analyze-geotag', requireAuthenticatedUser, async (req: Request, res: Response): Promise<void> => {
+app.post('/api/analyze-geotag', ...requireActiveAiUser, async (req: Request, res: Response): Promise<void> => {
   try {
     const { imageData, imageMimeType = 'image/jpeg', locationName, lat, lng } = req.body;
     if (!imageData || typeof imageData !== 'string') {
@@ -6092,7 +6293,7 @@ async function fetchUserImageQuotas(uid: string) {
   }
 }
 
-app.get('/api/images/models', requireAuthenticatedUser, async (req: Request, res: Response): Promise<void> => {
+app.get('/api/images/models', ...requireActiveAiUser, async (req: Request, res: Response): Promise<void> => {
   const uid = (req as Request & { authUser?: AuthenticatedFirebaseUser }).authUser?.uid || 'anonymous';
   const hasGeminiKey = Boolean(getGeminiClient());
   const allowPaidPro = process.env.GEMINI_ALLOW_PAID_IMAGE === 'true';
@@ -6233,7 +6434,7 @@ app.get('/api/images/models', requireAuthenticatedUser, async (req: Request, res
   });
 });
 
-app.post('/api/images/generate', requireAuthenticatedUser, async (req: Request, res: Response): Promise<void> => {
+app.post('/api/images/generate', ...requireActiveAiUser, async (req: Request, res: Response): Promise<void> => {
   const startTime = Date.now();
   const uid = (req as Request & { authUser?: AuthenticatedFirebaseUser }).authUser?.uid || 'anonymous';
   const mode: 'generate' | 'edit' = req.body?.mode === 'edit' ? 'edit' : 'generate';
@@ -6288,6 +6489,16 @@ app.post('/api/images/generate', requireAuthenticatedUser, async (req: Request, 
     });
     return;
   }
+
+  const imageFeature: MeteredFeatureType = mode === 'edit' ? 'image_edit' : 'image_generate';
+  const imgQuota = await reserveFeatureUsageOrRespond(req, res, imageFeature);
+  if (!imgQuota.ok) return;
+  attachMeteredUsageFinalizer(res, imgQuota.ctx, '/api/images/generate', (b) => ({
+    provider: b?.providerUsed || inferredProvider,
+    modelUsed: b?.modelUsed || requestedModel,
+    inputText: prompt,
+    outputText: '',
+  }));
 
   const quotaScope = mode === 'edit' ? `image_edit_${uid}` : `image_gen_${uid}`;
   const quotaLimit = mode === 'edit' ? IMAGE_EDIT_DAILY_LIMIT : IMAGE_GENERATION_DAILY_LIMIT;
@@ -6407,7 +6618,7 @@ app.post('/api/images/generate', requireAuthenticatedUser, async (req: Request, 
   }
 });
 
-app.post('/api/studio/image', requireAuthenticatedUser, async (req: Request, res: Response): Promise<void> => {
+app.post('/api/studio/image', ...requireActiveAiUser, async (req: Request, res: Response): Promise<void> => {
   const startTime = Date.now();
   try {
     const {
@@ -6421,6 +6632,27 @@ app.post('/api/studio/image', requireAuthenticatedUser, async (req: Request, res
       resolution,
       model,
     } = req.body;
+
+    const allowPaidPro = process.env.GEMINI_ALLOW_PAID_IMAGE === 'true';
+    if (task === 'generate-image' && String(model || '').trim() === 'gemini-3-pro-image' && !allowPaidPro) {
+      res.status(402).json({
+        ok: false,
+        code: 'PAID_MODEL_DISABLED',
+        error: 'Nano Banana Pro requires paid authorization and is disabled by default to protect against unexpected billing.',
+      });
+      return;
+    }
+
+    const studioFeature: MeteredFeatureType =
+      task === 'generate-image' || task === 'generate-svg' ? 'image_generate' : 'image_analyze';
+    const studioQuota = await reserveFeatureUsageOrRespond(req, res, studioFeature);
+    if (!studioQuota.ok) return;
+    attachMeteredUsageFinalizer(res, studioQuota.ctx, '/api/studio/image', (b) => ({
+      provider: b?.providerUsed || 'gemini',
+      modelUsed: b?.modelUsed || model,
+      inputText: String(prompt || ''),
+      outputText: String(b?.analysis || ''),
+    }));
 
     const ai = getGeminiClient();
     if (!ai) {
@@ -6548,7 +6780,7 @@ Use clean gradients, layered geometric and organic paths, balanced colors, and z
 });
 
 // 6. CODING LAB ENDPOINT (HTML, CSS, JS, Python, SQL)
-app.post('/api/coding', requireAuthenticatedUser, async (req: Request, res: Response): Promise<void> => {
+app.post('/api/coding', ...requireActiveAiUser, async (req: Request, res: Response): Promise<void> => {
   const startTime = Date.now();
   try {
     const {
@@ -6563,6 +6795,15 @@ app.post('/api/coding', requireAuthenticatedUser, async (req: Request, res: Resp
       res.status(400).json({ error: 'Please enter a prompt or code snippet.' });
       return;
     }
+
+    const codingQuota = await reserveFeatureUsageOrRespond(req, res, 'coding');
+    if (!codingQuota.ok) return;
+    attachMeteredUsageFinalizer(res, codingQuota.ctx, '/api/coding', (b) => ({
+      provider: 'gemini',
+      modelUsed: b?.modelUsed,
+      inputText: `${prompt || ''}\n${code || ''}`,
+      outputText: String(b?.explanation || b?.code || ''),
+    }));
 
     const ai = getGeminiClient();
     if (!ai) {
@@ -6626,7 +6867,7 @@ If language is html, css, or javascript and mode is "build" or "lesson", also po
 });
 
 // 7. STUDY HUB ENDPOINT (Notes, MCQ Quizzes, Practice Tests, Math, English/Nepali)
-app.post('/api/study', requireAuthenticatedUser, async (req: Request, res: Response): Promise<void> => {
+app.post('/api/study', ...requireActiveAiUser, async (req: Request, res: Response): Promise<void> => {
   const startTime = Date.now();
   try {
     const {
@@ -6642,6 +6883,15 @@ app.post('/api/study', requireAuthenticatedUser, async (req: Request, res: Respo
       res.status(400).json({ error: 'Please provide a topic or math problem to study.' });
       return;
     }
+
+    const studyQuota = await reserveFeatureUsageOrRespond(req, res, 'study');
+    if (!studyQuota.ok) return;
+    attachMeteredUsageFinalizer(res, studyQuota.ctx, '/api/study', (b) => ({
+      provider: 'gemini',
+      modelUsed: b?.modelUsed,
+      inputText: String(topic || ''),
+      outputText: String(b?.notesMarkdown || ''),
+    }));
 
     const ai = getGeminiClient();
     if (!ai) {
@@ -6716,7 +6966,7 @@ If mode is "mcq", "practice_test", or "exam_prep", generate ${count} well-crafte
 });
 
 // 7B. ADVANCED AI STUDY MODE TUTOR ENDPOINT (Socratic + Direct, Multilingual, Provider Failover)
-app.post('/api/study/tutor', requireAuthenticatedUser, async (req: Request, res: Response): Promise<void> => {
+app.post('/api/study/tutor', ...requireActiveAiUser, async (req: Request, res: Response): Promise<void> => {
   const startTime = Date.now();
   try {
     const {
@@ -6744,6 +6994,15 @@ app.post('/api/study/tutor', requireAuthenticatedUser, async (req: Request, res:
       res.status(400).json({ ok: false, error: 'Please provide a question or study topic.' });
       return;
     }
+
+    const tutorQuota = await reserveFeatureUsageOrRespond(req, res, 'study');
+    if (!tutorQuota.ok) return;
+    attachMeteredUsageFinalizer(res, tutorQuota.ctx, '/api/study/tutor', (b) => ({
+      provider: b?.providerUsed || normalizeAIProviderId(aiProvider),
+      modelUsed: b?.modelUsed,
+      inputText: cleanQuestion || cleanTopic,
+      outputText: String(b?.reply || ''),
+    }));
 
     const safeLevel = ['Beginner', 'Elementary', 'Intermediate', 'Advanced', 'Expert'].includes(String(level))
       ? String(level)
@@ -7160,7 +7419,7 @@ Return clean Markdown in "reply", a helpful "hint" (optional or empty string), a
 });
 
 // 8. PDF & DOCUMENT AI ENDPOINT (PDF, DOCX, CSV, TXT, MD, JSON)
-app.post('/api/document', requireAuthenticatedUser, async (req: Request, res: Response): Promise<void> => {
+app.post('/api/document', ...requireActiveAiUser, async (req: Request, res: Response): Promise<void> => {
   const startTime = Date.now();
   try {
     const {
@@ -7172,6 +7431,15 @@ app.post('/api/document', requireAuthenticatedUser, async (req: Request, res: Re
       question = '',
       targetLanguage = 'en',
     } = req.body;
+
+    const docQuota = await reserveFeatureUsageOrRespond(req, res, 'file_analyze');
+    if (!docQuota.ok) return;
+    attachMeteredUsageFinalizer(res, docQuota.ctx, '/api/document', (b) => ({
+      provider: 'gemini',
+      modelUsed: b?.modelUsed,
+      inputText: String(textContent || question || fileName),
+      outputText: String(b?.answer || ''),
+    }));
 
     const ai = getGeminiClient();
     if (!ai) {
@@ -7272,7 +7540,7 @@ app.post('/api/document', requireAuthenticatedUser, async (req: Request, res: Re
 });
 
 // 9. WEB SEARCH & RESEARCH ENDPOINT (Google Search + URL Context Grounding)
-app.post('/api/research', requireAuthenticatedUser, async (req: Request, res: Response): Promise<void> => {
+app.post('/api/research', ...requireActiveAiUser, async (req: Request, res: Response): Promise<void> => {
   const startTime = Date.now();
   try {
     const {
@@ -7286,6 +7554,15 @@ app.post('/api/research', requireAuthenticatedUser, async (req: Request, res: Re
       res.status(400).json({ error: 'Please enter a research topic, claim to fact-check, or webpage URL.' });
       return;
     }
+
+    const resQuota = await reserveFeatureUsageOrRespond(req, res, 'research');
+    if (!resQuota.ok) return;
+    attachMeteredUsageFinalizer(res, resQuota.ctx, '/api/research', (b) => ({
+      provider: 'gemini',
+      modelUsed: b?.modelUsed,
+      inputText: String(researchQuery || ''),
+      outputText: String(b?.answer || ''),
+    }));
 
     const ai = getGeminiClient();
     if (!ai) {
@@ -7353,7 +7630,7 @@ ${cleanUrls.length > 0 ? `Reference URLs:\n${cleanUrls.join('\n')}` : ''}`;
 });
 
 // 10. VIDEO ASSISTANT ENDPOINT (Video understanding, summaries, SRT subtitles, transcript & scripts)
-app.post('/api/video', requireAuthenticatedUser, async (req: Request, res: Response): Promise<void> => {
+app.post('/api/video', ...requireActiveAiUser, async (req: Request, res: Response): Promise<void> => {
   const startTime = Date.now();
   try {
     const {
@@ -7364,6 +7641,15 @@ app.post('/api/video', requireAuthenticatedUser, async (req: Request, res: Respo
       videoMimeType = 'video/mp4',
       targetLanguage = 'en',
     } = req.body;
+
+    const vidQuota = await reserveFeatureUsageOrRespond(req, res, 'file_analyze');
+    if (!vidQuota.ok) return;
+    attachMeteredUsageFinalizer(res, vidQuota.ctx, '/api/video', (b) => ({
+      provider: 'gemini',
+      modelUsed: b?.modelUsed,
+      inputText: String(prompt || transcriptText || ''),
+      outputText: String(b?.summary || ''),
+    }));
 
     const ai = getGeminiClient();
     if (!ai) {
@@ -7434,7 +7720,7 @@ Return a helpful summary, cleaned speech transcript (if applicable), valid SRT s
 });
 
 // 11. PERSONAL AI ASSISTANT ENDPOINT (Daily Planner, Task Breakdown, Email & Writing Drafter)
-app.post('/api/assistant', requireAuthenticatedUser, async (req: Request, res: Response): Promise<void> => {
+app.post('/api/assistant', ...requireActiveAiUser, async (req: Request, res: Response): Promise<void> => {
   const startTime = Date.now();
   try {
     const {
@@ -7449,6 +7735,15 @@ app.post('/api/assistant', requireAuthenticatedUser, async (req: Request, res: R
       res.status(400).json({ error: 'Please describe your schedule, goal, or email draft request.' });
       return;
     }
+
+    const asstQuota = await reserveFeatureUsageOrRespond(req, res, 'ai_chat');
+    if (!asstQuota.ok) return;
+    attachMeteredUsageFinalizer(res, asstQuota.ctx, '/api/assistant', (b) => ({
+      provider: 'gemini',
+      modelUsed: b?.modelUsed,
+      inputText: String(prompt || ''),
+      outputText: String(b?.content || ''),
+    }));
 
     const ai = getGeminiClient();
     if (!ai) {
@@ -7522,7 +7817,7 @@ Provide structured Markdown output in "content", plus an optional "emailSubject"
 });
 
 // 11B. VOICE AUDIO TRANSCRIPTION ENDPOINT (Gemini Speech-to-Text for recorded audio)
-app.post('/api/voice/transcribe', requireAuthenticatedUser, async (req: Request, res: Response): Promise<void> => {
+app.post('/api/voice/transcribe', ...requireActiveAiUser, async (req: Request, res: Response): Promise<void> => {
   const startTime = Date.now();
   try {
     const {
@@ -7535,6 +7830,15 @@ app.post('/api/voice/transcribe', requireAuthenticatedUser, async (req: Request,
       res.status(400).json({ error: 'Recorded audio data is required for transcription.' });
       return;
     }
+
+    const sttQuota = await reserveFeatureUsageOrRespond(req, res, 'voice_stt');
+    if (!sttQuota.ok) return;
+    attachMeteredUsageFinalizer(res, sttQuota.ctx, '/api/voice/transcribe', (b) => ({
+      provider: 'gemini',
+      modelUsed: b?.modelUsed,
+      inputText: 'audio',
+      outputText: String(b?.transcript || ''),
+    }));
 
     const ai = getGeminiClient();
     if (!ai) {
@@ -7598,7 +7902,7 @@ app.post('/api/voice/transcribe', requireAuthenticatedUser, async (req: Request,
 });
 
 // 11C. VOICE CAPABILITIES & GEMINI NEURAL TEXT-TO-SPEECH ENDPOINT (Phases 1 & 2)
-app.get('/api/voice/capabilities', requireAuthenticatedUser, async (_req: Request, res: Response): Promise<void> => {
+app.get('/api/voice/capabilities', ...requireActiveAiUser, async (_req: Request, res: Response): Promise<void> => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
   const ai = getGeminiClient();
   const discoveredModels = ai ? await discoverGeminiAudioModels(ai).catch(() => []) : [];
@@ -7611,7 +7915,7 @@ app.get('/api/voice/capabilities', requireAuthenticatedUser, async (_req: Reques
   });
 });
 
-app.post('/api/voice/tts', requireAuthenticatedUser, async (req: Request, res: Response): Promise<void> => {
+app.post('/api/voice/tts', ...requireActiveAiUser, async (req: Request, res: Response): Promise<void> => {
   const startTime = Date.now();
   try {
     const {
@@ -7633,6 +7937,15 @@ app.post('/api/voice/tts', requireAuthenticatedUser, async (req: Request, res: R
       });
       return;
     }
+
+    const ttsQuota = await reserveFeatureUsageOrRespond(req, res, 'voice_tts');
+    if (!ttsQuota.ok) return;
+    attachMeteredUsageFinalizer(res, ttsQuota.ctx, '/api/voice/tts', (b) => ({
+      provider: 'gemini',
+      modelUsed: b?.modelUsed || model,
+      inputText: cleanText,
+      outputText: '',
+    }));
 
     const ai = getGeminiClient();
     if (!ai) {
@@ -7679,9 +7992,18 @@ app.post('/api/voice/tts', requireAuthenticatedUser, async (req: Request, res: R
 });
 
 // 11D. MULTIMODAL IMAGE READER & 8-MODE STRUCTURED ANALYSIS ENDPOINT (Phases 9 & 10)
-app.post('/api/images/analyze', requireAuthenticatedUser, async (req: Request, res: Response): Promise<void> => {
+app.post('/api/images/analyze', ...requireActiveAiUser, async (req: Request, res: Response): Promise<void> => {
   const startTime = Date.now();
   try {
+    const imgAnQuota = await reserveFeatureUsageOrRespond(req, res, 'image_analyze');
+    if (!imgAnQuota.ok) return;
+    attachMeteredUsageFinalizer(res, imgAnQuota.ctx, '/api/images/analyze', (b) => ({
+      provider: 'gemini',
+      modelUsed: b?.modelUsed,
+      inputText: String(req.body?.question || ''),
+      outputText: String(b?.summary || b?.detailedExplanation || ''),
+    }));
+
     const ai = getGeminiClient();
     if (!ai) {
       res.status(400).json({ ok: false, error: 'Gemini API key is not configured.' });
@@ -7724,7 +8046,7 @@ app.post('/api/images/analyze', requireAuthenticatedUser, async (req: Request, r
 });
 
 // 11E. STRUCTURED RECOMMENDATIONS ENDPOINT (Phase 11 — 7 Categories)
-app.post('/api/recommendations', requireAuthenticatedUser, async (req: Request, res: Response): Promise<void> => {
+app.post('/api/recommendations', ...requireActiveAiUser, async (req: Request, res: Response): Promise<void> => {
   const startTime = Date.now();
   try {
     const query = String(req.body?.query || '').trim();
@@ -7732,6 +8054,14 @@ app.post('/api/recommendations', requireAuthenticatedUser, async (req: Request, 
       res.status(400).json({ ok: false, error: 'Please describe what you want recommendations for.' });
       return;
     }
+    const recQuota = await reserveFeatureUsageOrRespond(req, res, 'ai_chat');
+    if (!recQuota.ok) return;
+    attachMeteredUsageFinalizer(res, recQuota.ctx, '/api/recommendations', (b) => ({
+      provider: 'gemini',
+      modelUsed: b?.modelUsed,
+      inputText: query,
+      outputText: String(b?.overview || ''),
+    }));
     const ai = getGeminiClient();
     if (!ai) {
       res.status(400).json({ ok: false, error: 'Gemini API key is not configured.' });
@@ -7758,9 +8088,17 @@ app.post('/api/recommendations', requireAuthenticatedUser, async (req: Request, 
 });
 
 // 11F. ASTROLOGY ASSISTANT ENDPOINT (Phase 12 — Vedic & Western with Mandatory Disclaimers)
-app.post('/api/astrology', requireAuthenticatedUser, async (req: Request, res: Response): Promise<void> => {
+app.post('/api/astrology', ...requireActiveAiUser, async (req: Request, res: Response): Promise<void> => {
   const startTime = Date.now();
   try {
+    const astroQuota = await reserveFeatureUsageOrRespond(req, res, 'ai_chat');
+    if (!astroQuota.ok) return;
+    attachMeteredUsageFinalizer(res, astroQuota.ctx, '/api/astrology', (b) => ({
+      provider: 'gemini',
+      modelUsed: b?.modelUsed,
+      inputText: String(req.body?.question || req.body?.zodiacOrRashi || ''),
+      outputText: String(b?.overview || ''),
+    }));
     const ai = getGeminiClient();
     if (!ai) {
       res.status(400).json({ ok: false, error: 'Gemini API key is not configured.' });
@@ -7799,7 +8137,7 @@ app.post('/api/astrology', requireAuthenticatedUser, async (req: Request, res: R
 });
 
 // 12. AI AGENT HUB ENDPOINT (Multi-step Planning + Priority + Estimated Time + Explicit Approval Actions)
-app.post('/api/agent', requireAuthenticatedUser, async (req: Request, res: Response): Promise<void> => {
+app.post('/api/agent', ...requireActiveAiUser, async (req: Request, res: Response): Promise<void> => {
   const startTime = Date.now();
   try {
     const {
@@ -7813,6 +8151,15 @@ app.post('/api/agent', requireAuthenticatedUser, async (req: Request, res: Respo
       res.status(400).json({ error: 'Please specify a goal for the agent.' });
       return;
     }
+
+    const agentQuota = await reserveFeatureUsageOrRespond(req, res, 'agent');
+    if (!agentQuota.ok) return;
+    attachMeteredUsageFinalizer(res, agentQuota.ctx, '/api/agent', (b) => ({
+      provider: 'gemini',
+      modelUsed: b?.modelUsed,
+      inputText: String(goal || ''),
+      outputText: String(b?.summary || ''),
+    }));
 
     const ai = getGeminiClient();
     if (!ai) {
@@ -7954,7 +8301,7 @@ AND propose 1 to 3 optional actions in "proposedActions" (types allowed: "save_m
 });
 
 // 13. INTELLIGENT AI AUTOMATION HUB ENDPOINT
-app.post('/api/automation/suggest', requireAuthenticatedUser, async (req: Request, res: Response): Promise<void> => {
+app.post('/api/automation/suggest', ...requireActiveAiUser, async (req: Request, res: Response): Promise<void> => {
   const startTime = Date.now();
   try {
     const {
@@ -7965,6 +8312,15 @@ app.post('/api/automation/suggest', requireAuthenticatedUser, async (req: Reques
       targetLanguage = 'en',
       memoryContext,
     } = req.body || {};
+
+    const autoSugQuota = await reserveFeatureUsageOrRespond(req, res, 'automation');
+    if (!autoSugQuota.ok) return;
+    attachMeteredUsageFinalizer(res, autoSugQuota.ctx, '/api/automation/suggest', (b) => ({
+      provider: 'gemini',
+      modelUsed: b?.modelUsed,
+      inputText: String(userContext || ''),
+      outputText: String(b?.assistantMessage || ''),
+    }));
 
     const validCategories: Record<string, { label: string; focus: string; service: string }> = {
       emails: {
@@ -8124,7 +8480,7 @@ ${String(userContext || `Design my high-ROI 2026 automation workflow for ${catIn
 });
 
 // 14. SCHEDULED & ON-DEMAND AUTOMATION EXECUTION ENDPOINT
-app.post('/api/automation/execute', requireAuthenticatedUser, async (req: Request, res: Response): Promise<void> => {
+app.post('/api/automation/execute', ...requireActiveAiUser, async (req: Request, res: Response): Promise<void> => {
   const startTime = Date.now();
   const executedAt = new Date().toISOString();
   try {
@@ -8151,6 +8507,15 @@ app.post('/api/automation/execute', requireAuthenticatedUser, async (req: Reques
       });
       return;
     }
+
+    const autoExecQuota = await reserveFeatureUsageOrRespond(req, res, 'automation');
+    if (!autoExecQuota.ok) return;
+    attachMeteredUsageFinalizer(res, autoExecQuota.ctx, '/api/automation/execute', (b) => ({
+      provider: 'gemini',
+      modelUsed: b?.modelUsed,
+      inputText: cleanPrompt,
+      outputText: String(b?.deliverableContent || ''),
+    }));
 
     const ai = getGeminiClient();
     if (!ai) {
@@ -8433,6 +8798,30 @@ async function startServer() {
         next(err);
       }
     });
+    app.get(['/about', '/about/'], async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const htmlPath = path.resolve(safeDirname, 'about.html');
+        const rawHtml = fs.readFileSync(htmlPath, 'utf-8');
+        const transformed = await vite.transformIndexHtml(req.originalUrl, rawHtml);
+        res.status(200).set({ 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache, no-store, must-revalidate' }).end(transformed);
+      } catch (err) {
+        next(err);
+      }
+    });
+    app.get(['/seo-preview', '/seo-preview/'], async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const htmlPath = path.resolve(safeDirname, 'seo-preview.html');
+        const rawHtml = fs.readFileSync(htmlPath, 'utf-8');
+        const transformed = await vite.transformIndexHtml(req.originalUrl, rawHtml);
+        res.status(200).set({
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-cache, no-store, must-revalidate',
+          'X-Robots-Tag': 'noindex, nofollow',
+        }).end(transformed);
+      } catch (err) {
+        next(err);
+      }
+    });
     app.use(vite.middlewares);
   } else {
     app.get('/ai-assistant-for-students/', (_req: Request, res: Response) => {
@@ -8441,6 +8830,21 @@ async function startServer() {
     app.get('/ai-assistant-for-students', (_req: Request, res: Response) => {
       res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.sendFile(path.resolve(safeDirname, 'dist', 'ai-assistant-for-students.html'));
+    });
+    app.get('/about/', (_req: Request, res: Response) => {
+      res.redirect(301, '/about');
+    });
+    app.get('/about', (_req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.sendFile(path.resolve(safeDirname, 'dist', 'about.html'));
+    });
+    app.get('/seo-preview/', (_req: Request, res: Response) => {
+      res.redirect(301, '/seo-preview');
+    });
+    app.get('/seo-preview', (_req: Request, res: Response) => {
+      res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.sendFile(path.resolve(safeDirname, 'dist', 'seo-preview.html'));
     });
     app.use(express.static(path.resolve(safeDirname, 'dist')));
     app.get('*', (_req: Request, res: Response) => {

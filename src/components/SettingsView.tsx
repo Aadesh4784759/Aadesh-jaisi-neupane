@@ -42,6 +42,10 @@ import {
   Languages,
   History,
   RefreshCw,
+  LifeBuoy,
+  CreditCard,
+  Laptop,
+  Target,
 } from 'lucide-react';
 import {
   AIConnectionHealth,
@@ -52,7 +56,10 @@ import {
   GeotaggedMedia,
   LoginActivityEntry,
   MemoryCategory,
+  NotificationPreferences,
+  UsageSummaryPayload,
   UserProfile,
+  UserSessionItem,
   VoicePersona,
 } from '../types';
 import { SUPPORTED_LANGUAGES, VOICE_PERSONAS } from '../data/languages';
@@ -113,6 +120,7 @@ import { getNotificationReadinessSnapshot } from '../utils/notifications';
 import { AIProviderSelector } from './AIProviderSelector';
 import { LiveAIControlCenter } from './LiveAIControlCenter';
 import { PowerMemorySection } from './PowerMemorySection';
+import { UsageQuotaMeter } from './UsageQuotaMeter';
 
 const LazyTermsPrivacyModal = React.lazy(() =>
   import('./TermsPrivacyModal').then((m) => ({ default: m.TermsPrivacyModal }))
@@ -158,6 +166,19 @@ interface SettingsViewProps {
   onToggleMemoryApproved?: (id: string) => void;
   onDeleteMemory?: (id: string) => void;
   onClearAllMemories?: () => Promise<void> | void;
+  usageSummary?: UsageSummaryPayload | null;
+  usageLoading?: boolean;
+  onRefreshUsage?: () => void;
+  onOpenPlans?: () => void;
+  onOpenSupport?: () => void;
+  deviceSessions?: UserSessionItem[];
+  onRefreshSessions?: () => Promise<void> | void;
+  onRevokeSession?: (sessionId: string) => Promise<void> | void;
+  onRevokeOtherSessions?: () => Promise<void> | void;
+  onExportAccountData?: () => Promise<void> | void;
+  onDeleteAccount?: (confirmText: string) => Promise<{ ok: boolean; error?: string }>;
+  dailyGoalMinutes?: number;
+  onUpdateDailyGoalMinutes?: (minutes: number) => void;
 }
 
 const PillSwitch: React.FC<{
@@ -217,6 +238,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onToggleMemoryApproved,
   onDeleteMemory,
   onClearAllMemories,
+  usageSummary = null,
+  usageLoading = false,
+  onRefreshUsage,
+  onOpenPlans,
+  onOpenSupport,
+  deviceSessions = [],
+  onRefreshSessions,
+  onRevokeSession,
+  onRevokeOtherSessions,
+  onExportAccountData,
+  onDeleteAccount,
+  dailyGoalMinutes = 30,
+  onUpdateDailyGoalMinutes,
 }) => {
   const [section, setSection] = useState<'profile' | 'settings'>(initialSection);
   const [localMemories, setLocalMemories] = useState<AIMemoryItem[]>(() => getStoredMemories(user.id));
@@ -263,6 +297,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   );
   const [isTermsModalOpen, setIsTermsModalOpen] = useState(false);
   const [termsModalTab, setTermsModalTab] = useState<'terms' | 'privacy'>('terms');
+  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
+  const [deleteConfirmText, setDeleteConfirmText] = useState('');
+  const [deleteSubmitting, setDeleteSubmitting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [exportingServerArchive, setExportingServerArchive] = useState(false);
+  const [revokingSessionId, setRevokingSessionId] = useState<string | null>(null);
+  const [revokingOthers, setRevokingOthers] = useState(false);
 
   const avatarFileInputRef = useRef<HTMLInputElement>(null);
   const themeCarouselRef = useRef<HTMLDivElement>(null);
@@ -1179,6 +1220,37 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             onTestProvider={onTestProvider}
           />
 
+          {/* 0. PLAN & SERVER USAGE QUOTA */}
+          <section
+            aria-label="Subscription and Usage Quota"
+            className="v2-neu-card rounded-3xl p-5 border border-purple-400/30 space-y-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-3">
+              <div className="flex items-center gap-2">
+                <CreditCard className="w-4 h-4 text-purple-300" />
+                <h2 className="text-sm font-bold text-white">Plan &amp; AI Usage Quota</h2>
+              </div>
+              <div className="flex items-center gap-2">
+                {onOpenSupport && (
+                  <button
+                    type="button"
+                    onClick={onOpenSupport}
+                    className="px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] font-bold text-purple-200 flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <LifeBuoy className="w-3.5 h-3.5 text-sky-300" />
+                    <span>Help &amp; Support</span>
+                  </button>
+                )}
+              </div>
+            </div>
+            <UsageQuotaMeter
+              usage={usageSummary}
+              loading={usageLoading}
+              onRefresh={onRefreshUsage}
+              onOpenPlans={onOpenPlans}
+            />
+          </section>
+
           {/* 1. GENERAL SETTINGS */}
           <section className="v2-neu-card rounded-3xl p-5 border border-sky-400/25 space-y-4">
             <div className="flex items-center justify-between border-b border-white/10 pb-3">
@@ -1218,7 +1290,121 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 label="Private Account"
                 description="Hide public activity badges across shared surfaces."
               />
+              <PillSwitch
+                checked={Boolean(settings.temporaryChatDefault)}
+                onChange={() =>
+                  onUpdateSettings({ temporaryChatDefault: !settings.temporaryChatDefault })
+                }
+                label="Default Temporary Chat"
+                description="Start new sessions in incognito mode (excluded from cloud history and Smart Memory)."
+              />
             </div>
+
+            {/* Daily Study Goal Configuration */}
+            <div className="p-4 rounded-2xl v2-neu-inset border border-sky-400/20 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Target className="w-4 h-4 text-sky-300" />
+                  <div>
+                    <div className="text-xs font-bold text-white">Daily Study Goal</div>
+                    <div className="text-[11px] text-purple-200/70">
+                      Synced to Pomodoro focus widget &amp; Study Mode daily target ring.
+                    </div>
+                  </div>
+                </div>
+                <span className="px-2.5 py-0.5 rounded-full bg-sky-500/20 border border-sky-400/35 text-xs font-mono font-bold text-sky-200 tabular-nums">
+                  {settings.dailyGoalMinutes ?? dailyGoalMinutes} min / day
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {[15, 30, 45, 60, 90, 120].map((mins) => {
+                  const active = (settings.dailyGoalMinutes ?? dailyGoalMinutes) === mins;
+                  return (
+                    <button
+                      key={`goal-${mins}`}
+                      type="button"
+                      onClick={() => {
+                        onUpdateSettings({ dailyGoalMinutes: mins });
+                        onUpdateDailyGoalMinutes?.(mins);
+                      }}
+                      className={`px-3 py-1.5 rounded-xl border text-xs font-bold tabular-nums cursor-pointer transition-colors ${
+                        active
+                          ? 'electric-purple-btn text-white border-sky-400/60'
+                          : 'bg-white/5 border-white/10 text-purple-200/80 hover:text-white'
+                      }`}
+                    >
+                      {mins}m
+                    </button>
+                  );
+                })}
+                <input
+                  type="range"
+                  aria-label="Daily study goal minutes"
+                  min={5}
+                  max={180}
+                  step={5}
+                  value={settings.dailyGoalMinutes ?? dailyGoalMinutes}
+                  onChange={(e) => {
+                    const next = Number(e.target.value);
+                    onUpdateSettings({ dailyGoalMinutes: next });
+                    onUpdateDailyGoalMinutes?.(next);
+                  }}
+                  className="flex-1 min-w-[140px] accent-sky-400 cursor-pointer"
+                />
+              </div>
+            </div>
+
+            {/* Granular Notification Preferences */}
+            {(() => {
+              const prefs: NotificationPreferences = {
+                quotaAlerts: true,
+                securityAlerts: true,
+                studyReminders: true,
+                supportUpdates: true,
+                systemAnnouncements: true,
+                ...(settings.notificationPreferences || {}),
+              };
+              const togglePref = (key: keyof NotificationPreferences) => {
+                onUpdateSettings({
+                  notificationPreferences: {
+                    ...prefs,
+                    [key]: !prefs[key],
+                  },
+                });
+              };
+              return (
+                <div className="p-4 rounded-2xl v2-neu-inset border border-purple-400/20 space-y-2.5">
+                  <div className="text-xs font-bold text-white flex items-center gap-1.5">
+                    <Bell className="w-3.5 h-3.5 text-purple-300" />
+                    <span>In-App Notification Categories</span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 text-[11px]">
+                    {(
+                      [
+                        { key: 'quotaAlerts', label: 'Quota & Usage Warnings' },
+                        { key: 'securityAlerts', label: 'New Device & Security Alerts' },
+                        { key: 'studyReminders', label: 'Study & Streak Reminders' },
+                        { key: 'supportUpdates', label: 'Support Ticket Replies' },
+                        { key: 'systemAnnouncements', label: 'Platform Announcements' },
+                      ] as const
+                    ).map((item) => (
+                      <label
+                        key={item.key}
+                        className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white/[0.04] border border-white/10 cursor-pointer"
+                      >
+                        <span className="text-purple-100 font-semibold">{item.label}</span>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(prefs[item.key])}
+                          onChange={() => togglePref(item.key)}
+                          className="accent-purple-400 cursor-pointer"
+                        />
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs pt-1">
               <label className="space-y-1.5">
@@ -1782,6 +1968,100 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               )}
             </div>
 
+            {/* Active Device Sessions Panel */}
+            <div className="p-4 rounded-2xl v2-neu-inset border border-sky-400/25 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-bold text-white">
+                  <Laptop className="w-4 h-4 text-sky-400" />
+                  <span>Active Device Sessions ({deviceSessions.length})</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  {onRefreshSessions && (
+                    <button
+                      type="button"
+                      onClick={() => void onRefreshSessions()}
+                      className="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] font-semibold text-purple-100 flex items-center gap-1 cursor-pointer"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                      <span>Refresh</span>
+                    </button>
+                  )}
+                  {onRevokeOtherSessions && deviceSessions.length > 1 && (
+                    <button
+                      type="button"
+                      disabled={revokingOthers}
+                      onClick={async () => {
+                        setRevokingOthers(true);
+                        try {
+                          await onRevokeOtherSessions();
+                          showToast('Signed out other device sessions.');
+                        } finally {
+                          setRevokingOthers(false);
+                        }
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-[11px] font-bold text-amber-100 cursor-pointer disabled:opacity-50"
+                    >
+                      {revokingOthers ? 'Signing out...' : 'Sign Out Other Devices'}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {deviceSessions.length === 0 ? (
+                <p className="text-[11px] text-purple-200/70">
+                  {user.isLoggedIn
+                    ? 'Current session registered. Refresh to inspect active device heartbeats.'
+                    : 'Sign in to manage synced device sessions.'}
+                </p>
+              ) : (
+                <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                  {deviceSessions.map((sess) => (
+                    <div
+                      key={sess.id}
+                      className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-white/[0.04] border border-white/10 text-[11px]"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-bold text-white flex items-center gap-1.5">
+                          <span className="truncate">{sess.deviceLabel || 'Web Browser'}</span>
+                          {Boolean(sess.revokedAt) || !sess.active ? (
+                            <span className="px-1.5 py-0.2 rounded bg-rose-500/20 text-rose-300 text-[9px] uppercase font-bold">
+                              Revoked
+                            </span>
+                          ) : (
+                            <span className="px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-300 text-[9px] uppercase font-bold">
+                              Active
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[10px] text-purple-200/65">
+                          {sess.browser} · {sess.os} · Last seen{' '}
+                          {new Date(sess.lastSeenAt).toLocaleString()}
+                        </div>
+                      </div>
+                      {!sess.revokedAt && sess.active && onRevokeSession && (
+                        <button
+                          type="button"
+                          disabled={revokingSessionId === sess.id}
+                          onClick={async () => {
+                            setRevokingSessionId(sess.id);
+                            try {
+                              await onRevokeSession(sess.id);
+                              showToast('Device session revoked.');
+                            } finally {
+                              setRevokingSessionId(null);
+                            }
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 border border-rose-400/35 text-rose-200 text-[10px] font-bold cursor-pointer disabled:opacity-50"
+                        >
+                          {revokingSessionId === sess.id ? 'Revoking...' : 'Revoke'}
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
             <div className="flex flex-wrap items-center gap-2.5 pt-1">
               <button
                 type="button"
@@ -1794,6 +2074,37 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <Shield className="w-4 h-4 text-purple-300" />
                 <span>Terms &amp; Privacy Policy</span>
               </button>
+
+              {onExportAccountData && (
+                <button
+                  type="button"
+                  disabled={exportingServerArchive}
+                  onClick={async () => {
+                    setExportingServerArchive(true);
+                    try {
+                      await onExportAccountData();
+                      showToast('Downloaded full server account archive (.json).');
+                    } finally {
+                      setExportingServerArchive(false);
+                    }
+                  }}
+                  className="min-h-[40px] px-4 py-2 rounded-2xl bg-sky-600/20 hover:bg-sky-600/35 border border-sky-400/35 text-xs font-semibold text-sky-100 flex items-center gap-2 cursor-pointer disabled:opacity-50"
+                >
+                  <Download className="w-4 h-4 text-sky-300" />
+                  <span>{exportingServerArchive ? 'Preparing Archive...' : 'Export Account Data (JSON)'}</span>
+                </button>
+              )}
+
+              {onOpenSupport && (
+                <button
+                  type="button"
+                  onClick={onOpenSupport}
+                  className="min-h-[40px] px-4 py-2 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/15 text-xs font-semibold text-purple-100 flex items-center gap-2 cursor-pointer"
+                >
+                  <LifeBuoy className="w-4 h-4 text-emerald-300" />
+                  <span>Support &amp; Appeals</span>
+                </button>
+              )}
 
               <button
                 type="button"
@@ -1834,6 +2145,84 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <Trash2 className="w-4 h-4" />
                   <span>Clear Local Cache</span>
                 </button>
+              )}
+            </div>
+
+            {/* Account Deletion (Protected for Sole Owner Account) */}
+            <div className="p-4 rounded-2xl bg-rose-950/20 border border-rose-500/25 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="space-y-0.5">
+                  <div className="text-xs font-bold text-rose-200 flex items-center gap-1.5">
+                    <AlertTriangle className="w-3.5 h-3.5 text-rose-400" />
+                    <span>Permanent Account Deletion</span>
+                  </div>
+                  <p className="text-[11px] text-rose-200/75">
+                    {isOwnerAdmin
+                      ? `Protected: Primary owner account (${OWNER_ADMIN_EMAIL}) cannot be self-deleted.`
+                      : 'Permanently delete your account profile, cloud history, and active sessions.'}
+                  </p>
+                </div>
+
+                {!isOwnerAdmin && onDeleteAccount && !deleteDialogOpen && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDeleteDialogOpen(true);
+                      setDeleteError(null);
+                      setDeleteConfirmText('');
+                    }}
+                    className="px-3.5 py-2 rounded-xl bg-rose-600/25 hover:bg-rose-600/40 border border-rose-400/45 text-xs font-bold text-rose-100 cursor-pointer"
+                  >
+                    Delete Account...
+                  </button>
+                )}
+              </div>
+
+              {!isOwnerAdmin && onDeleteAccount && deleteDialogOpen && (
+                <div className="p-3 rounded-xl bg-black/35 border border-rose-500/40 space-y-2.5 text-xs">
+                  <p className="text-rose-100">
+                    Type <span className="font-mono font-bold text-white">DELETE</span> to permanently remove your account.
+                  </p>
+                  <input
+                    type="text"
+                    value={deleteConfirmText}
+                    onChange={(e) => setDeleteConfirmText(e.target.value)}
+                    placeholder="Type DELETE"
+                    aria-label="Confirm permanent account deletion"
+                    className="w-full px-3 py-2 rounded-xl bg-[#090a0f] border border-rose-400/40 text-white font-mono outline-none"
+                  />
+                  {deleteError && (
+                    <div className="text-[11px] text-rose-300">{deleteError}</div>
+                  )}
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={deleteConfirmText.trim() !== 'DELETE' || deleteSubmitting}
+                      onClick={async () => {
+                        setDeleteSubmitting(true);
+                        setDeleteError(null);
+                        try {
+                          const res = await onDeleteAccount(deleteConfirmText.trim());
+                          if (!res.ok) {
+                            setDeleteError(res.error || 'Account deletion failed.');
+                          }
+                        } finally {
+                          setDeleteSubmitting(false);
+                        }
+                      }}
+                      className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-45 text-white font-bold cursor-pointer"
+                    >
+                      {deleteSubmitting ? 'Deleting...' : 'Confirm Permanent Deletion'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDeleteDialogOpen(false)}
+                      className="px-3 py-2 rounded-xl bg-white/10 text-gray-200 font-semibold cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
               )}
             </div>
           </section>

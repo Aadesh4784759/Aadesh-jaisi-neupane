@@ -409,7 +409,11 @@ test('P10: Provider dropdown labels and generation verification status labels re
 test('P11: Server requires real AI generation verification and exposes /api/providers/test for Gemini, Groq, and OpenRouter', () => {
   const serverContent = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf8');
 
-  assert.match(serverContent, /app\.post\('\/api\/providers\/test',\s*requireAuthenticatedUser/);
+  assert.match(serverContent, /const requireActiveProviderTestUser = \[\s*requireAuthenticatedUser/);
+  assert.match(
+    serverContent,
+    /app\.post\('\/api\/providers\/test',\s*(?:\.\.\.requireActiveProviderTestUser|requireAuthenticatedUser)/
+  );
   assert.match(serverContent, /providerGenerationVerificationCache/);
   assert.match(serverContent, /recordProviderGenerationResult/);
   assert.match(serverContent, /Reply with only the single word: OK/);

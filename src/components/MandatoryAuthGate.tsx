@@ -822,6 +822,18 @@ export const MandatoryAuthGate: React.FC<MandatoryAuthGateProps> = ({
               >
                 Free Access &amp; Limits
               </a>
+              <a
+                href="/about"
+                className="inline-flex items-center min-h-[32px] text-purple-300 hover:text-white underline decoration-purple-500/45 underline-offset-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-purple-400 rounded"
+              >
+                About
+              </a>
+              <a
+                href="/ai-assistant-for-students"
+                className="inline-flex items-center min-h-[32px] text-purple-300 hover:text-white underline decoration-purple-500/45 underline-offset-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-purple-400 rounded"
+              >
+                Students Guide
+              </a>
             </nav>
           </div>
 
@@ -898,9 +910,15 @@ export const MandatoryAuthGate: React.FC<MandatoryAuthGateProps> = ({
         </section>
 
         {/* Footer Security Note */}
-        <div className="text-center text-[11px] text-gray-500 flex items-center justify-center gap-1.5">
-          <Sparkles className="w-3.5 h-3.5 text-purple-400" />
-          <span>Protected by Firebase Auth &amp; Server-Verified Sessions • Created by Aadesh Jaisi</span>
+        <div className="text-center text-[11px] text-gray-500 flex flex-wrap items-center justify-center gap-x-2 gap-y-1">
+          <span className="inline-flex items-center gap-1.5">
+            <Sparkles className="w-3.5 h-3.5 text-purple-400" />
+            <span>Protected by Firebase Auth &amp; Server-Verified Sessions · Created by Aadesh Jaisi</span>
+          </span>
+          <span aria-hidden="true">·</span>
+          <a href="/about" className="text-purple-300 hover:text-white underline underline-offset-4">
+            About Aadesh AI Global
+          </a>
         </div>
       </div>
 

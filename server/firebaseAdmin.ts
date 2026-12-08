@@ -498,6 +498,14 @@ function mergeAuthAndFirestoreUser(params: {
     status,
     disabled,
     role: isOwner || fs.role === 'admin' ? 'admin' : 'user',
+    planTier: isOwner
+      ? 'enterprise'
+      : fs.planTier === 'enterprise'
+      ? 'enterprise'
+      : fs.planTier === 'pro'
+      ? 'pro'
+      : 'free',
+    bonusCredits: Math.max(0, Number(fs.bonusCredits || 0)),
     provider: providerId,
     preferredLanguage: String(fs.preferredLanguage || 'en'),
     aiProvider: normalizeAIProviderId(fs.aiProvider),
@@ -850,7 +858,12 @@ export async function applyOwnerProfileUpdate(
 
   if (validation.authPatch && Object.keys(validation.authPatch).length > 0 && authUser) {
     await auth.updateUser(uid, validation.authPatch);
+    if (validation.authPatch.disabled === true) {
+      await auth.revokeRefreshTokens(uid).catch(() => {});
+    }
   }
+  const { invalidateAccountSecurityCache } = await import('./accountSecurityService');
+  invalidateAccountSecurityCache(uid);
 
   const fsDocPayload = userSnap.exists
     ? validation.firestorePatch
@@ -1463,4 +1476,15 @@ export async function listOwnerAuditLogs(filters?: {
     logs = logs.filter((l) => l.action === act);
   }
   return logs;
+}
+
+export async function recordOwnerAuditAction(
+  entry: Omit<OwnerAuditLogRecord, 'id' | 'timestamp'>
+): Promise<OwnerAuditLogRecord | null> {
+  try {
+    const db = await getAdminDbService();
+    return await writeOwnerAuditLog(db, entry);
+  } catch {
+    return null;
+  }
 }

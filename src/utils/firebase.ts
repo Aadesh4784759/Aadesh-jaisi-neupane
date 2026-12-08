@@ -44,7 +44,10 @@ import {
   ChatMessage,
   ChatSession,
   GeneratedImageItem,
+  NotificationPreferences,
   PersonalTask,
+  PlanTier,
+  ProjectWorkspace,
   StudyProgressItem,
   FocusSessionLog,
   SuggestionAnalyticsItem,
@@ -482,6 +485,18 @@ export async function syncUserProfileToFirestore(
       ...(Array.isArray(profile.recoveredDates) && profile.recoveredDates.length > 0
         ? { recoveredDates: profile.recoveredDates.slice(0, 120) }
         : {}),
+      ...(typeof profile.dailyGoalMinutes === 'number' &&
+      Number.isFinite(profile.dailyGoalMinutes) &&
+      profile.dailyGoalMinutes >= 5 &&
+      profile.dailyGoalMinutes <= 720
+        ? { dailyGoalMinutes: Math.floor(profile.dailyGoalMinutes) }
+        : {}),
+      ...(typeof profile.temporaryChatDefault === 'boolean'
+        ? { temporaryChatDefault: profile.temporaryChatDefault }
+        : {}),
+      ...(profile.notificationPreferences && typeof profile.notificationPreferences === 'object'
+        ? { notificationPreferences: profile.notificationPreferences }
+        : {}),
     };
 
     const streakFieldsPayload = {
@@ -746,6 +761,29 @@ export async function loadUserProfileFromFirestoreWithStatus(
         recoveredDates: Array.isArray(data.recoveredDates)
           ? data.recoveredDates.filter((d: unknown): d is string => typeof d === 'string').slice(0, 120)
           : undefined,
+        dailyGoalMinutes:
+          typeof data.dailyGoalMinutes === 'number' &&
+          Number.isFinite(data.dailyGoalMinutes) &&
+          data.dailyGoalMinutes >= 5 &&
+          data.dailyGoalMinutes <= 720
+            ? Math.floor(data.dailyGoalMinutes)
+            : undefined,
+        temporaryChatDefault:
+          typeof data.temporaryChatDefault === 'boolean' ? data.temporaryChatDefault : undefined,
+        notificationPreferences:
+          data.notificationPreferences && typeof data.notificationPreferences === 'object'
+            ? (data.notificationPreferences as NotificationPreferences)
+            : undefined,
+        planTier:
+          data.planTier === 'pro' || data.planTier === 'enterprise' || data.planTier === 'free'
+            ? (data.planTier as PlanTier)
+            : undefined,
+        bonusCredits:
+          typeof data.bonusCredits === 'number' && Number.isFinite(data.bonusCredits)
+            ? Math.max(0, Math.floor(data.bonusCredits))
+            : undefined,
+        suspendedReason:
+          typeof data.suspendedReason === 'string' ? data.suspendedReason : undefined,
         status: data.status || 'active',
         role: data.role || 'user',
         createdAt: data.createdAt ? new Date(data.createdAt).getTime() : undefined,
@@ -1442,6 +1480,9 @@ export async function loadConversationsFromFirestore(userId: string): Promise<Ch
           updatedAt: data.updatedAt ? new Date(data.updatedAt).getTime() : Date.now(),
           targetLanguage: data.language || 'ne',
           category: data.category || 'General',
+          ...(typeof data.projectId === 'string' && data.projectId.trim()
+            ? { projectId: data.projectId.trim() }
+            : {}),
           ...(data.supportConsent && typeof data.supportConsent === 'object'
             ? {
                 supportConsent: {
@@ -1514,6 +1555,7 @@ export async function saveConversationAndMessagesToFirestore(
         title: (session.title || 'Conversation').slice(0, 200),
         language: (session.targetLanguage || 'ne').slice(0, 20),
         category: (session.category || 'General').slice(0, 48),
+        ...(session.projectId ? { projectId: String(session.projectId).slice(0, 128) } : {}),
         messageCount: session.messages.length,
         createdAt: createdIso,
         updatedAt: updatedIso,
@@ -1524,6 +1566,7 @@ export async function saveConversationAndMessagesToFirestore(
         title: (session.title || 'Conversation').slice(0, 200),
         language: (session.targetLanguage || 'ne').slice(0, 20),
         category: (session.category || 'General').slice(0, 48),
+        ...(session.projectId !== undefined ? { projectId: String(session.projectId || '').slice(0, 128) } : {}),
         messageCount: session.messages.length,
         updatedAt: updatedIso,
         ...(consentPayload ? { supportConsent: consentPayload } : {}),
@@ -4182,6 +4225,85 @@ export async function updateOwnerUserStreakInFirestore(
   const detail = await fetchOwnerUserDetailFromFirestore(uid);
   return { user: detail.user, auditLog };
 }
+
+// ---------------- PROJECT WORKSPACES SUBCOLLECTION ----------------
+
+export async function listProjectsFromFirestore(userId: string): Promise<ProjectWorkspace[]> {
+  if (!db || !auth?.currentUser || auth.currentUser.uid !== userId) return [];
+  const uid = safeDocId(userId);
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'users', uid, 'projects'), orderBy('updatedAt', 'desc'), limit(80))
+    );
+    return snap.docs.map((d) => {
+      const data = d.data() || {};
+      return {
+        id: String(data.id || d.id),
+        userId: uid,
+        name: String(data.name || 'Untitled Project'),
+        description: typeof data.description === 'string' ? data.description : undefined,
+        instructions: typeof data.instructions === 'string' ? data.instructions : undefined,
+        color: typeof data.color === 'string' ? data.color : '#8b5cf6',
+        createdAt: String(data.createdAt || new Date().toISOString()),
+        updatedAt: String(data.updatedAt || new Date().toISOString()),
+      };
+    });
+  } catch {
+    return [];
+  }
+}
+
+export async function saveProjectToFirestore(
+  userId: string,
+  project: ProjectWorkspace
+): Promise<boolean> {
+  if (!db || !auth?.currentUser || auth.currentUser.uid !== userId) return false;
+  const uid = safeDocId(userId);
+  const pid = safeDocId(project.id);
+  const ref = doc(db, 'users', uid, 'projects', pid);
+  const nowIso = new Date().toISOString();
+  const payload = {
+    id: pid,
+    userId: uid,
+    name: String(project.name || 'Untitled Project').trim().slice(0, 120) || 'Untitled Project',
+    ...(project.description?.trim() ? { description: project.description.trim().slice(0, 500) } : {}),
+    ...(project.instructions?.trim() ? { instructions: project.instructions.trim().slice(0, 2000) } : {}),
+    ...(project.color ? { color: String(project.color).slice(0, 24) } : {}),
+    createdAt: String(project.createdAt || nowIso).slice(0, 50),
+    updatedAt: String(project.updatedAt || nowIso).slice(0, 50),
+  };
+  try {
+    const existing = await getDoc(ref);
+    if (!existing.exists()) {
+      await setDoc(ref, payload);
+    } else {
+      const patch = {
+        name: payload.name,
+        ...(project.description !== undefined ? { description: project.description.trim().slice(0, 500) } : {}),
+        ...(project.instructions !== undefined ? { instructions: project.instructions.trim().slice(0, 2000) } : {}),
+        ...(project.color ? { color: String(project.color).slice(0, 24) } : {}),
+        updatedAt: nowIso,
+      };
+      await updateDoc(ref, patch);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function deleteProjectFromFirestore(userId: string, projectId: string): Promise<boolean> {
+  if (!db || !auth?.currentUser || auth.currentUser.uid !== userId) return false;
+  const uid = safeDocId(userId);
+  const pid = safeDocId(projectId);
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'projects', pid));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 
 
 

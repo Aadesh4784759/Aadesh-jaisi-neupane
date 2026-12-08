@@ -16,8 +16,28 @@
     ],
     "redirects": [
       {
+        "source": "/about-us",
+        "destination": "/about",
+        "type": 301
+      },
+      {
+        "source": "/about-us/",
+        "destination": "/about",
+        "type": 301
+      },
+      {
         "source": "/ai-assistant-for-students/",
         "destination": "/ai-assistant-for-students",
+        "type": 301
+      },
+      {
+        "source": "/about/",
+        "destination": "/about",
+        "type": 301
+      },
+      {
+        "source": "/seo-preview/",
+        "destination": "/seo-preview",
         "type": 301
       }
     ],
@@ -25,6 +45,14 @@
       {
         "source": "/ai-assistant-for-students",
         "destination": "/ai-assistant-for-students.html"
+      },
+      {
+        "source": "/about",
+        "destination": "/about.html"
+      },
+      {
+        "source": "/seo-preview",
+        "destination": "/seo-preview.html"
       },
       {
         "source": "**",
@@ -60,7 +88,29 @@
         ]
       },
       {
-        "source": "/@(index.html|ai-assistant-for-students.html|sw.js|manifest.json)",
+        "source": "/about",
+        "headers": [
+          {
+            "key": "Cache-Control",
+            "value": "no-cache, no-store, must-revalidate"
+          }
+        ]
+      },
+      {
+        "source": "/@(seo-preview|seo-preview.html)",
+        "headers": [
+          {
+            "key": "X-Robots-Tag",
+            "value": "noindex, nofollow"
+          },
+          {
+            "key": "Cache-Control",
+            "value": "no-cache, no-store, must-revalidate"
+          }
+        ]
+      },
+      {
+        "source": "/@(index.html|ai-assistant-for-students.html|about.html|sw.js|manifest.json)",
         "headers": [
           {
             "key": "Cache-Control",
@@ -126,6 +176,19 @@
           {
             "key": "Content-Type",
             "value": "image/jpeg"
+          },
+          {
+            "key": "Cache-Control",
+            "value": "public, max-age=86400"
+          }
+        ]
+      },
+      {
+        "source": "/@(favicon.png|favicon-192x192.png|apple-touch-icon.png|logo-512.png)",
+        "headers": [
+          {
+            "key": "Content-Type",
+            "value": "image/png"
           },
           {
             "key": "Cache-Control",

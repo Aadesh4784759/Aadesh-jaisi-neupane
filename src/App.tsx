@@ -1,10 +1,11 @@
 import React, { useState, useEffect, useRef, lazy, Suspense } from 'react';
 import { User as FirebaseUser } from 'firebase/auth';
 import { motion, AnimatePresence } from 'motion/react';
-import { ArrowLeft, Sparkles, X } from 'lucide-react';
+import { ArrowLeft, LifeBuoy, LogOut, Settings as SettingsIcon, ShieldAlert, Sparkles, X } from 'lucide-react';
 import {
   AIConnectionHealth,
   AIMemoryItem,
+  AccountSecuritySummary,
   AppSettings,
   ChatMessage,
   ChatSession,
@@ -13,8 +14,14 @@ import {
   GeotaggedMedia,
   LocationData,
   MemoryCategory,
+  NotificationItem,
+  PlanTier,
+  ProjectWorkspace,
   SuggestionAnalyticsItem,
+  SupportTicketCategory,
+  UsageSummaryPayload,
   UserProfile,
+  UserSessionItem,
 } from './types';
 import {
   AI_PROVIDER_METADATA,
@@ -129,6 +136,15 @@ const GamificationModal = lazy(() =>
 const InstallAppModal = lazy(() =>
   import('./components/InstallAppModal').then((m) => ({ default: m.InstallAppModal }))
 );
+const NotificationDrawer = lazy(() =>
+  import('./components/NotificationDrawer').then((m) => ({ default: m.NotificationDrawer }))
+);
+const PricingUpgradeView = lazy(() =>
+  import('./components/PricingUpgradeView').then((m) => ({ default: m.PricingUpgradeView }))
+);
+const SupportCenterModal = lazy(() =>
+  import('./components/SupportCenterModal').then((m) => ({ default: m.SupportCenterModal }))
+);
 
 function triggerConfetti(options: { particleCount?: number; spread?: number; origin?: { x?: number; y?: number } }) {
   void import('canvas-confetti')
@@ -194,9 +210,26 @@ import {
   loadFocusSessionsFromFirestore,
   saveFocusSessionToFirestore,
   deleteFocusSessionFromFirestore,
+  listProjectsFromFirestore,
+  saveProjectToFirestore,
+  deleteProjectFromFirestore,
   getAuthHeaders,
   logOut,
 } from './utils/firebase';
+import {
+  deleteNotificationById,
+  fetchActiveSessions,
+  fetchNotifications,
+  fetchServerAccountExport,
+  fetchUsageSummary,
+  fetchVerifiedSessionStatus,
+  markAllNotificationsRead,
+  markNotificationRead,
+  requestAccountDeletion,
+  revokeDeviceSession,
+  revokeOtherDeviceSessions,
+  sendDeviceSessionHeartbeat,
+} from './utils/platformApi';
 import {
   applyAiGeneratingCheckpoint,
   applyConfirmedAiCompletion,
@@ -414,6 +447,47 @@ export default function App() {
     source: AIMemoryItem['source'];
   } | null>(null);
   const [memoryActionNotice, setMemoryActionNotice] = useState<string | null>(null);
+  const [accountSecurity, setAccountSecurity] = useState<AccountSecuritySummary | null>(null);
+  const accountSecurityRef = useRef<AccountSecuritySummary | null>(null);
+  useEffect(() => {
+    accountSecurityRef.current = accountSecurity;
+  }, [accountSecurity]);
+  const [usageSummary, setUsageSummary] = useState<UsageSummaryPayload | null>(null);
+  const [usageLoading, setUsageLoading] = useState<boolean>(false);
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [unreadNotificationsCount, setUnreadNotificationsCount] = useState<number>(0);
+  const [notificationsLoading, setNotificationsLoading] = useState<boolean>(false);
+  const [deviceSessions, setDeviceSessions] = useState<UserSessionItem[]>([]);
+  const [projects, setProjects] = useState<ProjectWorkspace[]>([]);
+  const [activeProjectFilter, setActiveProjectFilter] = useState<string | null>(null);
+  const [isNotificationsOpen, setIsNotificationsOpen] = useState<boolean>(false);
+  const [isPlansOpen, setIsPlansOpen] = useState<boolean>(false);
+  const [isSupportOpen, setIsSupportOpen] = useState<boolean>(false);
+  const [supportDefaultCategory, setSupportDefaultCategory] = useState<SupportTicketCategory>('other');
+  const [supportDefaultSubject, setSupportDefaultSubject] = useState<string>('');
+  const [isTemporaryChat, setIsTemporaryChat] = useState<boolean>(() =>
+    Boolean(getStoredSettings().temporaryChatDefault)
+  );
+  const isTemporaryChatRef = useRef<boolean>(isTemporaryChat);
+  useEffect(() => {
+    isTemporaryChatRef.current = isTemporaryChat;
+  }, [isTemporaryChat]);
+  const [temporarySession, setTemporarySession] = useState<ChatSession>(() => ({
+    id: `temp-session-${Date.now()}`,
+    title: 'Temporary Chat',
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+    targetLanguage:
+      getStoredSettings().aiResponseLanguage || getStoredSettings().defaultTargetLanguage || 'en',
+    category: 'General',
+    isTemporary: true,
+    messages: [],
+  }));
+  const temporarySessionRef = useRef<ChatSession>(temporarySession);
+  useEffect(() => {
+    temporarySessionRef.current = temporarySession;
+  }, [temporarySession]);
+
   const lastNotifiedFallbackKeyRef = useRef<string | null>(null);
   const lastAnalyticsAuthUidRef = useRef<string | null>(null);
   const settingsRef = useRef<AppSettings>(settings);
@@ -444,6 +518,41 @@ export default function App() {
         Boolean(fbAuthUser?.emailVerified) ||
         Boolean(fbAuthUser?.providerData?.some((p) => p.providerId === 'google.com')))
   );
+
+  const refreshUsageSummary = async () => {
+    if (!isBrowserOnline || settingsRef.current.offlineModeForce) return;
+    setUsageLoading(true);
+    try {
+      const summary = await fetchUsageSummary();
+      if (summary) setUsageSummary(summary);
+    } finally {
+      setUsageLoading(false);
+    }
+  };
+
+  const refreshNotificationsList = async () => {
+    if (!isBrowserOnline || settingsRef.current.offlineModeForce) return;
+    setNotificationsLoading(true);
+    try {
+      const res = await fetchNotifications(40);
+      setNotifications(res.notifications);
+      setUnreadNotificationsCount(res.unreadCount);
+    } finally {
+      setNotificationsLoading(false);
+    }
+  };
+
+  const refreshDeviceSessions = async () => {
+    if (!isBrowserOnline || settingsRef.current.offlineModeForce) return;
+    const list = await fetchActiveSessions();
+    setDeviceSessions(list);
+  };
+
+  const openSupportModal = (category: SupportTicketCategory = 'other', subject = '') => {
+    setSupportDefaultCategory(category);
+    setSupportDefaultSubject(subject);
+    setIsSupportOpen(true);
+  };
 
   const hydrateVerifiedUserSession = (fbUser: FirebaseUser): Promise<void> => {
     if (hydratingSessionRef.current?.uid === fbUser.uid) {
@@ -1032,7 +1141,10 @@ export default function App() {
       fsProfileAny?.aiResponseLanguage ||
       typeof fsProfileAny?.autoDetectInputLanguage === 'boolean' ||
       typeof fsProfileAny?.translationEnabled === 'boolean' ||
-      fsProfileAny?.translationLanguage
+      fsProfileAny?.translationLanguage ||
+      typeof fsProfileAny?.dailyGoalMinutes === 'number' ||
+      typeof fsProfileAny?.temporaryChatDefault === 'boolean' ||
+      fsProfileAny?.notificationPreferences
     ) {
       setSettings((prev) => {
         const nextProvider = fsProfileAny.aiProvider
@@ -1071,11 +1183,23 @@ export default function App() {
           ...(typeof fsProfileAny.translationLanguage === 'string' && fsProfileAny.translationLanguage.trim()
             ? { translationLanguage: fsProfileAny.translationLanguage.trim() }
             : {}),
+          ...(typeof fsProfileAny.dailyGoalMinutes === 'number'
+            ? { dailyGoalMinutes: fsProfileAny.dailyGoalMinutes }
+            : {}),
+          ...(typeof fsProfileAny.temporaryChatDefault === 'boolean'
+            ? { temporaryChatDefault: fsProfileAny.temporaryChatDefault }
+            : {}),
+          ...(fsProfileAny.notificationPreferences && typeof fsProfileAny.notificationPreferences === 'object'
+            ? { notificationPreferences: { ...prev.notificationPreferences, ...fsProfileAny.notificationPreferences } }
+            : {}),
         };
         settingsRef.current = updated;
         saveStoredSettings(updated);
         return updated;
       });
+      if (typeof fsProfileAny?.temporaryChatDefault === 'boolean') {
+        setIsTemporaryChat(fsProfileAny.temporaryChatDefault);
+      }
     }
 
     // Hydrate Suggested Replies click analytics from Firestore so future AI suggestions adapt across sessions
@@ -1090,10 +1214,38 @@ export default function App() {
       })
       .catch(() => {});
 
-    try {
-      const sessionHeaders = await getAuthHeaders();
-      fetch(buildApiUrl('/api/auth/session'), { headers: sessionHeaders }).catch(() => {});
-    } catch {}
+    void Promise.allSettled([
+      fetchVerifiedSessionStatus().then((sessionRes) => {
+        if (activeFbUidRef.current !== fbUser.uid) return;
+        if (sessionRes.accountSecurity) {
+          accountSecurityRef.current = sessionRes.accountSecurity;
+          setAccountSecurity(sessionRes.accountSecurity);
+          setUser((prev) => {
+            if (prev.id !== fbUser.uid) return prev;
+            const nextUser: UserProfile = {
+              ...prev,
+              role: sessionRes.isOwnerAdmin ? 'admin' : 'user',
+              status: sessionRes.accountSecurity?.status || prev.status,
+              planTier: sessionRes.accountSecurity?.planTier || prev.planTier,
+              suspendedReason: sessionRes.accountSecurity?.suspendedReason ?? prev.suspendedReason,
+            };
+            userRef.current = nextUser;
+            saveStoredUser(nextUser);
+            return nextUser;
+          });
+        }
+      }),
+      sendDeviceSessionHeartbeat().then((hb) => {
+        if (activeFbUidRef.current !== fbUser.uid) return;
+        if (hb) void refreshDeviceSessions();
+      }),
+      refreshUsageSummary(),
+      refreshNotificationsList(),
+      listProjectsFromFirestore(fbUser.uid).then((projList) => {
+        if (activeFbUidRef.current !== fbUser.uid) return;
+        setProjects(projList);
+      }),
+    ]);
 
     try {
       const cloudSessions = await loadConversationsFromFirestore(fbUser.uid);
@@ -1783,6 +1935,9 @@ export default function App() {
     if (newSettings.memoryConsent && user.id) {
       saveUserLocalExtras(user.id, { memoryConsent: newSettings.memoryConsent });
     }
+    if (typeof newSettings.temporaryChatDefault === 'boolean') {
+      setIsTemporaryChat(newSettings.temporaryChatDefault);
+    }
     const shouldSyncProfile = Boolean(
       newSettings.colorTheme ||
         newSettings.theme ||
@@ -1793,7 +1948,10 @@ export default function App() {
         newSettings.aiResponseLanguage ||
         typeof newSettings.autoDetectInputLanguage === 'boolean' ||
         typeof newSettings.translationEnabled === 'boolean' ||
-        newSettings.translationLanguage
+        newSettings.translationLanguage ||
+        typeof newSettings.dailyGoalMinutes === 'number' ||
+        typeof newSettings.temporaryChatDefault === 'boolean' ||
+        newSettings.notificationPreferences
     );
     if (shouldSyncProfile && user.isLoggedIn) {
       const themeToSave =
@@ -1814,6 +1972,15 @@ export default function App() {
             ? { translationEnabled: newSettings.translationEnabled }
             : {}),
           ...(newSettings.translationLanguage ? { translationLanguage: newSettings.translationLanguage } : {}),
+          ...(typeof newSettings.dailyGoalMinutes === 'number'
+            ? { dailyGoalMinutes: newSettings.dailyGoalMinutes }
+            : {}),
+          ...(typeof newSettings.temporaryChatDefault === 'boolean'
+            ? { temporaryChatDefault: newSettings.temporaryChatDefault }
+            : {}),
+          ...(newSettings.notificationPreferences
+            ? { notificationPreferences: settingsRef.current.notificationPreferences }
+            : {}),
         } as any)
       ).catch(() => {});
     }
@@ -1833,6 +2000,9 @@ export default function App() {
       targetLanguage: settings.aiResponseLanguage || settings.defaultTargetLanguage || 'en',
       messages: [],
     };
+  const activeChatSession: ChatSession = isTemporaryChat
+    ? { ...temporarySession, isTemporary: true }
+    : currentSession;
 
   const [pomodoroState, setPomodoroState] = useState<PomodoroState>(() =>
     loadPomodoroState(getStoredUser().id)
@@ -2250,9 +2420,15 @@ export default function App() {
     isVoice?: boolean;
     targetLanguage: string;
     handledByVoiceView?: boolean;
+    overrideMessages?: ChatMessage[];
   }): Promise<{ reply: string; translation?: string } | void> => {
     if (!fbAuthUser || !fbAuthUser.emailVerified) {
       throw new Error('Authentication and email verification required.');
+    }
+    if ((accountSecurityRef.current?.status || userRef.current.status) === 'suspended') {
+      throw new Error(
+        'Your account is currently suspended. Use the Support & Appeals button in the banner or Settings to submit an appeal.'
+      );
     }
     if (isSendingRef.current) {
       throw new Error('A message is already in progress. Please wait a moment.');
@@ -2263,7 +2439,12 @@ export default function App() {
     const requestController = new AbortController();
     activeChatAbortRef.current = requestController;
 
-    const targetSessionId = currentSession.id;
+    const sessionIsTemporary = Boolean(isTemporaryChatRef.current);
+    const baseSession: ChatSession = sessionIsTemporary
+      ? { ...temporarySessionRef.current, isTemporary: true }
+      : currentSession;
+    const baseMessages = params.overrideMessages ?? baseSession.messages;
+    const targetSessionId = baseSession.id;
     const fallbackContent = params.imageData
       ? 'Shared a photograph for visual analysis'
       : params.attachmentName
@@ -2300,29 +2481,49 @@ export default function App() {
     let trackedUserMessage: ChatMessage = initialUserMessage;
     let trackedAiMessage: ChatMessage = initialAiMessage;
 
-    const messagesWithUser = [...currentSession.messages, trackedUserMessage];
+    const messagesWithUser = [...baseMessages, trackedUserMessage];
     const updatedMessagesWithPending = [...messagesWithUser, trackedAiMessage];
 
-    let sessionTitle = currentSession.title;
-    if (currentSession.messages.length <= 1 && (params.text || params.attachmentName)) {
+    let sessionTitle = baseSession.title;
+    if (!sessionIsTemporary && baseMessages.length <= 1 && (params.text || params.attachmentName)) {
       const basis = params.text || params.attachmentName || 'Conversation';
       sessionTitle = basis.slice(0, 36) + (basis.length > 36 ? '...' : '');
     }
 
     const updatedSession: ChatSession = {
-      ...currentSession,
+      ...baseSession,
       title: sessionTitle,
       updatedAt: Date.now(),
       messages: updatedMessagesWithPending,
     };
 
-    setSessions((prev) => {
-      const next = prev.map((s) => (s.id === targetSessionId ? updatedSession : s));
-      saveStoredSessions(next, user.id);
-      return next;
-    });
+    if (sessionIsTemporary) {
+      temporarySessionRef.current = updatedSession;
+      setTemporarySession(updatedSession);
+    } else {
+      setSessions((prev) => {
+        const next = prev.map((s) => (s.id === targetSessionId ? updatedSession : s));
+        saveStoredSessions(next, user.id);
+        return next;
+      });
+    }
 
     const replaceMessagePairInState = (nextUserMsg: ChatMessage, nextModelMsg: ChatMessage) => {
+      if (sessionIsTemporary) {
+        setTemporarySession((prev) => {
+          const nextTemp: ChatSession = {
+            ...prev,
+            title: sessionTitle,
+            updatedAt: Date.now(),
+            messages: prev.messages.map((m) =>
+              m.id === userMsgId ? nextUserMsg : m.id === modelMsgId ? nextModelMsg : m
+            ),
+          };
+          temporarySessionRef.current = nextTemp;
+          return nextTemp;
+        });
+        return;
+      }
       setSessions((prev) => {
         const nextSessions = prev.map((s) => {
           if (s.id !== targetSessionId) return s;
@@ -2340,26 +2541,27 @@ export default function App() {
       });
     };
 
-    // Persist BOTH user prompt and initial 'pending' AI record immediately to Firestore
-    const initialPersistPromise = user.isLoggedIn
-      ? saveConversationAndMessagesToFirestore(user.id, updatedSession)
-          .then((outcome) => {
-            trackedUserMessage = applyUserSyncOutcome(trackedUserMessage, outcome);
-            if (outcome.ok) {
-              void saveSingleMessageToFirestore(user.id, targetSessionId, trackedUserMessage).catch(
-                () => {}
-              );
-            }
-            replaceMessagePairInState(trackedUserMessage, trackedAiMessage);
-            return outcome;
-          })
-          .catch((e: any) => {
-            const outcome = { ok: false, error: e?.message || 'Initial Firestore sync failed' };
-            trackedUserMessage = applyUserSyncOutcome(trackedUserMessage, outcome);
-            replaceMessagePairInState(trackedUserMessage, trackedAiMessage);
-            return outcome;
-          })
-      : Promise.resolve({ ok: true, syncedMessagesCount: 2 });
+    // Persist BOTH user prompt and initial 'pending' AI record immediately to Firestore (skipped in Temporary Chat)
+    const initialPersistPromise =
+      user.isLoggedIn && !sessionIsTemporary
+        ? saveConversationAndMessagesToFirestore(user.id, updatedSession)
+            .then((outcome) => {
+              trackedUserMessage = applyUserSyncOutcome(trackedUserMessage, outcome);
+              if (outcome.ok) {
+                void saveSingleMessageToFirestore(user.id, targetSessionId, trackedUserMessage).catch(
+                  () => {}
+                );
+              }
+              replaceMessagePairInState(trackedUserMessage, trackedAiMessage);
+              return outcome;
+            })
+            .catch((e: any) => {
+              const outcome = { ok: false, error: e?.message || 'Initial Firestore sync failed' };
+              trackedUserMessage = applyUserSyncOutcome(trackedUserMessage, outcome);
+              replaceMessagePairInState(trackedUserMessage, trackedAiMessage);
+              return outcome;
+            })
+        : Promise.resolve({ ok: true, syncedMessagesCount: 2 });
 
     // Do not block forever on flaky networks, but await brief initial write so prompt + pending AI doc exist
     await Promise.race([
@@ -2518,7 +2720,8 @@ export default function App() {
       }
     }
 
-    const memoryContext =
+    const baseMemoryContext =
+      !sessionIsTemporary &&
       settingsRef.current.memoryConsent === 'agreed' &&
       settingsRef.current.aiMemoryEnabled !== false
         ? retrieveRelevantMemories({
@@ -2528,6 +2731,15 @@ export default function App() {
             maxItems: 6,
           }).formattedContext
         : [];
+    const assignedProject = baseSession.projectId
+      ? projects.find((p) => p.id === baseSession.projectId)
+      : undefined;
+    const memoryContext = assignedProject?.instructions?.trim()
+      ? [
+          `[Project Workspace "${assignedProject.name}" Instructions]: ${assignedProject.instructions.trim()}`,
+          ...baseMemoryContext,
+        ]
+      : baseMemoryContext;
 
     let modelUsed: string | undefined = activeRequestedModel;
     let actualProviderUsed: AIProviderId = activeProviderId;
@@ -2592,7 +2804,7 @@ export default function App() {
           isStreaming: true,
         });
         replaceMessagePairInState(trackedUserMessage, trackedAiMessage);
-        if (user.isLoggedIn) {
+        if (user.isLoggedIn && !sessionIsTemporary) {
           void saveSingleMessageToFirestore(user.id, targetSessionId, trackedAiMessage).catch(() => {});
         }
 
@@ -2660,23 +2872,35 @@ export default function App() {
             fallbackFromModel,
             isStreaming: true,
           });
-          setSessions((prev) => {
-            const nextSessions = prev.map((s) =>
-              s.id === targetSessionId
-                ? {
-                    ...s,
-                    messages: s.messages.map((m) => (m.id === modelMsgId ? trackedAiMessage : m)),
-                  }
-                : s
-            );
-            if (forceLocal || nowTs - lastLocalCheckpointAt >= 450) {
-              lastLocalCheckpointAt = nowTs;
-              saveStoredSessions(nextSessions, user.id);
-            }
-            return nextSessions;
-          });
+          if (sessionIsTemporary) {
+            setTemporarySession((prev) => {
+              const nextTemp = {
+                ...prev,
+                messages: prev.messages.map((m) => (m.id === modelMsgId ? trackedAiMessage : m)),
+              };
+              temporarySessionRef.current = nextTemp;
+              return nextTemp;
+            });
+          } else {
+            setSessions((prev) => {
+              const nextSessions = prev.map((s) =>
+                s.id === targetSessionId
+                  ? {
+                      ...s,
+                      messages: s.messages.map((m) => (m.id === modelMsgId ? trackedAiMessage : m)),
+                    }
+                  : s
+              );
+              if (forceLocal || nowTs - lastLocalCheckpointAt >= 450) {
+                lastLocalCheckpointAt = nowTs;
+                saveStoredSessions(nextSessions, user.id);
+              }
+              return nextSessions;
+            });
+          }
           if (
             user.isLoggedIn &&
+            !sessionIsTemporary &&
             reply.trim().length > 0 &&
             !checkpointInFlight &&
             (lastFirestoreCheckpointAt === 0 || nowTs - lastFirestoreCheckpointAt >= 1500)
@@ -2825,7 +3049,7 @@ export default function App() {
           isStreaming: false,
         });
         replaceMessagePairInState(trackedUserMessage, trackedAiMessage);
-        if (user.isLoggedIn) {
+        if (user.isLoggedIn && !sessionIsTemporary) {
           void saveSingleMessageToFirestore(user.id, targetSessionId, trackedAiMessage).catch(() => {});
         }
 
@@ -2996,7 +3220,7 @@ export default function App() {
       const effectiveStreakTz = resolveEffectiveStreakTimezone(currentActiveUser.timezone);
 
       let confirmedModelMessage: ChatMessage;
-      if (user.isLoggedIn) {
+      if (user.isLoggedIn && !sessionIsTemporary) {
         if (!isOnline) {
           confirmedModelMessage = applyConfirmedAiCompletion(candidateModelMessage, {
             ok: false,
@@ -3117,25 +3341,38 @@ export default function App() {
               .slice(0, 4);
             if (nextSuggestions.length === 0) return;
 
-            setSessions((prevSessions) => {
-              const nextSessions = prevSessions.map((s) => {
-                if (s.id !== targetSessionId) return s;
-                return {
-                  ...s,
-                  messages: s.messages.map((m) =>
+            if (sessionIsTemporary) {
+              setTemporarySession((prevTemp) => {
+                const nextTemp = {
+                  ...prevTemp,
+                  messages: prevTemp.messages.map((m) =>
                     m.id === modelMsgId ? { ...m, suggestedQuestions: nextSuggestions } : m
                   ),
                 };
+                temporarySessionRef.current = nextTemp;
+                return nextTemp;
               });
-              saveStoredSessions(nextSessions, user.id);
-              return nextSessions;
-            });
+            } else {
+              setSessions((prevSessions) => {
+                const nextSessions = prevSessions.map((s) => {
+                  if (s.id !== targetSessionId) return s;
+                  return {
+                    ...s,
+                    messages: s.messages.map((m) =>
+                      m.id === modelMsgId ? { ...m, suggestedQuestions: nextSuggestions } : m
+                    ),
+                  };
+                });
+                saveStoredSessions(nextSessions, user.id);
+                return nextSessions;
+              });
 
-            if (user.isLoggedIn) {
-              saveSingleMessageToFirestore(user.id, targetSessionId, {
-                ...confirmedModelMessage,
-                suggestedQuestions: nextSuggestions,
-              }).catch(() => {});
+              if (user.isLoggedIn) {
+                saveSingleMessageToFirestore(user.id, targetSessionId, {
+                  ...confirmedModelMessage,
+                  suggestedQuestions: nextSuggestions,
+                }).catch(() => {});
+              }
             }
           })
           .catch(() => {});
@@ -3293,6 +3530,7 @@ export default function App() {
         }, 20);
       }
       if (
+        !sessionIsTemporary &&
         !explicitCommandAlreadyHandled &&
         !explicitCmd &&
         params.text &&
@@ -3358,7 +3596,7 @@ export default function App() {
         trackedAiMessage = cancelledMsg;
         replaceMessagePairInState(trackedUserMessage, cancelledMsg);
 
-        if (user.isLoggedIn) {
+        if (user.isLoggedIn && !sessionIsTemporary) {
           const cancelledSession: ChatSession = {
             ...updatedSession,
             updatedAt: Date.now(),
@@ -3379,7 +3617,19 @@ export default function App() {
       }
 
       const errMsg = String(err?.message || 'Connection error');
+      const errStatus = Number(err?.status || 0);
       console.warn('Chat provider notice:', errMsg);
+      if (errStatus === 403 && /suspended/i.test(errMsg)) {
+        void fetchVerifiedSessionStatus().then((sessionRes) => {
+          if (sessionRes.accountSecurity) {
+            accountSecurityRef.current = sessionRes.accountSecurity;
+            setAccountSecurity(sessionRes.accountSecurity);
+          }
+        });
+      }
+      if (errStatus === 429) {
+        void refreshNotificationsList();
+      }
       const isNetworkFailure =
         (typeof navigator !== 'undefined' && !navigator.onLine) ||
         /failed to fetch|networkerror|load failed|network request failed/i.test(errMsg);
@@ -3434,7 +3684,7 @@ export default function App() {
         }
       }
 
-      if (user.isLoggedIn) {
+      if (user.isLoggedIn && !sessionIsTemporary) {
         const failedSession: ChatSession = {
           ...updatedSession,
           updatedAt: Date.now(),
@@ -3458,6 +3708,9 @@ export default function App() {
       stopRequestedRef.current = false;
       isSendingRef.current = false;
       setIsLoading(false);
+      if (isOnline && userRef.current.isLoggedIn) {
+        void refreshUsageSummary();
+      }
     }
   };
 
@@ -3652,6 +3905,18 @@ export default function App() {
     setMemories([]);
     setPendingMemoryProposal(null);
     setMemoryActionNotice(null);
+    accountSecurityRef.current = null;
+    setAccountSecurity(null);
+    setUsageSummary(null);
+    setNotifications([]);
+    setUnreadNotificationsCount(0);
+    setDeviceSessions([]);
+    setProjects([]);
+    setActiveProjectFilter(null);
+    setIsNotificationsOpen(false);
+    setIsPlansOpen(false);
+    setIsSupportOpen(false);
+    setIsTemporaryChat(false);
     try {
       sessionStorage.removeItem('aadesh_welcomed_uid');
       sessionStorage.removeItem('aadesh_login_glow_uid');
@@ -3684,8 +3949,223 @@ export default function App() {
     setActiveTab('chat');
   };
 
+  const handleToggleTemporaryChat = () => {
+    setIsTemporaryChat((prev) => {
+      const next = !prev;
+      if (next) {
+        const freshTemp: ChatSession = {
+          id: `temp-session-${Date.now()}`,
+          title: 'Temporary Chat',
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+          targetLanguage:
+            settingsRef.current.aiResponseLanguage || settingsRef.current.defaultTargetLanguage || 'en',
+          category: 'General',
+          isTemporary: true,
+          messages: [],
+        };
+        temporarySessionRef.current = freshTemp;
+        setTemporarySession(freshTemp);
+        setPendingMemoryProposal(null);
+      }
+      return next;
+    });
+  };
+
+  const handleCreateProject = async (input: {
+    name: string;
+    description?: string;
+    instructions?: string;
+    color?: string;
+  }) => {
+    const nowIso = new Date().toISOString();
+    const newProject: ProjectWorkspace = {
+      id: `proj-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      userId: user.id,
+      name: input.name.trim().slice(0, 120) || 'New Project',
+      ...(input.description?.trim() ? { description: input.description.trim().slice(0, 500) } : {}),
+      ...(input.instructions?.trim() ? { instructions: input.instructions.trim().slice(0, 2000) } : {}),
+      color: input.color || '#8b5cf6',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    setProjects((prev) => [newProject, ...prev]);
+    if (user.isLoggedIn) {
+      await saveProjectToFirestore(user.id, newProject);
+    }
+  };
+
+  const handleUpdateProject = async (project: ProjectWorkspace) => {
+    const updatedProj: ProjectWorkspace = {
+      ...project,
+      updatedAt: new Date().toISOString(),
+    };
+    setProjects((prev) => prev.map((p) => (p.id === project.id ? updatedProj : p)));
+    if (user.isLoggedIn) {
+      await saveProjectToFirestore(user.id, updatedProj);
+    }
+  };
+
+  const handleDeleteProject = async (projectId: string) => {
+    setProjects((prev) => prev.filter((p) => p.id !== projectId));
+    if (activeProjectFilter === projectId) setActiveProjectFilter(null);
+    const affectedSessions: ChatSession[] = [];
+    setSessions((prev) => {
+      const next = prev.map((s) => {
+        if (s.projectId !== projectId) return s;
+        const cleaned = { ...s, projectId: undefined, updatedAt: Date.now() };
+        affectedSessions.push(cleaned);
+        return cleaned;
+      });
+      saveStoredSessions(next, user.id);
+      return next;
+    });
+    if (user.isLoggedIn) {
+      await deleteProjectFromFirestore(user.id, projectId);
+      for (const s of affectedSessions) {
+        void saveConversationAndMessagesToFirestore(user.id, s).catch(() => {});
+      }
+    }
+  };
+
+  const handleAssignSessionProject = (sessionId: string, projectId: string | null) => {
+    const updated = sessions.map((s) =>
+      s.id === sessionId ? { ...s, projectId: projectId || undefined, updatedAt: Date.now() } : s
+    );
+    setSessions(updated);
+    saveStoredSessions(updated, user.id);
+    const target = updated.find((s) => s.id === sessionId);
+    if (target && user.isLoggedIn) {
+      saveConversationAndMessagesToFirestore(user.id, target).catch(() => {});
+    }
+  };
+
+  const handleStartProjectChat = (projectId: string) => {
+    hasUserPickedSessionRef.current = true;
+    setIsTemporaryChat(false);
+    setActiveProjectFilter(projectId);
+    setChatDraft(null);
+    setActiveTab('chat');
+    const proj = projects.find((p) => p.id === projectId);
+    const newSession: ChatSession = {
+      id: `session-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      title: proj ? `${proj.name} Chat` : `Project Conversation`,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      targetLanguage:
+        settingsRef.current.aiResponseLanguage || settingsRef.current.defaultTargetLanguage || 'en',
+      category: 'General',
+      projectId,
+      messages: [],
+    };
+    const updated = [newSession, ...sessions];
+    setSessions(updated);
+    setCurrentSessionId(newSession.id);
+    saveStoredSessions(updated, user.id);
+    if (user.isLoggedIn) {
+      saveConversationAndMessagesToFirestore(user.id, newSession).catch(() => {});
+    }
+  };
+
+  const handleEditUserMessageAndResend = async (messageId: string, newContent: string) => {
+    const trimmed = newContent.trim();
+    if (!trimmed) return;
+    const sessionIsTemp = Boolean(isTemporaryChatRef.current);
+    const targetSession = sessionIsTemp ? temporarySessionRef.current : currentSession;
+    const idx = targetSession.messages.findIndex((m) => m.id === messageId);
+    if (idx < 0) return;
+
+    const truncatedMessages = targetSession.messages.slice(0, idx);
+    if (sessionIsTemp) {
+      const updatedTemp: ChatSession = {
+        ...targetSession,
+        updatedAt: Date.now(),
+        messages: truncatedMessages,
+      };
+      temporarySessionRef.current = updatedTemp;
+      setTemporarySession(updatedTemp);
+    } else {
+      const updatedSessions = sessions.map((s) =>
+        s.id === targetSession.id ? { ...s, updatedAt: Date.now(), messages: truncatedMessages } : s
+      );
+      setSessions(updatedSessions);
+      saveStoredSessions(updatedSessions, user.id);
+      const savedTarget = updatedSessions.find((s) => s.id === targetSession.id);
+      if (savedTarget && user.isLoggedIn) {
+        void saveConversationAndMessagesToFirestore(user.id, savedTarget).catch(() => {});
+      }
+    }
+
+    await handleSendMessage({
+      text: trimmed,
+      targetLanguage:
+        targetSession.targetLanguage ||
+        settingsRef.current.aiResponseLanguage ||
+        settingsRef.current.defaultTargetLanguage ||
+        'en',
+      overrideMessages: truncatedMessages,
+    });
+  };
+
+  const handleExportServerAccountData = async () => {
+    const data = await fetchServerAccountExport();
+    if (!data) {
+      setMemoryActionNotice('Unable to fetch account export right now. Check your connection.');
+      return;
+    }
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `aadesh-ai-account-export-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
+  const handleDeleteAccount = async (
+    confirmText: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const res = await requestAccountDeletion(confirmText);
+    if (res.ok) {
+      try {
+        localStorage.clear();
+      } catch {}
+      await handleSignOut();
+    }
+    return { ok: res.ok, error: res.error };
+  };
+
+  const handleMarkNotificationRead = async (id: string) => {
+    setNotifications((prev) =>
+      prev.map((n) => (n.id === id ? { ...n, read: true } : n))
+    );
+    setUnreadNotificationsCount((prev) => {
+      const wasUnread = notifications.some((n) => n.id === id && !n.read);
+      return wasUnread ? Math.max(0, prev - 1) : prev;
+    });
+    await markNotificationRead(id);
+  };
+
+  const handleMarkAllNotificationsRead = async () => {
+    setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
+    setUnreadNotificationsCount(0);
+    await markAllNotificationsRead();
+  };
+
+  const handleDeleteNotification = async (id: string) => {
+    const wasUnread = notifications.some((n) => n.id === id && !n.read);
+    setNotifications((prev) => prev.filter((n) => n.id !== id));
+    if (wasUnread) {
+      setUnreadNotificationsCount((prev) => Math.max(0, prev - 1));
+    }
+    await deleteNotificationById(id);
+  };
+
   const handleNewSession = (initialCategory?: string) => {
     hasUserPickedSessionRef.current = true;
+    setIsTemporaryChat(false);
     setChatDraft(null);
     setActiveTab('chat');
     const cleanCategory =
@@ -3700,6 +4180,7 @@ export default function App() {
       targetLanguage:
         settingsRef.current.aiResponseLanguage || settingsRef.current.defaultTargetLanguage || 'en',
       category: cleanCategory,
+      ...(activeProjectFilter ? { projectId: activeProjectFilter } : {}),
       messages: [],
     };
     const updated = [newSession, ...sessions];
@@ -3765,6 +4246,16 @@ export default function App() {
   };
 
   const handleClearCurrentSession = () => {
+    if (isTemporaryChatRef.current) {
+      const freshTemp: ChatSession = {
+        ...temporarySessionRef.current,
+        updatedAt: Date.now(),
+        messages: [],
+      };
+      temporarySessionRef.current = freshTemp;
+      setTemporarySession(freshTemp);
+      return;
+    }
     const updated = sessions.map((s) => (s.id === currentSession.id ? { ...s, messages: [] } : s));
     setSessions(updated);
     saveStoredSessions(updated, user.id);
@@ -4110,6 +4601,9 @@ export default function App() {
       sentiment: 'positive',
     });
     setMetrics(getStoredMetrics());
+    if (isOnline && userRef.current.isLoggedIn) {
+      void refreshUsageSummary();
+    }
   };
 
   const handleRecordTranslationMetric = (_langA: string, langB: string, latencyMs: number) => {
@@ -4292,7 +4786,70 @@ export default function App() {
         }
         onCreateFocusSession={handleCreateFocusSession}
         onOpenStudyMode={() => setActiveTab('study')}
+        dailyGoalMinutes={settings.dailyGoalMinutes ?? 30}
+        unreadNotificationsCount={unreadNotificationsCount}
+        onOpenNotifications={() => {
+          setIsNotificationsOpen(true);
+          void refreshNotificationsList();
+        }}
+        usageSummary={usageSummary}
+        planTier={(accountSecurity?.planTier || user.planTier || usageSummary?.planTier || 'free') as PlanTier}
+        onOpenPlans={() => setIsPlansOpen(true)}
+        onOpenSupport={() => openSupportModal('other', '')}
       />
+
+      {/* Server-enforced Suspended Account Recovery Banner */}
+      {(accountSecurity?.status === 'suspended' || user.status === 'suspended') && (
+        <div
+          role="alert"
+          className="bg-rose-950/95 border-b border-rose-400/50 text-rose-100 px-4 py-3 z-30 shrink-0"
+        >
+          <div className="max-w-6xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <ShieldAlert className="w-5 h-5 text-rose-300 shrink-0 mt-0.5" />
+              <div className="min-w-0">
+                <div className="text-xs sm:text-sm font-black text-white">
+                  Account Suspended — AI Requests Disabled
+                </div>
+                <p className="text-[11px] sm:text-xs text-rose-200/90 mt-0.5">
+                  {accountSecurity?.suspendedReason ||
+                    user.suspendedReason ||
+                    'Your account access was restricted by the platform administrator. You can still review settings, export your data, or submit an appeal.'}
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => openSupportModal('account_appeal', 'Account suspension appeal')}
+                className="min-h-[34px] px-3 py-1.5 rounded-xl bg-rose-500 hover:bg-rose-400 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+              >
+                <LifeBuoy className="w-3.5 h-3.5" />
+                <span>Submit Appeal</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSettingsSection('settings');
+                  setActiveTab('settings');
+                }}
+                className="min-h-[34px] px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+              >
+                <SettingsIcon className="w-3.5 h-3.5" />
+                <span>Settings & Export</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleSignOut()}
+                className="min-h-[34px] px-3 py-1.5 rounded-xl bg-black/30 hover:bg-black/50 text-rose-100 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Sign Out</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Animated Welcome Back Greeting after ~5+ hours away */}
       <AnimatePresence>
@@ -4367,11 +4924,12 @@ export default function App() {
         <Suspense fallback={<ViewLoadingFallback />}>
         {activeTab === 'chat' && (
           <ChatView
-            currentSession={currentSession}
+            currentSession={activeChatSession}
             allSessions={sessions}
             sessionFolders={sessionFolders}
             onSelectSession={(id) => {
               hasUserPickedSessionRef.current = true;
+              setIsTemporaryChat(false);
               setCurrentSessionId(id);
             }}
             onNewSession={handleNewSession}
@@ -4421,6 +4979,17 @@ export default function App() {
             onDismissMemoryProposal={handleDismissMemoryProposal}
             memoryActionNotice={memoryActionNotice}
             onDismissMemoryNotice={() => setMemoryActionNotice(null)}
+            projects={projects}
+            activeProjectFilter={activeProjectFilter}
+            onSelectProjectFilter={setActiveProjectFilter}
+            onCreateProject={handleCreateProject}
+            onUpdateProject={handleUpdateProject}
+            onDeleteProject={handleDeleteProject}
+            onAssignSessionProject={handleAssignSessionProject}
+            onStartProjectChat={handleStartProjectChat}
+            isTemporaryChat={isTemporaryChat}
+            onToggleTemporaryChat={handleToggleTemporaryChat}
+            onEditUserMessageAndResend={handleEditUserMessageAndResend}
           />
         )}
 
@@ -4470,6 +5039,7 @@ export default function App() {
             onDeleteFocusSession={handleDeleteFocusSession}
             onBackToChat={() => setActiveTab('chat')}
             onOpenQuickStudyNotes={() => setActiveTab('more')}
+            dailyGoalMinutes={settings.dailyGoalMinutes ?? 30}
           />
         )}
 
@@ -4635,6 +5205,29 @@ export default function App() {
             onToggleMemoryApproved={handleTogglePowerMemory}
             onDeleteMemory={handleDeletePowerMemory}
             onClearAllMemories={handleClearAllPowerMemories}
+            usageSummary={usageSummary}
+            usageLoading={usageLoading}
+            onRefreshUsage={() => void refreshUsageSummary()}
+            onOpenPlans={() => setIsPlansOpen(true)}
+            onOpenSupport={() => openSupportModal('other', '')}
+            deviceSessions={deviceSessions}
+            onRefreshSessions={refreshDeviceSessions}
+            onRevokeSession={async (sid) => {
+              const ok = await revokeDeviceSession(sid);
+              if (ok) {
+                setDeviceSessions((prev) => prev.filter((s) => s.id !== sid));
+              }
+            }}
+            onRevokeOtherSessions={async () => {
+              await revokeOtherDeviceSessions();
+              await refreshDeviceSessions();
+            }}
+            onExportAccountData={handleExportServerAccountData}
+            onDeleteAccount={handleDeleteAccount}
+            dailyGoalMinutes={settings.dailyGoalMinutes ?? 30}
+            onUpdateDailyGoalMinutes={(minutes) =>
+              handleUpdateSettings({ dailyGoalMinutes: minutes })
+            }
           />
         )}
 
@@ -4785,6 +5378,59 @@ export default function App() {
           <InstallAppModal
             isOpen={isInstallModalOpen}
             onClose={() => setIsInstallModalOpen(false)}
+          />
+        </Suspense>
+      )}
+
+      {/* NOTIFICATION CENTER DRAWER */}
+      {isNotificationsOpen && (
+        <Suspense fallback={null}>
+          <NotificationDrawer
+            isOpen={isNotificationsOpen}
+            onClose={() => setIsNotificationsOpen(false)}
+            notifications={notifications}
+            loading={notificationsLoading}
+            onRefresh={() => void refreshNotificationsList()}
+            onMarkRead={(id) => void handleMarkNotificationRead(id)}
+            onMarkAllRead={() => void handleMarkAllNotificationsRead()}
+            onDelete={(id) => void handleDeleteNotification(id)}
+            onNavigateTab={(tab) => {
+              setIsNotificationsOpen(false);
+              if (tab === 'plans') {
+                setIsPlansOpen(true);
+              } else if (tab === 'support') {
+                openSupportModal('other', '');
+              } else if (tab === 'settings' || tab === 'chat' || tab === 'study' || tab === 'admin') {
+                setActiveTab(tab as AppTab);
+              }
+            }}
+          />
+        </Suspense>
+      )}
+
+      {/* SUBSCRIPTION PLANS & QUOTAS MODAL */}
+      {isPlansOpen && (
+        <Suspense fallback={null}>
+          <PricingUpgradeView
+            isOpen={isPlansOpen}
+            onClose={() => setIsPlansOpen(false)}
+            currentTier={(accountSecurity?.planTier || user.planTier || usageSummary?.planTier || 'free') as PlanTier}
+            onOpenSupport={() => {
+              setIsPlansOpen(false);
+              openSupportModal('billing', 'Plan inquiry');
+            }}
+          />
+        </Suspense>
+      )}
+
+      {/* SUPPORT & APPEALS CENTER MODAL */}
+      {isSupportOpen && (
+        <Suspense fallback={null}>
+          <SupportCenterModal
+            isOpen={isSupportOpen}
+            onClose={() => setIsSupportOpen(false)}
+            defaultCategory={supportDefaultCategory}
+            defaultSubject={supportDefaultSubject}
           />
         </Suspense>
       )}

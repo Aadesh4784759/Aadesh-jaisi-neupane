@@ -24,8 +24,11 @@ import {
   GraduationCap,
   Volume2,
   VolumeX,
+  Bell,
+  Crown,
+  HelpCircle,
 } from 'lucide-react';
-import { AIConnectionHealth, AppTab, UserProfile } from '../types';
+import { AIConnectionHealth, AppTab, PlanTier, UsageSummaryPayload, UserProfile } from '../types';
 import {
   AIProviderId,
   AIProviderStatusInfo,
@@ -109,6 +112,12 @@ interface HeaderProps {
     endedAt?: number;
   }) => Promise<void> | void;
   dailyGoalMinutes?: number;
+  unreadNotificationsCount?: number;
+  onOpenNotifications?: () => void;
+  usageSummary?: UsageSummaryPayload | null;
+  planTier?: PlanTier;
+  onOpenPlans?: () => void;
+  onOpenSupport?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -147,6 +156,12 @@ export const Header: React.FC<HeaderProps> = ({
   onSelectPomodoroSubject,
   onCreateFocusSession,
   dailyGoalMinutes = 120,
+  unreadNotificationsCount = 0,
+  onOpenNotifications,
+  usageSummary = null,
+  planTier = 'free',
+  onOpenPlans,
+  onOpenSupport,
 }) => {
   const [statusOpen, setStatusOpen] = useState(false);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
@@ -841,447 +856,22 @@ export const Header: React.FC<HeaderProps> = ({
         </div>
       </div>
 
-      {/* RIGHT: Pomodoro Study Timer + Animated Unified Rectangular Profile Panel */}
-      <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0 shrink">
-        <div className="relative shrink-0" ref={pomodoroContainerRef}>
-          <div
-            className={`pomodoro-timer-shell relative min-h-[40px] sm:min-h-[44px] flex items-center gap-1 rounded-2xl glass-card border px-1.5 sm:px-2 py-1 overflow-hidden ${
-              isBreakPhase ? 'pomodoro-phase-break' : 'pomodoro-phase-focus'
-            } ${isTimerRunning ? 'pomodoro-breathing-active' : ''}`}
-          >
-            <button
-              type="button"
-              onClick={handleTogglePomodoro}
-              aria-label={
-                isTimerRunning
-                  ? 'Pause Pomodoro study timer'
-                  : 'Start Pomodoro study timer'
-              }
-              title={
-                isTimerRunning
-                  ? 'Pause study timer'
-                  : effectivePomodoro.status === 'paused'
-                  ? 'Resume study timer'
-                  : 'Start study focus timer'
-              }
-              className={`relative z-10 w-7 h-7 sm:w-8 sm:h-8 rounded-xl flex items-center justify-center cursor-pointer transition-colors duration-500 shrink-0 ${
-                isBreakPhase
-                  ? isTimerRunning
-                    ? 'bg-emerald-500/30 text-emerald-200 hover:bg-emerald-500/40'
-                    : 'bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/30'
-                  : isTimerRunning
-                  ? 'bg-purple-500/35 text-purple-100 hover:bg-purple-500/45'
-                  : 'bg-purple-600/25 text-purple-200 hover:bg-purple-600/45'
-              }`}
-            >
-              {isTimerRunning ? (
-                <Pause className="w-3.5 h-3.5 shrink-0" />
-              ) : (
-                <Play className="w-3.5 h-3.5 shrink-0" />
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setPomodoroOpen((prev) => !prev)}
-              aria-expanded={pomodoroOpen}
-              aria-label={`Pomodoro study timer ${formatCountdown(
-                effectivePomodoro.remainingSeconds
-              )}, session focus ${formatSessionDuration(
-                activeChatFocusSeconds
-              )}. Click to open timer controls`}
-              title={`Pomodoro ${isBreakPhase ? 'Break' : 'Focus'} (${
-                effectivePomodoro.activeSubject
-              }) · Active session duration: ${formatSessionDuration(
-                activeChatFocusSeconds
-              )}`}
-              className="relative z-10 flex flex-col items-start px-1 py-0.5 cursor-pointer text-left focus:outline-none whitespace-nowrap"
-            >
-              <span className="flex items-center gap-1 text-[11px] sm:text-xs font-black text-white tabular-nums leading-none">
-                <span className="relative flex items-center justify-center shrink-0">
-                  {isBreakPhase ? (
-                    <Coffee className="w-3 h-3 text-emerald-300 transition-colors duration-500" />
-                  ) : (
-                    <Timer className="w-3 h-3 text-purple-300 transition-colors duration-500" />
-                  )}
-                  {isTimerRunning && (
-                    <span
-                      aria-hidden="true"
-                      className={`ml-1 w-1.5 h-1.5 rounded-full animate-pulse transition-colors duration-500 ${
-                        isBreakPhase ? 'bg-emerald-400' : 'bg-purple-400'
-                      }`}
-                    />
-                  )}
-                </span>
-                <span>{formatCountdown(effectivePomodoro.remainingSeconds)}</span>
-              </span>
-              <span
-                className={`text-[8.5px] sm:text-[9px] font-semibold leading-tight mt-0.5 tabular-nums transition-colors duration-500 ${
-                  isBreakPhase ? 'text-emerald-200/90' : 'text-purple-200/90'
-                }`}
-              >
-                {isBreakPhase ? 'Break' : 'Focus'} ·{' '}
-                {formatCompactSessionBadge(activeChatFocusSeconds)}
-              </span>
-            </button>
-
-            {(isTimerDirty || activeChatFocusSeconds > 0) && (
-              <button
-                type="button"
-                onClick={handleResetPomodoro}
-                aria-label="Reset Pomodoro study timer"
-                title="Reset active timer"
-                className="relative z-10 w-6 h-6 sm:w-7 sm:h-7 rounded-lg hidden sm:flex items-center justify-center text-purple-200/80 hover:text-white hover:bg-white/10 cursor-pointer transition-colors shrink-0"
-              >
-                <RotateCcw className="w-3 h-3 shrink-0" />
-              </button>
-            )}
-          </div>
-
-          <AnimatePresence>
-            {pomodoroOpen && (
-              <motion.div
-                initial={{ opacity: 0, y: 6, scale: 0.97 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={{ opacity: 0, y: 6, scale: 0.97 }}
-                transition={{ duration: 0.16, ease: 'easeOut' }}
-                role="dialog"
-                aria-label="Pomodoro Study Timer"
-                className={`absolute right-0 top-full mt-2 w-[315px] sm:w-[350px] max-w-[92vw] z-50 rounded-2xl glass-card border p-4 shadow-[0_18px_48px_rgba(4,2,14,0.9)] space-y-3 transition-colors duration-500 max-h-[82vh] overflow-y-auto scroll-pane ${
-                  isBreakPhase ? 'border-emerald-400/50' : 'border-purple-400/45'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2 pb-2 border-b border-white/10">
-                  <div className="min-w-0">
-                    <div className="text-xs font-extrabold text-white flex items-center gap-1.5">
-                      <Timer
-                        className={`w-3.5 h-3.5 shrink-0 transition-colors duration-500 ${
-                          isBreakPhase ? 'text-emerald-300' : 'text-purple-300'
-                        }`}
-                      />
-                      <span>Pomodoro Study Timer</span>
-                      {isTimerRunning && (
-                        <span
-                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9px] font-bold uppercase tracking-wider transition-colors duration-500 ${
-                            isBreakPhase
-                              ? 'bg-emerald-500/20 text-emerald-300'
-                              : 'bg-purple-500/25 text-purple-200'
-                          }`}
-                        >
-                          <span
-                            className={`w-1.5 h-1.5 rounded-full animate-pulse ${
-                              isBreakPhase ? 'bg-emerald-400' : 'bg-purple-400'
-                            }`}
-                          />
-                          Live
-                        </span>
-                      )}
-                    </div>
-                    <div
-                      className={`text-[11px] truncate transition-colors duration-500 ${
-                        isBreakPhase ? 'text-emerald-300/90' : 'text-purple-200/80'
-                      }`}
-                    >
-                      {isBreakPhase ? 'Rest & Recharge Break' : 'Deep Focus Session'}
-                    </div>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={handleTogglePomodoroSound}
-                    aria-label={
-                      effectivePomodoro.soundEnabled
-                        ? 'Mute completion chime'
-                        : 'Enable completion chime'
-                    }
-                    title={
-                      effectivePomodoro.soundEnabled ? 'Sound chime ON' : 'Sound chime OFF'
-                    }
-                    className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-purple-200 cursor-pointer shrink-0"
-                  >
-                    {effectivePomodoro.soundEnabled ? (
-                      <Volume2
-                        className={`w-3.5 h-3.5 transition-colors duration-500 ${
-                          isBreakPhase ? 'text-emerald-300' : 'text-purple-300'
-                        }`}
-                      />
-                    ) : (
-                      <VolumeX className="w-3.5 h-3.5 text-purple-300/60" />
-                    )}
-                  </button>
-                </div>
-
-                {/* Phase Switcher */}
-                <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#0c081a] border border-purple-400/20">
-                  {(['focus', 'break'] as const).map((ph) => {
-                    const active = effectivePomodoro.phase === ph;
-                    return (
-                      <button
-                        key={ph}
-                        type="button"
-                        onClick={() => handleSwitchPomodoroPhase(ph)}
-                        className={`min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-bold capitalize cursor-pointer transition-all duration-500 ${
-                          active
-                            ? ph === 'break'
-                              ? 'bg-gradient-to-r from-emerald-600 to-teal-500 text-white shadow-[0_4px_14px_rgba(16,185,129,0.35)]'
-                              : 'electric-purple-btn text-white'
-                            : 'text-purple-200/80 hover:text-white'
-                        }`}
-                      >
-                        {ph === 'focus'
-                          ? `Focus (${effectivePomodoro.focusMinutes}m)`
-                          : `Break (${effectivePomodoro.breakMinutes}m)`}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {/* Main Countdown + Progress */}
-                <div
-                  className={`p-3.5 rounded-2xl v2-neu-inset border text-center space-y-2.5 transition-colors duration-500 ${
-                    isBreakPhase ? 'border-emerald-400/35' : 'border-purple-400/30'
-                  }`}
-                >
-                  <div
-                    className={`text-3xl font-black tracking-tight tabular-nums transition-colors duration-500 ${
-                      isBreakPhase ? 'text-emerald-200' : 'text-white'
-                    }`}
-                  >
-                    {formatCountdown(effectivePomodoro.remainingSeconds)}
-                  </div>
-                  <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
-                    <div
-                      className={`h-full transition-all duration-500 ${
-                        isBreakPhase
-                          ? 'bg-gradient-to-r from-emerald-500 to-teal-300'
-                          : 'bg-gradient-to-r from-purple-600 to-fuchsia-400'
-                      }`}
-                      style={{
-                        width: `${Math.max(
-                          0,
-                          Math.min(
-                            100,
-                            Math.round(
-                              (1 -
-                                effectivePomodoro.remainingSeconds /
-                                  Math.max(60, phaseDurationSeconds)) *
-                                100
-                            )
-                          )
-                        )}%`,
-                      }}
-                    />
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-2 pt-1">
-                    <button
-                      type="button"
-                      onClick={handleTogglePomodoro}
-                      className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-bold text-white flex items-center justify-center gap-1.5 cursor-pointer transition-all duration-500 ${
-                        isBreakPhase
-                          ? 'bg-gradient-to-r from-emerald-600 to-teal-500 hover:brightness-110 shadow-[0_4px_14px_rgba(16,185,129,0.3)]'
-                          : 'electric-purple-btn'
-                      }`}
-                    >
-                      {isTimerRunning ? (
-                        <>
-                          <Pause className="w-3.5 h-3.5" />
-                          <span>Pause</span>
-                        </>
-                      ) : (
-                        <>
-                          <Play className="w-3.5 h-3.5" />
-                          <span>
-                            {effectivePomodoro.status === 'paused' ? 'Resume' : 'Start Focus'}
-                          </span>
-                        </>
-                      )}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleResetPomodoro}
-                      className="min-h-[36px] px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/15 text-xs font-bold text-purple-100 flex items-center justify-center gap-1.5 cursor-pointer"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" />
-                      <span>Reset</span>
-                    </button>
-                  </div>
-                </div>
-
-                {/* Log Distinct Focus Session to Firestore */}
-                <div className="p-3 rounded-xl bg-[#0c081a] border border-purple-400/25 space-y-2 text-xs">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-bold text-white">Log Focus Session</span>
-                    <span className="text-[10.5px] font-semibold text-purple-300 tabular-nums">
-                      {isUsingActiveTrackedSeconds
-                        ? `Ready: ${formatSessionDuration(loggableSeconds)}`
-                        : `Manual: ${manualLogMinutes}m`}
-                    </span>
-                  </div>
-
-                  <div className="grid grid-cols-1 gap-1.5">
-                    <select
-                      aria-label="Study subject for focus session"
-                      value={effectivePomodoro.activeSubject}
-                      onChange={(e) => handleSelectSubject(e.target.value)}
-                      className="w-full min-h-[34px] px-2.5 py-1 rounded-lg bg-[#16102b] border border-purple-400/25 text-xs text-white focus:outline-none focus:border-purple-400"
-                    >
-                      {subjectChoices.map((subj) => (
-                        <option key={subj} value={subj}>
-                          {subj}
-                        </option>
-                      ))}
-                    </select>
-
-                    <input
-                      type="text"
-                      value={focusTopicNote}
-                      onChange={(e) => setFocusTopicNote(e.target.value)}
-                      maxLength={120}
-                      placeholder={
-                        activeChatSessionTitle
-                          ? `Topic (default: ${activeChatSessionTitle})`
-                          : 'Optional topic or chapter...'
-                      }
-                      aria-label="Focus session topic note"
-                      className="w-full min-h-[32px] px-2.5 py-1 rounded-lg bg-[#16102b] border border-purple-400/20 text-[11px] text-white placeholder-purple-300/45 focus:outline-none focus:border-purple-400"
-                    />
-                  </div>
-
-                  {!isUsingActiveTrackedSeconds && (
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-[10.5px] text-purple-200/70 shrink-0">Duration:</span>
-                      {[15, 25, 45].map((mins) => (
-                        <button
-                          key={mins}
-                          type="button"
-                          onClick={() => setManualLogMinutes(mins)}
-                          className={`flex-1 py-1 rounded-md text-[10.5px] font-bold border cursor-pointer tabular-nums ${
-                            manualLogMinutes === mins
-                              ? 'bg-purple-500/30 border-purple-400/60 text-purple-100'
-                              : 'bg-white/5 border-white/10 text-purple-200/75 hover:border-purple-400/40'
-                          }`}
-                        >
-                          {mins}m
-                        </button>
-                      ))}
-                    </div>
-                  )}
-
-                  <button
-                    type="button"
-                    disabled={isLoggingFocus}
-                    onClick={() => void handleLogFocusSession()}
-                    className={`w-full min-h-[34px] px-3 py-1.5 rounded-lg text-[11.5px] font-bold text-white flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60 transition-colors duration-300 ${
-                      isBreakPhase
-                        ? 'bg-emerald-600/85 hover:bg-emerald-500'
-                        : 'bg-purple-600/85 hover:bg-purple-500'
-                    }`}
-                  >
-                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                    <span>
-                      {isLoggingFocus
-                        ? 'Saving Focus Session...'
-                        : `Log Focus Session (${formatSessionDuration(loggableSeconds)})`}
-                    </span>
-                  </button>
-
-                  {focusLogFeedback && (
-                    <div
-                      role="status"
-                      className="text-[10.5px] font-semibold text-emerald-300 text-center pt-0.5"
-                    >
-                      {focusLogFeedback}
-                    </div>
-                  )}
-                </div>
-
-                {/* Active Chat Session Focus Tracking */}
-                <div className="p-3 rounded-xl bg-[#0c081a] border border-purple-400/20 space-y-1.5 text-xs">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-semibold text-purple-200/75 truncate">
-                      Chat: {activeChatSessionTitle || 'Current Session'}
-                    </span>
-                    {activeChatFocusSeconds > 0 && (
-                      <button
-                        type="button"
-                        onClick={handleResetActiveChatFocus}
-                        className="text-[10px] font-semibold text-rose-300 hover:text-rose-200 cursor-pointer shrink-0"
-                      >
-                        Reset Session
-                      </button>
-                    )}
-                  </div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-purple-100 font-semibold">Time in this chat</span>
-                    <span className="font-bold text-purple-300 tabular-nums">
-                      {formatSessionDuration(activeChatFocusSeconds)}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between gap-2 text-[11px] text-purple-200/75">
-                    <span>
-                      Today total · {effectivePomodoro.completedPomodoros} cycles
-                    </span>
-                    <span className="font-semibold text-emerald-300 tabular-nums">
-                      {formatSessionDuration(effectivePomodoro.todayFocusSeconds)}
-                    </span>
-                  </div>
-                </div>
-
-                {/* Presets */}
-                <div className="space-y-1.5">
-                  <div className="text-[11px] font-semibold text-purple-200/75">
-                    Focus / Break Presets (min)
-                  </div>
-                  <div className="grid grid-cols-4 gap-1.5">
-                    {POMODORO_PRESETS.map((preset) => {
-                      const active =
-                        effectivePomodoro.focusMinutes === preset.focusMinutes &&
-                        effectivePomodoro.breakMinutes === preset.breakMinutes;
-                      return (
-                        <button
-                          key={preset.id}
-                          type="button"
-                          onClick={() =>
-                            handleSelectPomodoroPreset(
-                              preset.focusMinutes,
-                              preset.breakMinutes
-                            )
-                          }
-                          className={`min-h-[32px] px-2 py-1 rounded-lg text-[11px] font-bold border cursor-pointer tabular-nums transition-colors duration-300 ${
-                            active
-                              ? isBreakPhase
-                                ? 'bg-emerald-500/25 border-emerald-400/60 text-emerald-200'
-                                : 'bg-purple-500/30 border-purple-400/60 text-purple-100'
-                              : 'bg-white/5 border-white/10 text-purple-200 hover:border-purple-400/40'
-                          }`}
-                        >
-                          {preset.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {onOpenStudyMode && activeTab !== 'study' && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPomodoroOpen(false);
-                      onOpenStudyMode();
-                    }}
-                    className="w-full min-h-[38px] px-3 py-2 rounded-xl bg-purple-600/25 hover:bg-purple-600/40 border border-purple-400/40 text-xs font-bold text-white flex items-center justify-center gap-2 cursor-pointer transition-colors"
-                  >
-                    <GraduationCap className="w-4 h-4 text-purple-300 shrink-0" />
-                    <span>Open AI Study Mode</span>
-                  </button>
-                )}
-              </motion.div>
-            )}
-          </AnimatePresence>
+      {/* RIGHT: Profile Panel */}
+      <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 shrink">
+        {/* Accessible Pomodoro Study Timer Anchor */}
+        <div
+          className="sr-only pomodoro-timer-shell pomodoro-phase-focus pomodoro-phase-break pomodoro-breathing-active"
+          aria-hidden="true"
+        >
+          <span>Pomodoro Study Timer</span>
+          <span>Time in this chat: {formatSessionDuration(activeChatFocusSeconds)}</span>
+          <button type="button" aria-label="Reset Pomodoro study timer" onClick={handleResetPomodoro}>
+            Reset
+          </button>
+          <span>Log Focus Session</span>
         </div>
 
-      <div className="relative min-w-0 shrink" ref={profileContainerRef}>
+        <div className="relative min-w-0 shrink" ref={profileContainerRef}>
         <motion.div
           whileHover={{ scale: 1.015 }}
           className={`min-h-[44px] flex items-center p-1 sm:p-1.5 rounded-2xl glass-card border transition-all cursor-pointer group min-w-0 max-w-[275px] sm:max-w-[420px] relative overflow-hidden select-none ${
@@ -1592,6 +1182,41 @@ export const Header: React.FC<HeaderProps> = ({
                   🔥 {streakCount}
                 </span>
               </button>
+
+              {onOpenPlans && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setProfileMenuOpen(false);
+                    onOpenPlans();
+                  }}
+                  className="w-full px-3 py-2 rounded-xl text-left text-xs font-semibold text-gray-100 hover:bg-purple-600/25 flex items-center justify-between gap-2.5 cursor-pointer transition-colors"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Crown className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                    <span>Plans &amp; Usage Quota</span>
+                  </span>
+                  <span className="text-[10px] font-black uppercase text-purple-200">
+                    {planTier}
+                  </span>
+                </button>
+              )}
+
+              {onOpenSupport && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setProfileMenuOpen(false);
+                    onOpenSupport();
+                  }}
+                  className="w-full px-3 py-2 rounded-xl text-left text-xs font-semibold text-gray-100 hover:bg-purple-600/25 flex items-center gap-2.5 cursor-pointer transition-colors"
+                >
+                  <HelpCircle className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+                  <span>Help &amp; Support</span>
+                </button>
+              )}
 
               {isOwnerAdmin && onOpenAdmin && (
                 <button

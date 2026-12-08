@@ -2640,6 +2640,13 @@ export const OwnerControlPanel: React.FC<OwnerControlPanelProps> = ({
             <option value="streak_update">Streak Updates</option>
             <option value="status_change">Status Changes</option>
             <option value="conversation_inspect">Conversation Inspections</option>
+            <option value="plan_override">Plan Overrides</option>
+            <option value="quota_bonus">Quota Bonus Grants</option>
+            <option value="quota_reset">Quota Resets</option>
+            <option value="feature_flag_update">Feature Flags</option>
+            <option value="provider_config_update">Provider Configs</option>
+            <option value="support_reply">Support Replies</option>
+            <option value="broadcast_notification">Broadcasts</option>
           </select>
           <button
             type="button"

@@ -6,7 +6,14 @@ export type OwnerAuditAction =
   | 'streak_update'
   | 'status_change'
   | 'conversation_inspect'
-  | 'country_timezone_update';
+  | 'country_timezone_update'
+  | 'plan_override'
+  | 'quota_bonus'
+  | 'quota_reset'
+  | 'feature_flag_update'
+  | 'provider_config_update'
+  | 'support_reply'
+  | 'broadcast_notification';
 
 export interface OwnerManagedUser {
   uid: string;
@@ -27,6 +34,8 @@ export interface OwnerManagedUser {
   status: 'active' | 'suspended';
   disabled: boolean;
   role: 'user' | 'admin';
+  planTier?: 'free' | 'pro' | 'enterprise';
+  bonusCredits?: number;
   provider: string;
   preferredLanguage: string;
   aiProvider: AIProviderId;

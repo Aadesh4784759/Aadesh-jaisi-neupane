@@ -19,8 +19,8 @@
     <meta property="og:site_name" content="Aadesh AI Global" />
     <meta property="og:image" content="https://aadesh-ai-global.web.app/og-image.jpg" />
     <meta property="og:image:type" content="image/jpeg" />
-    <meta property="og:image:width" content="1376" />
-    <meta property="og:image:height" content="768" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
     <meta property="og:image:alt" content="Aadesh AI Global — AI Assistant for Students" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content="AI Assistant for Students | Aadesh AI Global" />
@@ -33,22 +33,34 @@
     <meta name="theme-color" content="#8b5cf6" />
     <link rel="manifest" href="/manifest.json" />
     <link rel="icon" href="/favicon.ico" sizes="any" />
+    <link rel="icon" type="image/png" sizes="96x96" href="/favicon.png" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/favicon-192x192.png" />
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <script type="application/ld+json">
       {
         "@context": "https://schema.org",
         "@type": "WebPage",
+        "@id": "https://aadesh-ai-global.web.app/ai-assistant-for-students#webpage",
         "name": "AI Assistant for Students | Aadesh AI Global",
         "url": "https://aadesh-ai-global.web.app/ai-assistant-for-students",
         "description": "Explore Aadesh AI Global, a multilingual AI assistant for students. Get help understanding topics, asking questions, studying, and translating text.",
         "inLanguage": ["en", "ne", "hi", "bn", "ur", "ar", "zh", "ja", "ko", "fr", "es", "de", "pt", "it", "ru", "vi", "tr", "sw", "tl"],
         "isPartOf": {
           "@type": "WebSite",
+          "@id": "https://aadesh-ai-global.web.app/#website",
+          "name": "Aadesh AI Global",
+          "url": "https://aadesh-ai-global.web.app/"
+        },
+        "publisher": {
+          "@type": "Organization",
+          "@id": "https://aadesh-ai-global.web.app/#organization",
           "name": "Aadesh AI Global",
           "url": "https://aadesh-ai-global.web.app/"
         },
         "creator": {
           "@type": "Person",
+          "@id": "https://aadesh-ai-global.web.app/#creator",
           "name": "Aadesh Jaisi"
         }
       }
@@ -145,10 +157,11 @@
           class="flex items-center gap-2.5 text-white font-extrabold tracking-tight text-sm sm:text-base whitespace-nowrap focus-visible:outline focus-visible:outline-2 focus-visible:outline-purple-400 rounded-lg"
         >
           <img
-            src="/icon.svg"
-            alt="Aadesh AI Global logo"
+            src="/favicon-192x192.png"
+            alt="Aadesh AI Global official emblem"
             width="28"
             height="28"
+            decoding="async"
             class="w-7 h-7 rounded-lg shrink-0"
           />
           <span>Aadesh <span class="text-purple-300">AI Global</span></span>
@@ -166,6 +179,9 @@
           </a>
           <a href="#faq" class="whitespace-nowrap hover:text-white transition-colors">
             FAQ
+          </a>
+          <a href="/about" class="whitespace-nowrap hover:text-white transition-colors">
+            About
           </a>
           <a href="/" class="whitespace-nowrap hover:text-white transition-colors">
             Home
@@ -185,6 +201,7 @@
         <a href="#why-use" class="whitespace-nowrap hover:text-white">Why Use It</a>
         <a href="#who-can-use" class="whitespace-nowrap hover:text-white">Who Can Use It</a>
         <a href="#faq" class="whitespace-nowrap hover:text-white">FAQ</a>
+        <a href="/about" class="whitespace-nowrap hover:text-white">About</a>
         <a href="/" class="whitespace-nowrap hover:text-white">Home</a>
       </nav>
     </header>
@@ -537,6 +554,7 @@
         </div>
         <nav aria-label="Footer links" class="flex flex-wrap items-center gap-x-5 gap-y-2 text-purple-300 font-semibold">
           <a href="/" class="hover:text-white underline-offset-4 hover:underline">Home</a>
+          <a href="/about" class="hover:text-white underline-offset-4 hover:underline">About</a>
           <a href="/#ai-assistant-students" class="hover:text-white underline-offset-4 hover:underline">Student Tools</a>
           <a href="/#nepali-ai-assistant" class="hover:text-white underline-offset-4 hover:underline">Nepali AI</a>
           <a href="/#ai-translation-assistant" class="hover:text-white underline-offset-4 hover:underline">Translation</a>

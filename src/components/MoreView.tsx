@@ -992,27 +992,67 @@ export const MoreView: React.FC<MoreViewProps> = ({
 
           {selectedTool === 'about-v2' && (
             <div className="v2-neu-card rounded-3xl p-5 sm:p-6 border border-indigo-400/30 space-y-5">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-white/10 pb-4">
-                <div className="space-y-1">
-                  <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-sky-500/20 border border-sky-400/35 text-[11px] font-bold text-sky-200">
-                    <Sparkles className="w-3.5 h-3.5" />
-                    <span>Aadesh AI</span>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-white/10 pb-4">
+                <div className="flex items-center gap-3.5">
+                  <img
+                    src="/logo-512.png"
+                    alt="Aadesh AI Global official emblem"
+                    width="56"
+                    height="56"
+                    decoding="async"
+                    className="w-14 h-14 rounded-2xl border border-purple-400/35 object-cover shrink-0"
+                  />
+                  <div className="space-y-1">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-sky-300">
+                      Aadesh AI Global · One AI. Endless Possibilities.
+                    </p>
+                    <h2 className="text-xl font-black text-white">Multilingual AI Assistant</h2>
+                    <p className="text-xs text-purple-200/75">
+                      Created by Aadesh Jaisi · Official Site:{' '}
+                      <a
+                        href="https://aadesh-ai-global.web.app/"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-purple-200 underline underline-offset-4 hover:text-white"
+                      >
+                        https://aadesh-ai-global.web.app/
+                      </a>
+                    </p>
                   </div>
-                  <h2 className="text-xl font-black text-white">Multimodal Global Intelligence</h2>
-                  <p className="text-xs text-purple-200/75">
-                    Created by Aadesh Jaisi · Powered by Google Gemini &amp; Firebase
-                  </p>
                 </div>
 
                 <button
                   type="button"
                   onClick={() => setIsTermsOpen(true)}
-                  className="electric-purple-btn min-h-[40px] px-4 py-2 rounded-xl text-xs font-bold text-white flex items-center gap-2 cursor-pointer self-start sm:self-center"
+                  className="electric-purple-btn min-h-[40px] px-4 py-2 rounded-xl text-xs font-bold text-white flex items-center gap-2 cursor-pointer self-start sm:self-center shrink-0"
                 >
                   <ShieldCheck className="w-4 h-4" />
                   <span>Terms &amp; Privacy</span>
                   <ExternalLink className="w-3.5 h-3.5" />
                 </button>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs text-purple-100/85 leading-relaxed">
+                <div className="p-4 rounded-2xl v2-neu-inset border border-white/10 space-y-1.5">
+                  <div className="font-bold text-white text-sm">What is Aadesh AI Global?</div>
+                  <p>
+                    Built by Aadesh Jaisi for students and everyday users worldwide, Aadesh AI Global brings AI chat, Study Mode, two-way live translation, document analysis, voice chat, and Image Studio together across 19 supported languages including Nepali (नेपाली).
+                  </p>
+                </div>
+                <div className="p-4 rounded-2xl v2-neu-inset border border-white/10 space-y-1.5">
+                  <div className="font-bold text-white text-sm">Mission &amp; Principles</div>
+                  <p>
+                    Deliver helpful, transparent multilingual AI tools backed by verified authentication and fair-use safeguards, supporting independent learning without replacing teachers or textbooks.
+                  </p>
+                  <div className="flex flex-wrap gap-3 pt-1 font-semibold">
+                    <a href="/about" target="_blank" rel="noopener noreferrer" className="text-purple-300 hover:text-white underline underline-offset-4">
+                      Public About Page
+                    </a>
+                    <a href="/ai-assistant-for-students" target="_blank" rel="noopener noreferrer" className="text-purple-300 hover:text-white underline underline-offset-4">
+                      Students Guide
+                    </a>
+                  </div>
+                </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
@@ -1036,9 +1076,9 @@ export const MoreView: React.FC<MoreViewProps> = ({
                   </div>
                 </div>
                 <div className="p-4 rounded-2xl v2-neu-inset border border-white/10 space-y-1">
-                  <div className="text-purple-300/75">Primary Workspace</div>
+                  <div className="text-purple-300/75">Supported Languages</div>
                   <div className="text-sm font-black text-white">
-                    6 Core Tabs + Smart Permissions
+                    19 Languages (incl. Nepali)
                   </div>
                 </div>
               </div>

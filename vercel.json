@@ -11,8 +11,28 @@
   },
   "redirects": [
     {
+      "source": "/about-us",
+      "destination": "/about",
+      "permanent": true
+    },
+    {
+      "source": "/about-us/",
+      "destination": "/about",
+      "permanent": true
+    },
+    {
       "source": "/ai-assistant-for-students/",
       "destination": "/ai-assistant-for-students",
+      "permanent": true
+    },
+    {
+      "source": "/about/",
+      "destination": "/about",
+      "permanent": true
+    },
+    {
+      "source": "/seo-preview/",
+      "destination": "/seo-preview",
       "permanent": true
     }
   ],
@@ -30,7 +50,15 @@
       "destination": "/ai-assistant-for-students.html"
     },
     {
-      "source": "/((?!api(?:/|$)|assets/|ai-assistant-for-students|icon\\.svg|favicon\\.ico|manifest\\.json|sw\\.js).*)",
+      "source": "/about",
+      "destination": "/about.html"
+    },
+    {
+      "source": "/seo-preview",
+      "destination": "/seo-preview.html"
+    },
+    {
+      "source": "/((?!api(?:/|$)|assets/|ai-assistant-for-students|about|seo-preview|icon\\.svg|logo\\.svg|favicon\\.ico|favicon\\.png|favicon-192x192\\.png|apple-touch-icon\\.png|logo-512\\.png|og-image\\.jpg|manifest\\.json|sw\\.js|sitemap\\.xml|sitemap\\.txt|sitemap\\.xsl|robots\\.txt).*)",
       "destination": "/index.html"
     }
   ]

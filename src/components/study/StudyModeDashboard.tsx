@@ -54,6 +54,7 @@ interface StudyModeDashboardProps {
   onDeleteFocusSession?: (logId: string) => Promise<void> | void;
   onBackToChat: () => void;
   onOpenQuickStudyNotes?: () => void;
+  dailyGoalMinutes?: number;
 }
 
 export const StudyModeDashboard: React.FC<StudyModeDashboardProps> = ({
@@ -66,6 +67,7 @@ export const StudyModeDashboard: React.FC<StudyModeDashboardProps> = ({
   onDeleteFocusSession,
   onBackToChat,
   onOpenQuickStudyNotes,
+  dailyGoalMinutes,
 }) => {
   const [activeView, setActiveView] = useState<StudyDashboardTab>('overview');
   const [studySettings, setStudySettings] = useState<StudySettingsConfig>(() =>
@@ -200,9 +202,10 @@ export const StudyModeDashboard: React.FC<StudyModeDashboardProps> = ({
   };
 
   const mostRecentSession = tutorSessions[0] || null;
+  const effectiveDailyGoalMinutes = dailyGoalMinutes ?? studySettings.dailyGoalMinutes;
   const focusGoalPercent = Math.min(
     100,
-    Math.round((todayFocusSeconds / Math.max(60, studySettings.dailyGoalMinutes * 60)) * 100)
+    Math.round((todayFocusSeconds / Math.max(60, effectiveDailyGoalMinutes * 60)) * 100)
   );
 
   const subjectFocusTotals = useMemo(
@@ -333,7 +336,7 @@ export const StudyModeDashboard: React.FC<StudyModeDashboardProps> = ({
                 {formatSessionDuration(todayFocusSeconds)}
               </div>
               <div className="text-[11px] text-sky-300 tabular-nums">
-                {focusGoalPercent}% of {studySettings.dailyGoalMinutes}m goal
+                {focusGoalPercent}% of {effectiveDailyGoalMinutes}m goal
               </div>
             </div>
 

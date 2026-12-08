@@ -1,8 +1,10 @@
 // Aadesh AI Global Hub Service Worker
-const CACHE_NAME = 'aadesh-ai-v4';
+const CACHE_NAME = 'aadesh-ai-v5';
 const STATIC_ASSETS = [
   '/manifest.json',
   '/icon.svg',
+  '/favicon.png',
+  '/favicon-192x192.png',
 ];
 
 self.addEventListener('install', (event) => {
@@ -43,6 +45,7 @@ self.addEventListener('fetch', (event) => {
     event.request.mode === 'navigate' ||
     acceptHeader.includes('text/html') ||
     pathname === '/' ||
+    pathname === '/about' ||
     pathname === '/ai-assistant-for-students' ||
     pathname.endsWith('/index.html') ||
     pathname.endsWith('.html');

@@ -23,6 +23,8 @@ export default defineConfig(() => {
         input: {
           main: path.resolve(import.meta.dirname, 'index.html'),
           aiAssistantForStudents: path.resolve(import.meta.dirname, 'ai-assistant-for-students.html'),
+          about: path.resolve(import.meta.dirname, 'about.html'),
+          seoPreview: path.resolve(import.meta.dirname, 'seo-preview.html'),
         },
         output: {
           codeSplitting: {

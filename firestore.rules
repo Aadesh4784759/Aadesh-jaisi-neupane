@@ -32,6 +32,13 @@ service cloud.firestore {
       );
     }
 
+    function notSuspended(userId) {
+      return isAdmin()
+        || !exists(/databases/$(database)/documents/users/$(userId))
+        || !('status' in get(/databases/$(database)/documents/users/$(userId)).data)
+        || get(/databases/$(database)/documents/users/$(userId)).data.status != 'suspended';
+    }
+
     function isValidId(id) {
       return id is string
         && id.size() > 0
@@ -52,7 +59,8 @@ service cloud.firestore {
           'streakDays', 'currentStreak', 'longestStreak', 'lastActiveDate',
           'recoveryCount', 'recoveryMonth', 'streakBeforeBreak', 'streakBrokenDate',
           'xp', 'level', 'levelTitle', 'streakGoalDays', 'recoveredDates',
-          'status', 'role', 'provider',
+          'dailyGoalMinutes', 'temporaryChatDefault', 'notificationPreferences',
+          'status', 'suspendedReason', 'role', 'planTier', 'bonusCredits', 'provider',
           'messageCount', 'conversationCount', 'createdAt', 'updatedAt', 'lastActiveAt'
         ])
         && data.userId == userId
@@ -99,8 +107,14 @@ service cloud.firestore {
         && (!('levelTitle' in data) || (data.levelTitle is string && data.levelTitle.size() <= 40))
         && (!('streakGoalDays' in data) || (data.streakGoalDays is number && data.streakGoalDays >= 1 && data.streakGoalDays <= 365))
         && (!('recoveredDates' in data) || (data.recoveredDates is list && data.recoveredDates.size() <= 120))
+        && (!('dailyGoalMinutes' in data) || (data.dailyGoalMinutes is number && data.dailyGoalMinutes >= 5 && data.dailyGoalMinutes <= 720))
+        && (!('temporaryChatDefault' in data) || data.temporaryChatDefault is bool)
+        && (!('notificationPreferences' in data) || data.notificationPreferences is map)
         && (!('status' in data) || data.status in ['active', 'suspended'])
+        && (!('suspendedReason' in data) || (data.suspendedReason is string && data.suspendedReason.size() <= 500))
         && (!('role' in data) || data.role in ['user', 'admin'])
+        && (!('planTier' in data) || data.planTier in ['free', 'pro', 'enterprise'])
+        && (!('bonusCredits' in data) || (data.bonusCredits is number && data.bonusCredits >= 0 && data.bonusCredits <= 50000))
         && (!('provider' in data) || (data.provider is string && data.provider.size() <= 32))
         && (!('messageCount' in data) || (data.messageCount is number && data.messageCount >= 0 && data.messageCount <= 1000000))
         && (!('conversationCount' in data) || (data.conversationCount is number && data.conversationCount >= 0 && data.conversationCount <= 100000))
@@ -154,8 +168,14 @@ service cloud.firestore {
         && (!('levelTitle' in affected) || (data.levelTitle is string && data.levelTitle.size() <= 40))
         && (!('streakGoalDays' in affected) || (data.streakGoalDays is number && data.streakGoalDays >= 1 && data.streakGoalDays <= 365))
         && (!('recoveredDates' in affected) || (data.recoveredDates is list && data.recoveredDates.size() <= 120))
+        && (!('dailyGoalMinutes' in affected) || (data.dailyGoalMinutes is number && data.dailyGoalMinutes >= 5 && data.dailyGoalMinutes <= 720))
+        && (!('temporaryChatDefault' in affected) || data.temporaryChatDefault is bool)
+        && (!('notificationPreferences' in affected) || data.notificationPreferences is map)
         && (!('status' in affected) || data.status in ['active', 'suspended'])
+        && (!('suspendedReason' in affected) || (data.suspendedReason is string && data.suspendedReason.size() <= 500))
         && (!('role' in affected) || data.role in ['user', 'admin'])
+        && (!('planTier' in affected) || data.planTier in ['free', 'pro', 'enterprise'])
+        && (!('bonusCredits' in affected) || (data.bonusCredits is number && data.bonusCredits >= 0 && data.bonusCredits <= 50000))
         && (!('provider' in affected) || (data.provider is string && data.provider.size() <= 32))
         && (!('messageCount' in affected) || (data.messageCount is number && data.messageCount >= 0 && data.messageCount <= 1000000))
         && (!('conversationCount' in affected) || (data.conversationCount is number && data.conversationCount >= 0 && data.conversationCount <= 100000))
@@ -208,13 +228,14 @@ service cloud.firestore {
     function isValidConversationDoc(data, userId, conversationId) {
       return data.keys().hasAll(['id', 'userId', 'title'])
         && data.keys().hasOnly([
-          'id', 'userId', 'title', 'language', 'category', 'messageCount', 'createdAt', 'updatedAt', 'supportConsent'
+          'id', 'userId', 'title', 'language', 'category', 'projectId', 'messageCount', 'createdAt', 'updatedAt', 'supportConsent'
         ])
         && data.id == conversationId
         && data.userId == userId
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
         && (!('language' in data) || (data.language is string && data.language.size() <= 20))
         && (!('category' in data) || (data.category is string && data.category.size() <= 48))
+        && (!('projectId' in data) || (data.projectId is string && data.projectId.size() <= 128))
         && (!('messageCount' in data) || (data.messageCount is number && data.messageCount >= 0 && data.messageCount <= 100000))
         && (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 50))
         && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 50))
@@ -533,10 +554,77 @@ service cloud.firestore {
         && data.actorEmail is string && data.actorEmail.lower() == 'aadeshjaisi6@gmail.com'
         && data.targetUid is string && data.targetUid.size() <= 128
         && (!('targetEmail' in data) || (data.targetEmail is string && data.targetEmail.size() <= 160))
-        && data.action in ['profile_update', 'streak_update', 'status_change', 'conversation_inspect', 'country_timezone_update']
+        && data.action in [
+          'profile_update', 'streak_update', 'status_change', 'conversation_inspect',
+          'country_timezone_update', 'plan_override', 'quota_bonus', 'quota_reset',
+          'feature_flag_update', 'provider_config_update', 'support_reply', 'broadcast_notification'
+        ]
         && data.reason is string && data.reason.size() >= 3 && data.reason.size() <= 500
         && (!('beforeSnapshot' in data) || data.beforeSnapshot is map)
         && (!('afterSnapshot' in data) || data.afterSnapshot is map);
+    }
+
+    function isValidProjectDoc(data, userId, projectId) {
+      return data.keys().hasAll(['id', 'userId', 'name', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'userId', 'name', 'description', 'instructions', 'color', 'createdAt', 'updatedAt'
+        ])
+        && data.id == projectId
+        && data.userId == userId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && (!('description' in data) || (data.description is string && data.description.size() <= 500))
+        && (!('instructions' in data) || (data.instructions is string && data.instructions.size() <= 2000))
+        && (!('color' in data) || (data.color is string && data.color.size() <= 24))
+        && data.createdAt is string && data.createdAt.size() <= 50
+        && data.updatedAt is string && data.updatedAt.size() <= 50;
+    }
+
+    function isValidSupportTicketDoc(data, ticketId) {
+      return data.keys().hasAll(['id', 'userId', 'subject', 'category', 'message', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'userId', 'userEmail', 'userName', 'subject', 'category', 'message',
+          'status', 'ownerReply', 'repliedBy', 'diagnosticRef', 'createdAt', 'updatedAt'
+        ])
+        && data.id == ticketId
+        && data.userId == request.auth.uid
+        && data.subject is string && data.subject.size() >= 3 && data.subject.size() <= 160
+        && data.category in ['account_appeal', 'billing', 'bug_report', 'feature_request', 'ai_quality', 'other']
+        && data.message is string && data.message.size() >= 10 && data.message.size() <= 3000
+        && data.status in ['open', 'in_review', 'resolved', 'closed']
+        && (!('userEmail' in data) || (data.userEmail is string && data.userEmail.size() <= 160))
+        && (!('userName' in data) || (data.userName is string && data.userName.size() <= 120))
+        && (!('ownerReply' in data) || (data.ownerReply is string && data.ownerReply.size() <= 3000))
+        && (!('repliedBy' in data) || (data.repliedBy is string && data.repliedBy.size() <= 160))
+        && (!('diagnosticRef' in data) || (data.diagnosticRef is string && data.diagnosticRef.size() <= 128))
+        && data.createdAt is string && data.createdAt.size() <= 50
+        && data.updatedAt is string && data.updatedAt.size() <= 50;
+    }
+
+    function isValidFeatureFlagDoc(data, flagKey) {
+      return data.keys().hasAll(['key', 'enabled', 'rolloutTier', 'updatedAt'])
+        && data.keys().hasOnly(['key', 'label', 'description', 'enabled', 'rolloutTier', 'updatedAt', 'updatedBy'])
+        && data.key == flagKey
+        && data.enabled is bool
+        && data.rolloutTier in ['all', 'pro', 'enterprise', 'owner_only']
+        && (!('label' in data) || (data.label is string && data.label.size() <= 120))
+        && (!('description' in data) || (data.description is string && data.description.size() <= 300))
+        && (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 160))
+        && data.updatedAt is string && data.updatedAt.size() <= 50;
+    }
+
+    function isValidNotificationDoc(data, notificationId) {
+      return data.keys().hasAll(['id', 'userId', 'category', 'priority', 'title', 'message', 'read', 'createdAt'])
+        && data.keys().hasOnly(['id', 'userId', 'category', 'priority', 'title', 'message', 'read', 'actionTab', 'dedupeKey', 'createdAt'])
+        && data.id == notificationId
+        && data.userId is string && data.userId.size() <= 128
+        && data.category is string && data.category.size() <= 48
+        && data.priority in ['info', 'warning', 'critical', 'success']
+        && data.title is string && data.title.size() <= 160
+        && data.message is string && data.message.size() <= 1000
+        && data.read is bool
+        && (!('actionTab' in data) || (data.actionTab is string && data.actionTab.size() <= 32))
+        && (!('dedupeKey' in data) || (data.dedupeKey is string && data.dedupeKey.size() <= 128))
+        && data.createdAt is string && data.createdAt.size() <= 50;
     }
 
     // User Profiles & Private Account Data
@@ -544,14 +632,17 @@ service cloud.firestore {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if isAdmin();
 
-      // Prevent self-assigning admin/suspended privileges on creation
+      // Prevent self-assigning admin/suspended/billing privileges on creation
       allow create: if isValidId(userId)
         && isOwner(userId)
         && isValidUserCreateDoc(incoming(), userId)
         && (!('role' in incoming()) || incoming().role == 'user' || isAdmin())
-        && (!('status' in incoming()) || incoming().status == 'active' || isAdmin());
+        && (!('status' in incoming()) || incoming().status == 'active' || isAdmin())
+        && (!('planTier' in incoming()) || incoming().planTier == 'free' || isAdmin())
+        && (!('bonusCredits' in incoming()) || incoming().bonusCredits == 0 || isAdmin())
+        && (!('suspendedReason' in incoming()) || isAdmin());
 
-      // Owners can update their own profile or dedicated streak/XP fields; Admin can manage account status/role.
+      // Owners can update their own profile or dedicated streak/XP fields (while not suspended); Admin can manage account status/role/plan.
       allow update: if isValidId(userId) && (
         (
           isAdmin()
@@ -560,8 +651,12 @@ service cloud.firestore {
         )
         || (
           isOwner(userId)
+          && (!('status' in existing()) || existing().status != 'suspended')
           && (!('role' in incoming()) || (!('role' in existing()) && incoming().role == 'user') || incoming().role == existing().role)
           && (!('status' in incoming()) || (!('status' in existing()) && incoming().status == 'active') || incoming().status == existing().status)
+          && (!('planTier' in incoming()) || (!('planTier' in existing()) && incoming().planTier == 'free') || incoming().planTier == existing().planTier)
+          && (!('bonusCredits' in incoming()) || (!('bonusCredits' in existing()) && incoming().bonusCredits == 0) || incoming().bonusCredits == existing().bonusCredits)
+          && (!('suspendedReason' in incoming()) || ('suspendedReason' in existing() && incoming().suspendedReason == existing().suspendedReason))
           && (!('createdAt' in incoming()) || !('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
           && (!('userId' in incoming()) || (!('userId' in existing()) || existing().userId == null || existing().userId == '' || incoming().userId == existing().userId || incoming().userId == userId))
           && (
@@ -579,6 +674,7 @@ service cloud.firestore {
                 'streakDays', 'currentStreak', 'longestStreak', 'lastActiveDate',
                 'recoveryCount', 'recoveryMonth', 'streakBeforeBreak', 'streakBrokenDate',
                 'xp', 'level', 'levelTitle', 'streakGoalDays', 'recoveredDates',
+                'dailyGoalMinutes', 'temporaryChatDefault', 'notificationPreferences',
                 'provider', 'messageCount',
                 'conversationCount', 'updatedAt', 'lastActiveAt'
               ])
@@ -587,7 +683,8 @@ service cloud.firestore {
         )
       );
 
-      allow delete: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      // Permanent deletion handled strictly via server-side /api/account/delete or Owner Admin SDK
+      allow delete: if isValidId(userId) && isAdmin();
 
       // User Conversations Subcollection
       match /conversations/{conversationId} {
@@ -595,14 +692,16 @@ service cloud.firestore {
         allow list: if isValidId(userId) && (isOwner(userId) || isAdmin());
         allow create: if isValidId(userId) && isValidId(conversationId)
           && isOwner(userId)
+          && notSuspended(userId)
           && isValidConversationDoc(incoming(), userId, conversationId);
         allow update: if isValidId(userId) && isValidId(conversationId)
           && isOwner(userId)
+          && notSuspended(userId)
           && isValidConversationDoc(incoming(), userId, conversationId)
           && incoming().diff(existing()).affectedKeys().hasOnly([
-            'title', 'language', 'category', 'messageCount', 'updatedAt', 'supportConsent'
+            'title', 'language', 'category', 'projectId', 'messageCount', 'updatedAt', 'supportConsent'
           ]);
-        allow delete: if isValidId(userId) && isValidId(conversationId) && (isOwner(userId) || isAdmin());
+        allow delete: if isValidId(userId) && isValidId(conversationId) && ((isOwner(userId) && notSuspended(userId)) || isAdmin());
 
         // Messages Subcollection
         match /messages/{messageId} {
@@ -611,9 +710,11 @@ service cloud.firestore {
           allow list: if isValidId(userId) && isValidId(conversationId) && (isOwner(userId) || isAdmin());
           allow create: if isValidId(userId) && isValidId(conversationId) && isValidId(messageId)
             && isOwner(userId)
+            && notSuspended(userId)
             && isValidMessageDoc(incoming(), userId, conversationId, messageId);
           allow update: if isValidId(userId) && isValidId(conversationId) && isValidId(messageId)
             && isOwner(userId)
+            && notSuspended(userId)
             && isValidMessageDoc(incoming(), userId, conversationId, messageId)
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'content', 'editedAt', 'translation', 'translationLanguage', 'feedback', 'reactions', 'userReactions', 'isPinned', 'pinnedAt',
@@ -626,8 +727,27 @@ service cloud.firestore {
               'timestamp', 'senderName', 'senderAvatarUrl', 'attachmentName', 'imageUrl', 'videoUrl', 'isVoice', 'voiceStatus'
             ]);
           allow delete: if isValidId(userId) && isValidId(conversationId) && isValidId(messageId)
-            && (isOwner(userId) || isAdmin());
+            && ((isOwner(userId) && notSuspended(userId)) || isAdmin());
         }
+      }
+
+      // Project Workspaces Subcollection
+      match /projects/{projectId} {
+        allow get: if isValidId(userId) && isValidId(projectId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && (isOwner(userId) || isAdmin());
+        allow create: if isValidId(userId) && isValidId(projectId)
+          && isOwner(userId)
+          && notSuspended(userId)
+          && isValidProjectDoc(incoming(), userId, projectId);
+        allow update: if isValidId(userId) && isValidId(projectId)
+          && isOwner(userId)
+          && notSuspended(userId)
+          && isValidProjectDoc(incoming(), userId, projectId)
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'description', 'instructions', 'color', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(projectId) && ((isOwner(userId) && notSuspended(userId)) || isAdmin());
       }
 
       // Voice-to-Text Input History Subcollection
@@ -636,14 +756,16 @@ service cloud.firestore {
         allow list: if isValidId(userId) && (isOwner(userId) || isAdmin());
         allow create: if isValidId(userId) && isValidId(voiceId)
           && isOwner(userId)
+          && notSuspended(userId)
           && isValidVoiceDoc(incoming(), userId, voiceId);
         allow update: if isValidId(userId) && isValidId(voiceId)
           && isOwner(userId)
+          && notSuspended(userId)
           && isValidVoiceDoc(incoming(), userId, voiceId)
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'transcript', 'language', 'requestType', 'status', 'provider', 'modelUsed', 'errorMessage', 'durationSeconds'
           ]);
-        allow delete: if isValidId(userId) && isValidId(voiceId) && (isOwner(userId) || isAdmin());
+        allow delete: if isValidId(userId) && isValidId(voiceId) && ((isOwner(userId) && notSuspended(userId)) || isAdmin());
       }
 
       // User-Approved Power Memory Subcollection (Strictly isolated by Firebase UID)
@@ -845,6 +967,97 @@ service cloud.firestore {
         && isAdmin()
         && isValidOwnerAuditLogDoc(incoming(), logId);
       allow update, delete: if false;
+    }
+
+    // Server-Managed Subscriptions (never client writable)
+    match /subscriptions/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow write: if false;
+    }
+
+    // Server-Managed Invoices & Payment History (never client writable)
+    match /invoices/{invoiceId} {
+      allow get, list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow write: if false;
+    }
+
+    match /payment_history/{paymentId} {
+      allow get, list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow write: if false;
+    }
+
+    // Server-Managed Usage Ledger (never client writable)
+    match /usage_ledger/{ledgerId} {
+      allow get, list: if isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
+      allow write: if false;
+    }
+
+    // User In-App Notifications
+    match /notifications/{notificationId} {
+      allow get, list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create: if isValidId(notificationId)
+        && isAdmin()
+        && isValidNotificationDoc(incoming(), notificationId);
+      allow update: if isValidId(notificationId) && (
+        (
+          isAdmin()
+          && isValidNotificationDoc(incoming(), notificationId)
+        )
+        || (
+          isSignedIn()
+          && resource.data.userId == request.auth.uid
+          && isValidNotificationDoc(incoming(), notificationId)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['read'])
+          && incoming().read is bool
+        )
+      );
+      allow delete: if isValidId(notificationId) && (isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid));
+    }
+
+    // Server-Recorded Notification Delivery Receipts
+    match /notification_delivery/{deliveryId} {
+      allow get, list: if isAdmin();
+      allow write: if false;
+    }
+
+    // Server-Tracked User Sessions (never client writable)
+    match /user_sessions/{sessionId} {
+      allow get, list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow write: if false;
+    }
+
+    // Support & Appeal Tickets (accessible even when account is suspended)
+    match /support_tickets/{ticketId} {
+      allow get, list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create: if isValidId(ticketId)
+        && isSignedIn()
+        && isValidSupportTicketDoc(incoming(), ticketId)
+        && incoming().status == 'open';
+      allow update: if isValidId(ticketId)
+        && isAdmin()
+        && isValidSupportTicketDoc(incoming(), ticketId);
+      allow delete: if isValidId(ticketId) && isAdmin();
+    }
+
+    // Platform Feature Flags (authenticated read, owner write)
+    match /feature_flags/{flagKey} {
+      allow get, list: if isSignedIn();
+      allow create, update: if isValidId(flagKey)
+        && isAdmin()
+        && isValidFeatureFlagDoc(incoming(), flagKey);
+      allow delete: if isValidId(flagKey) && isAdmin();
+    }
+
+    // Server-Only Provider Configs (never client readable or writable)
+    match /provider_configs/{providerId} {
+      allow read, write: if false;
+    }
+
+    // Server-Recorded API Telemetry (owner read-only)
+    match /api_telemetry/{telemetryId} {
+      allow get, list: if isAdmin();
+      allow write: if false;
     }
   }
 }

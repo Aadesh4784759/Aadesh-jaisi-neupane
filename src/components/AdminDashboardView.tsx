@@ -24,6 +24,10 @@ import {
   FileText,
   Mic,
   Sparkles,
+  CreditCard,
+  LifeBuoy,
+  Flag,
+  Globe,
 } from 'lucide-react';
 import {
   AdminConversationSummary,
@@ -55,8 +59,11 @@ import { buildApiUrl } from '../utils/apiConfig';
 import { AdminAnalyticsChart } from './AdminAnalyticsChart';
 import { FailoverActivityTab } from './FailoverActivityTab';
 import { OwnerControlPanel, OwnerControlSection } from './OwnerControlPanel';
+import { OwnerOperationsTabs, OwnerOpsTabKind } from './OwnerOperationsTabs';
 import { SecureBackupCenter } from './SecureBackupCenter';
 import { SecureRestoreCenter } from './SecureRestoreCenter';
+import { GoogleSearchSimulator } from './GoogleSearchSimulator';
+import { BrandHealthSeoMonitor } from './BrandHealthSeoMonitor';
 
 interface AdminDashboardViewProps {
   currentUser: UserProfile;
@@ -126,10 +133,14 @@ type AdminTabId =
   | 'messages'
   | 'timeline'
   | 'audit'
-  | 'failover'
-  | 'backup'
   | 'voiceHistory'
-  | 'imageLogs';
+  | 'imageLogs'
+  | 'usageBilling'
+  | 'support'
+  | 'flagsBroadcast'
+  | 'failover'
+  | 'brandSeo'
+  | 'backup';
 
 const OWNER_TABS: Array<{ id: AdminTabId; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'overview', label: 'Overview', icon: Activity },
@@ -141,7 +152,11 @@ const OWNER_TABS: Array<{ id: AdminTabId; label: string; icon: React.ComponentTy
   { id: 'audit', label: 'Security & Audit Logs', icon: FileText },
   { id: 'voiceHistory', label: 'Voice History', icon: Mic },
   { id: 'imageLogs', label: 'Image Generation Logs', icon: Sparkles },
+  { id: 'usageBilling', label: 'Usage & Billing', icon: CreditCard },
+  { id: 'support', label: 'Support Appeals', icon: LifeBuoy },
+  { id: 'flagsBroadcast', label: 'Flags & Broadcast', icon: Flag },
   { id: 'failover', label: 'Failover Activity', icon: Zap },
+  { id: 'brandSeo', label: 'Brand & SEO', icon: Globe },
   { id: 'backup', label: 'Backup & Restore', icon: HardDriveDownload },
 ];
 
@@ -789,6 +804,19 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         />
       )}
 
+      {(activeTab === 'usageBilling' ||
+        activeTab === 'support' ||
+        activeTab === 'flagsBroadcast') && (
+        <OwnerOperationsTabs
+          tab={activeTab as OwnerOpsTabKind}
+          users={ownerUsers}
+          onActionCompleted={(msg) => {
+            setSaveToast(msg);
+            void loadOwnerAdminSdkData();
+          }}
+        />
+      )}
+
       {activeTab === 'failover' && (
         <FailoverActivityTab
           events={failoverEvents}
@@ -796,6 +824,15 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           onRefresh={refreshFailoverEvents}
           isRefreshing={refreshingFailover}
         />
+      )}
+
+      {activeTab === 'brandSeo' && (
+        <div className="space-y-6">
+          <BrandHealthSeoMonitor currentUser={currentUser} isOwnerAdmin={true} />
+          <div className="v2-neu-card rounded-3xl p-4 sm:p-6 border border-purple-500/30">
+            <GoogleSearchSimulator />
+          </div>
+        </div>
       )}
 
       {activeTab === 'backup' && (

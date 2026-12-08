@@ -186,9 +186,10 @@ test('Study Tutor prompt builder encodes Socratic vs Direct mode, levels, and la
 
 test('Backend /api/study/tutor enforces auth guard and UI components are wired', () => {
   const serverSource = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf8');
+  assert.match(serverSource, /const requireActiveAiUser = \[\s*requireAuthenticatedUser/);
   assert.match(
     serverSource,
-    /app\.post\('\/api\/study\/tutor',\s*requireAuthenticatedUser,/
+    /app\.post\('\/api\/study\/tutor',\s*(?:\.\.\.requireActiveAiUser|requireAuthenticatedUser),/
   );
 
   const headerSource = fs.readFileSync(

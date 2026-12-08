@@ -190,6 +190,8 @@ export interface ChatSession {
   messages: ChatMessage[];
   targetLanguage: string;
   category?: string;
+  projectId?: string;
+  isTemporary?: boolean;
   tags?: string[];
   supportConsent?: SupportConsentRecord;
 }
@@ -312,6 +314,12 @@ export interface UserProfile {
   isLoggedIn: boolean;
   role?: 'user' | 'admin';
   status?: 'active' | 'suspended';
+  suspendedReason?: string;
+  planTier?: PlanTier;
+  bonusCredits?: number;
+  dailyGoalMinutes?: number;
+  temporaryChatDefault?: boolean;
+  notificationPreferences?: NotificationPreferences;
   createdAt?: number;
   lastActiveAt?: number;
   preferredLanguage?: string;
@@ -461,6 +469,9 @@ export interface AppSettings {
   voiceName?: 'Kore' | 'Puck' | 'Charon' | 'Fenrir' | 'Zephyr';
   smartSuggestionsEnabled?: boolean;
   astrologySystem?: 'vedic' | 'western';
+  dailyGoalMinutes?: number;
+  temporaryChatDefault?: boolean;
+  notificationPreferences?: NotificationPreferences;
 }
 
 export type MemoryCategory =
@@ -723,6 +734,194 @@ export interface PreferredSuggestionPatterns {
   }>;
   totalClicks: number;
 }
+
+export type PlanTier = 'free' | 'pro' | 'enterprise';
+
+export interface NotificationPreferences {
+  inAppEnabled?: boolean;
+  quotaAlerts?: boolean;
+  securityAlerts?: boolean;
+  studyReminders?: boolean;
+  supportUpdates?: boolean;
+  systemAnnouncements?: boolean;
+}
+
+export type NotificationCategory =
+  | 'quota_warning'
+  | 'quota_exceeded'
+  | 'security_login'
+  | 'account_status'
+  | 'subscription_update'
+  | 'billing_receipt'
+  | 'support_reply'
+  | 'system_announcement'
+  | 'study_milestone'
+  | 'streak_alert'
+  | 'backup_status'
+  | 'feature_rollout'
+  | 'general';
+
+export interface NotificationItem {
+  id: string;
+  userId: string;
+  category: NotificationCategory;
+  priority: 'info' | 'warning' | 'critical' | 'success';
+  title: string;
+  message: string;
+  read: boolean;
+  actionTab?: string;
+  dedupeKey?: string;
+  createdAt: string;
+}
+
+export interface AccountSecuritySummary {
+  uid: string;
+  email: string;
+  status: 'active' | 'suspended';
+  suspendedReason?: string;
+  role: 'user' | 'admin';
+  planTier: PlanTier;
+  bonusCredits: number;
+  updatedAt?: string;
+}
+
+export interface SubscriptionPlanSpec {
+  tier: PlanTier;
+  name: string;
+  tagline: string;
+  monthlyPriceUsd: number;
+  yearlyPriceUsd: number;
+  dailyAiMessages: number;
+  monthlyAiMessages: number;
+  dailyImageGen: number;
+  dailyImageEdit: number;
+  dailyImageAnalyze: number;
+  dailyVoiceTts: number;
+  dailyVoiceStt: number;
+  dailyResearch: number;
+  dailyFileAnalyze: number;
+  maxProjects: number;
+  highlights: string[];
+}
+
+export interface SubscriptionRecord {
+  userId: string;
+  planTier: PlanTier;
+  status: 'active' | 'past_due' | 'canceled' | 'trialing' | 'owner_granted';
+  billingCycle: 'monthly' | 'yearly' | 'none';
+  currentPeriodStart: string;
+  currentPeriodEnd?: string;
+  provider?: string;
+  updatedAt: string;
+}
+
+export interface UsageFeatureMetric {
+  used: number;
+  limit: number;
+  remaining: number;
+}
+
+export interface UsageSummaryPayload {
+  ok?: boolean;
+  accountStatus: 'active' | 'suspended';
+  role: 'user' | 'admin';
+  plan: SubscriptionPlanSpec;
+  planTier: PlanTier;
+  bonusCredits: number;
+  dateUtc: string;
+  monthUtc: string;
+  resetAtUtc: string;
+  daily: {
+    totalRequests: number;
+    inputTokens: number;
+    outputTokens: number;
+    totalTokens: number;
+    estimatedCostUsd: number;
+    features: Record<string, UsageFeatureMetric>;
+    providerBreakdown: Record<string, number>;
+  };
+  monthly: {
+    totalRequests: number;
+    aiMessagesUsed: number;
+    aiMessagesLimit: number;
+    inputTokens: number;
+    outputTokens: number;
+    totalTokens: number;
+    estimatedCostUsd: number;
+    providerBreakdown: Record<string, number>;
+  };
+}
+
+export interface ProjectWorkspace {
+  id: string;
+  userId: string;
+  name: string;
+  description?: string;
+  instructions?: string;
+  color?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface UserSessionItem {
+  id: string;
+  userId: string;
+  deviceLabel: string;
+  browser: string;
+  os: string;
+  ipMasked: string;
+  userAgentSnippet: string;
+  createdAt: string;
+  lastSeenAt: string;
+  revokedAt?: string;
+  active: boolean;
+}
+
+export type SupportTicketCategory =
+  | 'account_appeal'
+  | 'billing'
+  | 'bug_report'
+  | 'feature_request'
+  | 'ai_quality'
+  | 'other';
+
+export interface SupportTicketItem {
+  id: string;
+  userId: string;
+  userEmail?: string;
+  userName?: string;
+  subject: string;
+  category: SupportTicketCategory;
+  message: string;
+  status: 'open' | 'in_review' | 'resolved' | 'closed';
+  ownerReply?: string;
+  repliedBy?: string;
+  diagnosticRef?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface FeatureFlagItem {
+  key: string;
+  label: string;
+  description: string;
+  enabled: boolean;
+  rolloutTier: 'all' | 'pro' | 'enterprise' | 'owner_only';
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+export interface ProviderConfigItem {
+  providerId: 'gemini' | 'groq' | 'openrouter' | 'cloudflare';
+  enabled: boolean;
+  priorityOrder: number;
+  maxRequestsPerMinute: number;
+  allowPaidModels: boolean;
+  notes?: string;
+  updatedAt: string;
+  updatedBy?: string;
+}
+
 
 
 

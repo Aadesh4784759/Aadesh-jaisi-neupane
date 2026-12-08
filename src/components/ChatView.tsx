@@ -73,6 +73,10 @@ import {
   AlertTriangle,
   FlaskConical,
   CheckCircle2,
+  FolderKanban,
+  Library,
+  EyeOff,
+  MoreVertical,
 } from 'lucide-react';
 import {
   AIConnectionHealth,
@@ -82,8 +86,11 @@ import {
   GeotaggedMedia,
   LocationData,
   MemoryCategory,
+  ProjectWorkspace,
   UserProfile,
 } from '../types';
+import { ProjectsPanel } from './ProjectsPanel';
+import { UnifiedLibraryView } from './UnifiedLibraryView';
 import {
   AI_PROVIDER_METADATA,
   AIProviderId,
@@ -203,6 +210,17 @@ interface ChatViewProps {
   onDismissMemoryProposal?: () => void;
   memoryActionNotice?: string | null;
   onDismissMemoryNotice?: () => void;
+  projects?: ProjectWorkspace[];
+  activeProjectFilter?: string | null;
+  onSelectProjectFilter?: (projectId: string | null) => void;
+  onCreateProject?: (input: { name: string; description?: string; instructions?: string; color?: string }) => Promise<void> | void;
+  onUpdateProject?: (project: ProjectWorkspace) => Promise<void> | void;
+  onDeleteProject?: (projectId: string) => Promise<void> | void;
+  onAssignSessionProject?: (sessionId: string, projectId: string | null) => void;
+  onStartProjectChat?: (projectId: string) => void;
+  isTemporaryChat?: boolean;
+  onToggleTemporaryChat?: () => void;
+  onEditUserMessageAndResend?: (messageId: string, newContent: string) => Promise<void> | void;
 }
 
 const QUICK_REACTIONS = ['👍', '❤️', '😂', '😮'] as const;
@@ -250,6 +268,14 @@ function extractRelatedTerms(text: string): string[] {
     .sort((a, b) => b.score - a.score)
     .slice(0, 4)
     .map((entry) => entry.word);
+export interface MentionToolItem {
+  id: 'study' | 'image' | 'research' | 'document' | 'voice' | 'translator';
+  label: string;
+  description: string;
+  icon: string;
+  capability?: string;
+  isVoice?: boolean;
+  prefix: string;
 }
 
 export const ChatView: React.FC<ChatViewProps> = ({
@@ -299,6 +325,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onDismissMemoryProposal,
   memoryActionNotice = null,
   onDismissMemoryNotice,
+  projects = [],
+  activeProjectFilter = null,
+  onSelectProjectFilter,
+  onCreateProject,
+  onUpdateProject,
+  onDeleteProject,
+  onAssignSessionProject,
+  onStartProjectChat,
+  isTemporaryChat = false,
+  onToggleTemporaryChat,
+  onEditUserMessageAndResend,
 }) => {
   const prefersReducedMotion = useReducedMotion();
   const [inputText, setInputText] = useState('');
@@ -312,6 +349,115 @@ export const ChatView: React.FC<ChatViewProps> = ({
   } | null>(null);
   const [attachedLocation, setAttachedLocation] = useState<LocationData | undefined>(undefined);
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
+  const [selectedMentionTool, setSelectedMentionTool] = useState<MentionToolItem | null>(null);
+  const [mentionOpen, setMentionOpen] = useState(false);
+  const [mentionQuery, setMentionQuery] = useState('');
+  const [mentionSelectedIndex, setMentionSelectedIndex] = useState(0);
+  const mentionPopupRef = useRef<HTMLDivElement>(null);
+  const mentionSearchInputRef = useRef<HTMLInputElement>(null);
+
+  const MENTION_TOOLS: MentionToolItem[] = [
+    {
+      id: 'study',
+      label: 'Study Assistant',
+      description: 'Academic tutor, flashcards, problem solving & step-by-step concept explanations',
+      icon: '🎓',
+      capability: 'learning_education',
+      prefix: '@study ',
+    },
+    {
+      id: 'image',
+      label: 'Image Studio',
+      description: 'AI visual generation, creative illustration & artistic prompts',
+      icon: '🎨',
+      capability: 'image_understanding',
+      prefix: '@image ',
+    },
+    {
+      id: 'research',
+      label: 'Web Research',
+      description: 'Real-time Google Search grounding with live verified citations',
+      icon: '🔍',
+      capability: 'deep_search',
+      prefix: '@research ',
+    },
+    {
+      id: 'document',
+      label: 'Document Analyzer',
+      description: 'Deep text extraction, summarization, and key fact analysis for attached files',
+      icon: '📄',
+      capability: 'document_analysis',
+      prefix: '@document ',
+    },
+    {
+      id: 'voice',
+      label: 'Voice Assistant',
+      description: 'Concise spoken answers tailored for hands-free audio conversation',
+      icon: '🎙️',
+      isVoice: true,
+      prefix: '@voice ',
+    },
+    {
+      id: 'translator',
+      label: 'Multilingual Translator',
+      description: 'Instant cross-language translation across 19 supported global languages',
+      icon: '🌐',
+      capability: 'translation',
+      prefix: '@translator ',
+    },
+  ];
+
+  useEffect(() => {
+    if (!mentionOpen) return;
+    const handleClickOutside = (e: MouseEvent | TouchEvent) => {
+      if (
+        mentionPopupRef.current &&
+        !mentionPopupRef.current.contains(e.target as Node)
+      ) {
+        setMentionOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMentionOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('touchstart', handleClickOutside);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('touchstart', handleClickOutside);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [mentionOpen]);
+
+  const handleInputChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
+    const val = e.target.value;
+    setInputText(val);
+    const lastAtIndex = val.lastIndexOf('@');
+    if (lastAtIndex !== -1) {
+      const queryPart = val.slice(lastAtIndex + 1);
+      if (!queryPart.includes(' ') && queryPart.length <= 15) {
+        setMentionOpen(true);
+        setMentionQuery(queryPart.toLowerCase());
+        setMentionSelectedIndex(0);
+        return;
+      }
+    }
+  };
+
+  const handleSelectMentionTool = (tool: MentionToolItem) => {
+    setSelectedMentionTool(tool);
+    setMentionOpen(false);
+    setMentionQuery('');
+    const lastAtIndex = inputText.lastIndexOf('@');
+    if (lastAtIndex !== -1) {
+      const before = inputText.slice(0, lastAtIndex);
+      setInputText(before.trimEnd() ? `${before.trimEnd()} ` : '');
+    }
+    window.setTimeout(() => textareaRef.current?.focus(), 40);
+  };
   const [micPermissionState, setMicPermissionState] = useState<'prompt' | 'granted' | 'denied' | 'unsupported'>(() =>
     typeof navigator !== 'undefined' && (navigator.mediaDevices?.getUserMedia || voiceAssistant.isSupported())
       ? 'prompt'
@@ -366,6 +512,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [folderAssignSessionId, setFolderAssignSessionId] = useState<string | null>(null);
   const [draggedSessionId, setDraggedSessionId] = useState<string | null>(null);
   const [dragOverFolder, setDragOverFolder] = useState<string | null>(null);
+  const [sidebarTab, setSidebarTab] = useState<'chats' | 'projects' | 'library'>('chats');
+  const [conversationOverflowOpen, setConversationOverflowOpen] = useState(false);
+  const [editingUserMsgId, setEditingUserMsgId] = useState<string | null>(null);
+  const [editingUserMsgContent, setEditingUserMsgContent] = useState('');
+  const [isRenamingActiveChat, setIsRenamingActiveChat] = useState(false);
+  const [activeChatRenameDraft, setActiveChatRenameDraft] = useState('');
   const [quickContextMenu, setQuickContextMenu] = useState<{
     msgId: string;
     x: number;
@@ -393,12 +545,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const langSearchInputRef = useRef<HTMLInputElement>(null);
   const providerSwitcherRef = useRef<HTMLDivElement>(null);
   const sessionSearchRef = useRef<HTMLDivElement>(null);
+  const conversationOverflowRef = useRef<HTMLDivElement>(null);
   const composerAreaRef = useRef<HTMLDivElement>(null);
   const documentOnlyInputRef = useRef<HTMLInputElement>(null);
 
-  // Close Quick Language Switcher, Provider Switcher, Session Search Dropdown, PLUS menu, and Folder Assign popover
+  // Close Quick Language Switcher, Provider Switcher, Session Search Dropdown, PLUS menu, Overflow menu, and Folder Assign popover
   useEffect(() => {
-    if (!langSwitcherOpen && !providerSwitcherOpen && !folderAssignSessionId && !sessionSearchDropdownOpen && !plusMenuOpen) return;
+    if (!langSwitcherOpen && !providerSwitcherOpen && !folderAssignSessionId && !sessionSearchDropdownOpen && !plusMenuOpen && !conversationOverflowOpen) return;
     const handleOutsideClick = (e: MouseEvent | TouchEvent) => {
       const target = e.target as HTMLElement | null;
       if (plusMenuOpen && composerAreaRef.current && !composerAreaRef.current.contains(target)) {
@@ -416,6 +569,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
         !sessionSearchRef.current.contains(target)
       ) {
         setSessionSearchDropdownOpen(false);
+      }
+      if (
+        conversationOverflowOpen &&
+        conversationOverflowRef.current &&
+        !conversationOverflowRef.current.contains(target)
+      ) {
+        setConversationOverflowOpen(false);
       }
       if (folderAssignSessionId && !target?.closest('[data-folder-assign-menu="true"]')) {
         setFolderAssignSessionId(null);
@@ -1523,10 +1683,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
     return acc;
   }, {});
 
+  const projectFilteredSessions = activeProjectFilter
+    ? filteredSessions.filter(({ session: s }) => s.projectId === activeProjectFilter)
+    : filteredSessions;
+
   const folderFilteredSessions =
     activeFolderFilter === 'All'
-      ? filteredSessions
-      : filteredSessions.filter(({ session: s }) => (s.category || 'General') === activeFolderFilter);
+      ? projectFilteredSessions
+      : projectFilteredSessions.filter(({ session: s }) => (s.category || 'General') === activeFolderFilter);
 
   const getFolderMeta = (folderName: string) => {
     const key = folderName.toLowerCase();
@@ -1729,6 +1893,21 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 <p className="text-xs font-semibold truncate text-white flex-1">
                   <HighlightText text={s.title} query={trimmedDrawerQuery || trimmedSearch} />
                 </p>
+                {s.projectId && (() => {
+                  const proj = projects.find((p) => p.id === s.projectId);
+                  return proj ? (
+                    <span
+                      className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded border border-white/15 bg-white/5 text-[9px] font-semibold text-gray-200 shrink-0 max-w-[78px] truncate"
+                      title={`Project: ${proj.name}`}
+                    >
+                      <span
+                        className="w-1.5 h-1.5 rounded-full shrink-0"
+                        style={{ backgroundColor: proj.color || '#8b5cf6' }}
+                      />
+                      <span className="truncate">{proj.name}</span>
+                    </span>
+                  ) : null;
+                })()}
               </div>
               <p className="text-[10px] text-gray-500 flex items-center flex-wrap gap-1 mt-0.5">
                 <button
@@ -1769,7 +1948,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           )}
         </div>
 
-        <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity shrink-0">
+        <div className="flex items-center gap-0.5 opacity-80 sm:opacity-60 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity shrink-0">
           {onUpdateSessionCategory && (
             <button
               type="button"
@@ -1914,6 +2093,122 @@ export const ChatView: React.FC<ChatViewProps> = ({
               </button>
             </div>
           </div>
+
+          {/* Sidebar Workspace Tabs: Chats | Projects | Library */}
+          <div
+            role="tablist"
+            aria-label="Conversation workspace tabs"
+            className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#090a0f]/90 border border-white/10"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={sidebarTab === 'chats'}
+              onClick={() => setSidebarTab('chats')}
+              className={`py-1.5 px-2 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 transition-all cursor-pointer ${
+                sidebarTab === 'chats'
+                  ? 'bg-purple-600/40 border border-purple-400/55 text-white shadow-sm'
+                  : 'text-gray-400 hover:text-white border border-transparent'
+              }`}
+            >
+              <Layers className="w-3 h-3 shrink-0" />
+              <span>Chats</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={sidebarTab === 'projects'}
+              onClick={() => setSidebarTab('projects')}
+              className={`py-1.5 px-2 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 transition-all cursor-pointer ${
+                sidebarTab === 'projects'
+                  ? 'bg-purple-600/40 border border-purple-400/55 text-white shadow-sm'
+                  : 'text-gray-400 hover:text-white border border-transparent'
+              }`}
+            >
+              <FolderKanban className="w-3 h-3 shrink-0" />
+              <span>Projects</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={sidebarTab === 'library'}
+              onClick={() => setSidebarTab('library')}
+              className={`py-1.5 px-2 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 transition-all cursor-pointer ${
+                sidebarTab === 'library'
+                  ? 'bg-purple-600/40 border border-purple-400/55 text-white shadow-sm'
+                  : 'text-gray-400 hover:text-white border border-transparent'
+              }`}
+            >
+              <Library className="w-3 h-3 shrink-0" />
+              <span>Library</span>
+            </button>
+          </div>
+
+          {sidebarTab === 'projects' && (
+            <div className="flex-1 min-h-0 overflow-y-auto scroll-pane pr-1">
+              <ProjectsPanel
+                projects={projects}
+                sessions={allSessions}
+                activeProjectId={activeProjectFilter}
+                onSelectProject={(projectId) => {
+                  onSelectProjectFilter?.(projectId);
+                  setSidebarTab('chats');
+                }}
+                onCreateProject={(input) => onCreateProject?.(input)}
+                onUpdateProject={(proj) => onUpdateProject?.(proj)}
+                onDeleteProject={(projectId) => onDeleteProject?.(projectId)}
+                onOpenNewProjectChat={(projectId) => {
+                  onStartProjectChat?.(projectId);
+                  setSessionsSidebarOpen(false);
+                }}
+                onSelectSession={(sessionId) => {
+                  onSelectSession(sessionId);
+                  setSessionsSidebarOpen(false);
+                }}
+              />
+            </div>
+          )}
+
+          {sidebarTab === 'library' && (
+            <div className="flex-1 min-h-0 overflow-y-auto scroll-pane pr-1">
+              <UnifiedLibraryView
+                userId={user?.id || 'guest'}
+                sessions={allSessions}
+                onSelectSession={(sessionId) => {
+                  onSelectSession(sessionId);
+                  setSessionsSidebarOpen(false);
+                }}
+                onJumpToPrompt={(prompt) => {
+                  setInputText(prompt);
+                  setSessionsSidebarOpen(false);
+                }}
+              />
+            </div>
+          )}
+
+          {sidebarTab === 'chats' && (
+          <>
+          {activeProjectFilter && (() => {
+            const activeProj = projects.find((p) => p.id === activeProjectFilter);
+            return activeProj ? (
+              <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-purple-950/50 border border-purple-400/40 text-xs">
+                <span className="flex items-center gap-1.5 text-purple-100 font-semibold truncate">
+                  <span
+                    className="w-2 h-2 rounded-full shrink-0"
+                    style={{ backgroundColor: activeProj.color || '#8b5cf6' }}
+                  />
+                  <span className="truncate">Project: {activeProj.name}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onSelectProjectFilter?.(null)}
+                  className="text-[10px] text-purple-300 hover:text-white font-bold cursor-pointer shrink-0"
+                >
+                  Clear
+                </button>
+              </div>
+            ) : null;
+          })()}
 
           {/* Active Conversation Folder Button (transferred from chat sub-header into Conversation Log) */}
           <div className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-xl bg-[#090a0f]/80 border border-white/10">
@@ -2209,6 +2504,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
               folderFilteredSessions.map((entry) => renderSessionRow(entry))
             )}
           </div>
+          </>
+          )}
         </div>
 
         {/* Sidebar Footer */}
@@ -2258,10 +2555,51 @@ export const ChatView: React.FC<ChatViewProps> = ({
               <span className="sm:hidden">Log</span>
             </button>
             <div className="flex items-center gap-2 min-w-0">
-              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
-              <h2 className="text-xs sm:text-sm font-bold text-white truncate max-w-[130px] sm:max-w-[230px]">
-                {currentSession.title}
-              </h2>
+              <span
+                className={`w-2 h-2 rounded-full animate-pulse shrink-0 ${
+                  isTemporaryChat ? 'bg-amber-400' : 'bg-emerald-400'
+                }`}
+              />
+              {isRenamingActiveChat ? (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (activeChatRenameDraft.trim()) {
+                      onRenameSession?.(currentSession.id, activeChatRenameDraft.trim());
+                    }
+                    setIsRenamingActiveChat(false);
+                  }}
+                  className="flex items-center gap-1"
+                >
+                  <input
+                    type="text"
+                    autoFocus
+                    value={activeChatRenameDraft}
+                    onChange={(e) => setActiveChatRenameDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') setIsRenamingActiveChat(false);
+                    }}
+                    aria-label="Rename current conversation"
+                    className="bg-[#090a0f] border border-purple-400 rounded-lg px-2 py-0.5 text-xs text-white w-36 sm:w-52 outline-none"
+                  />
+                  <button
+                    type="submit"
+                    className="px-2 py-0.5 rounded-lg bg-purple-600 text-white text-[11px] font-bold cursor-pointer"
+                  >
+                    Save
+                  </button>
+                </form>
+              ) : (
+                <h2 className="text-xs sm:text-sm font-bold text-white truncate max-w-[130px] sm:max-w-[230px]">
+                  {isTemporaryChat ? 'Temporary Chat' : currentSession.title}
+                </h2>
+              )}
+              {isTemporaryChat && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border border-amber-400/45 bg-amber-950/60 text-amber-200 text-[10px] font-bold uppercase tracking-wider shrink-0">
+                  <EyeOff className="w-3 h-3 text-amber-400 shrink-0" />
+                  <span className="hidden sm:inline">Incognito</span>
+                </span>
+              )}
               {isGeotaggedConversation && (
                 <span
                   title={
@@ -2658,16 +2996,157 @@ export const ChatView: React.FC<ChatViewProps> = ({
               )}
             </div>
 
+            {/* Temporary Chat (Incognito) Toggle */}
+            {onToggleTemporaryChat && (
+              <button
+                type="button"
+                onClick={onToggleTemporaryChat}
+                aria-pressed={isTemporaryChat}
+                title={
+                  isTemporaryChat
+                    ? 'Exit Temporary Chat mode'
+                    : 'Start Temporary Chat (not saved to history or memory)'
+                }
+                aria-label="Toggle Temporary Chat"
+                className={`p-1.5 sm:px-2.5 sm:py-1 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer ${
+                  isTemporaryChat
+                    ? 'bg-amber-950/70 border-amber-400/60 text-amber-200 shadow-sm'
+                    : 'bg-[#131520] hover:bg-purple-900/30 border-[#232738] text-gray-300 hover:text-white'
+                }`}
+              >
+                <EyeOff className={`w-3.5 h-3.5 ${isTemporaryChat ? 'text-amber-300' : 'text-gray-400'}`} />
+                <span className="hidden xl:inline">{isTemporaryChat ? 'Temporary' : 'Temp Chat'}</span>
+              </button>
+            )}
+
             {/* Clear Messages */}
             <button
               onClick={onClearCurrentSession}
               className="p-1.5 rounded-xl bg-[#131520] border border-[#232738] text-gray-400 hover:text-red-400 transition-colors cursor-pointer"
               title="Clear Session Messages"
+              aria-label="Clear Session Messages"
             >
               <Trash2 className="w-4 h-4" />
             </button>
+
+            {/* Conversation Overflow Menu */}
+            <div className="relative" ref={conversationOverflowRef}>
+              <button
+                type="button"
+                onClick={() => {
+                  setConversationOverflowOpen((prev) => !prev);
+                  setExportDropdownOpen(false);
+                  setLangSwitcherOpen(false);
+                }}
+                aria-haspopup="menu"
+                aria-expanded={conversationOverflowOpen}
+                aria-label="Conversation options"
+                title="Conversation options"
+                className="p-1.5 rounded-xl bg-[#131520] hover:bg-purple-900/35 border border-[#232738] hover:border-purple-500/45 text-gray-300 hover:text-white transition-colors cursor-pointer"
+              >
+                <MoreVertical className="w-4 h-4" />
+              </button>
+
+              {conversationOverflowOpen && (
+                <div
+                  role="menu"
+                  aria-label="Conversation actions"
+                  className="absolute right-0 mt-2 w-60 glass-card rounded-2xl p-2 border border-purple-500/45 shadow-2xl z-50 space-y-1 text-xs"
+                >
+                  {onRenameSession && !isTemporaryChat && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setActiveChatRenameDraft(currentSession.title);
+                        setIsRenamingActiveChat(true);
+                        setConversationOverflowOpen(false);
+                      }}
+                      className="w-full text-left px-2.5 py-2 rounded-xl hover:bg-white/10 text-gray-200 hover:text-white flex items-center gap-2 cursor-pointer"
+                    >
+                      <Edit3 className="w-3.5 h-3.5 text-amber-300" />
+                      <span>Rename Conversation</span>
+                    </button>
+                  )}
+
+                  {onAssignSessionProject && !isTemporaryChat && projects.length > 0 && (
+                    <div className="px-2 py-1.5 rounded-xl bg-[#090a0f]/75 border border-white/10 space-y-1">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-gray-400 flex items-center gap-1">
+                        <FolderKanban className="w-3 h-3 text-purple-300" />
+                        <span>Assign to Project</span>
+                      </div>
+                      <select
+                        aria-label="Assign conversation to project"
+                        value={currentSession.projectId || ''}
+                        onChange={(e) => {
+                          onAssignSessionProject(currentSession.id, e.target.value || null);
+                          setConversationOverflowOpen(false);
+                        }}
+                        className="w-full bg-[#131520] border border-[#232738] rounded-lg px-2 py-1 text-xs text-gray-100 outline-none"
+                      >
+                        <option value="">No project</option>
+                        {projects.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setConversationOverflowOpen(false);
+                      setIsExportModalOpen(true);
+                    }}
+                    className="w-full text-left px-2.5 py-2 rounded-xl hover:bg-white/10 text-gray-200 hover:text-white flex items-center gap-2 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5 text-purple-300" />
+                    <span>Export / Backup...</span>
+                  </button>
+
+                  {!isTemporaryChat && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setConversationOverflowOpen(false);
+                        onDeleteSession(currentSession.id);
+                      }}
+                      className="w-full text-left px-2.5 py-2 rounded-xl hover:bg-red-950/60 text-red-300 hover:text-red-200 flex items-center gap-2 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Delete Conversation</span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         </div>
+
+        {/* Temporary Chat Incognito Status Banner */}
+        {isTemporaryChat && (
+          <div className="px-4 py-1.5 bg-amber-950/40 border-b border-amber-500/35 flex items-center justify-between gap-2 text-[11px] text-amber-100">
+            <span className="flex items-center gap-1.5 truncate">
+              <EyeOff className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+              <span className="truncate">
+                Temporary Chat active — messages are kept in memory only and not saved to history or Smart Memory.
+              </span>
+            </span>
+            {onToggleTemporaryChat && (
+              <button
+                type="button"
+                onClick={onToggleTemporaryChat}
+                className="text-amber-300 hover:text-white font-bold underline cursor-pointer shrink-0"
+              >
+                Exit
+              </button>
+            )}
+          </div>
+        )}
 
         {/* Inline Session & Message Search Input for Mobile Viewports */}
         {showInlineSearch && (
@@ -3538,12 +4017,50 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   {/* Content View: Markdown + Syntax Code Copy + RTL detection + Search Highlight */}
                   {(viewMode === 'bilingual' || viewMode === 'original' || isUser) && (
                     isUser ? (
-                      <div
-                        dir={isRtlLanguage(msg.detectedLanguage, msg.content) ? 'rtl' : 'ltr'}
-                        className="text-sm sm:text-base leading-relaxed whitespace-pre-wrap text-gray-100"
-                      >
-                        <HighlightText text={msg.content} query={trimmedSearch} />
-                      </div>
+                      editingUserMsgId === msg.id ? (
+                        <div className="space-y-2 min-w-[220px] sm:min-w-[300px]">
+                          <textarea
+                            value={editingUserMsgContent}
+                            onChange={(e) => setEditingUserMsgContent(e.target.value)}
+                            rows={3}
+                            aria-label="Edit your prompt"
+                            className="w-full bg-[#090a0f]/90 border border-purple-400/60 rounded-xl p-2.5 text-sm text-white outline-none resize-y"
+                          />
+                          <div className="flex items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingUserMsgId(null);
+                                setEditingUserMsgContent('');
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-semibold text-gray-200 cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              disabled={!editingUserMsgContent.trim() || isLoading}
+                              onClick={async () => {
+                                const updated = editingUserMsgContent.trim();
+                                if (!updated) return;
+                                setEditingUserMsgId(null);
+                                setEditingUserMsgContent('');
+                                await onEditUserMessageAndResend?.(msg.id, updated);
+                              }}
+                              className="px-3 py-1 rounded-lg bg-purple-600 hover:bg-purple-500 disabled:opacity-45 text-xs font-bold text-white cursor-pointer"
+                            >
+                              Save &amp; Resend
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div
+                          dir={isRtlLanguage(msg.detectedLanguage, msg.content) ? 'rtl' : 'ltr'}
+                          className="text-sm sm:text-base leading-relaxed whitespace-pre-wrap text-gray-100"
+                        >
+                          <HighlightText text={msg.content} query={trimmedSearch} />
+                        </div>
+                      )
                     ) : (
                       <div className="space-y-2">
                         {msg.content && msg.content.trim().length > 0 ? (
@@ -4144,6 +4661,20 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       </span>
 
                       <div className="flex items-center gap-1.5">
+                        {onEditUserMessageAndResend && !isLoading && editingUserMsgId !== msg.id && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingUserMsgId(msg.id);
+                              setEditingUserMsgContent(msg.content);
+                            }}
+                            className="hover:text-purple-200 transition-colors p-1 cursor-pointer text-purple-200/80"
+                            title="Edit & Resend message"
+                            aria-label="Edit and resend message"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                         {onTogglePinMessage && (
                           <button
                             type="button"
@@ -4737,44 +5268,130 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   </div>
                 ) : (
                   <>
-                    {/* 1. PLUS (+) Button (4 Primary Chat Tools) */}
-                    <button
-                      type="button"
-                      onClick={() => setPlusMenuOpen((prev) => !prev)}
-                      aria-expanded={plusMenuOpen}
-                      aria-label="Open primary chat tools (Camera, Documents, Files, Location)"
-                      title="Primary Tools: Camera, Upload Documents, Upload Files, Location Sharing"
-                      className={`min-w-[42px] min-h-[42px] rounded-2xl flex items-center justify-center transition-all cursor-pointer shrink-0 border ${
-                        plusMenuOpen
-                          ? 'purple-glow-btn text-white border-purple-300/60'
-                          : 'bg-purple-950/60 hover:bg-purple-900/70 text-purple-200 border-purple-400/35'
-                      }`}
-                    >
-                      <Plus
-                        className={`w-5 h-5 transition-transform duration-200 ${
-                          plusMenuOpen ? 'rotate-45' : ''
+                    {/* 1. PLUS (+) Button & `@` Mention Tool Trigger */}
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setPlusMenuOpen((prev) => !prev)}
+                        aria-expanded={plusMenuOpen}
+                        aria-label="Open primary chat tools (Camera, Documents, Files, Location)"
+                        title="Primary Tools: Camera, Upload Documents, Upload Files, Location Sharing"
+                        className={`min-w-[42px] min-h-[42px] rounded-2xl flex items-center justify-center transition-all cursor-pointer border ${
+                          plusMenuOpen
+                            ? 'purple-glow-btn text-white border-purple-300/60'
+                            : 'bg-purple-950/60 hover:bg-purple-900/70 text-purple-200 border-purple-400/35'
                         }`}
-                      />
-                    </button>
+                      >
+                        <Plus
+                          className={`w-5 h-5 transition-transform duration-200 ${
+                            plusMenuOpen ? 'rotate-45' : ''
+                          }`}
+                        />
+                      </button>
 
-                    {/* 2. Message Input Field */}
-                    <textarea
-                      ref={textareaRef}
-                      rows={1}
-                      value={inputText}
-                      dir={isRtlLanguage(settings.uiLanguage, inputText) ? 'rtl' : 'ltr'}
-                      onChange={(e) => setInputText(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (shouldSubmitChatComposerKeyDown(e)) {
-                          e.preventDefault();
-                          void handleSend();
-                        }
-                      }}
-                      placeholder={t.inputPlaceholder || 'Ask Aadesh AI anything...'}
-                      aria-label="Message Aadesh AI"
-                      aria-keyshortcuts="Enter Control+Enter Meta+Enter"
-                      className="flex-1 min-w-0 bg-transparent text-gray-100 placeholder-purple-300/50 text-sm sm:text-[15px] py-2 px-1 outline-none font-medium resize-none min-h-[40px] max-h-36 overflow-y-auto leading-relaxed"
-                    />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMentionOpen(true);
+                          setMentionQuery('');
+                          setMentionSelectedIndex(0);
+                          if (textareaRef.current) {
+                            textareaRef.current.focus();
+                          }
+                        }}
+                        aria-label="Mention assistant or tool with @ symbol"
+                        title="Mention Tool / Assistant (@study, @image, @research, @document, @voice, @translator)"
+                        className="min-w-[38px] min-h-[42px] px-2 rounded-2xl bg-purple-950/60 hover:bg-purple-900/70 text-purple-200 border border-purple-400/35 flex items-center justify-center font-extrabold text-xs cursor-pointer transition-all shrink-0"
+                      >
+                        @
+                      </button>
+                    </div>
+
+                    {/* 2. Message Input Field & Mention Popup */}
+                    <div className="flex-1 relative min-w-0">
+                      {mentionOpen && (
+                        <div
+                          role="dialog"
+                          aria-label="Mention Assistant or Tool"
+                          className="absolute bottom-full mb-2 left-0 right-0 z-50 rounded-2xl glass-card border border-purple-400/40 p-2 shadow-[0_18px_48px_rgba(4,2,14,0.88)] space-y-1 max-h-60 overflow-y-auto"
+                        >
+                          <div className="px-3 py-1.5 text-[11px] font-bold text-purple-300 border-b border-white/10 flex items-center justify-between">
+                            <span>Mention Assistant or Tool</span>
+                            <span className="text-[10px] text-purple-200/60">Use Up/Down &amp; Enter</span>
+                          </div>
+                          <div className="space-y-1">
+                            {MENTION_TOOLS.filter((t) =>
+                              t.label.toLowerCase().includes(mentionQuery) ||
+                              t.id.toLowerCase().includes(mentionQuery) ||
+                              t.description.toLowerCase().includes(mentionQuery)
+                            ).map((tool, idx) => {
+                              const isSelected = idx === mentionSelectedIndex;
+                              return (
+                                <button
+                                  key={tool.id}
+                                  type="button"
+                                  onClick={() => handleSelectMentionTool(tool)}
+                                  className={`w-full px-3 py-2 rounded-xl text-left flex items-center gap-2.5 cursor-pointer transition-colors ${
+                                    isSelected ? 'bg-purple-600/35 border border-purple-400/50 text-white' : 'hover:bg-purple-600/20 text-purple-100'
+                                  }`}
+                                >
+                                  <span className="text-base shrink-0">{tool.icon}</span>
+                                  <div className="min-w-0 flex-1">
+                                    <div className="text-xs font-bold flex items-center gap-2">
+                                      <span>{tool.label}</span>
+                                      <span className="font-mono text-[10px] text-sky-300">@{tool.id}</span>
+                                    </div>
+                                    <div className="text-[10.5px] text-purple-200/70 truncate">{tool.description}</div>
+                                  </div>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+
+                      <textarea
+                        ref={textareaRef}
+                        rows={1}
+                        value={inputText}
+                        dir={isRtlLanguage(settings.uiLanguage, inputText) ? 'rtl' : 'ltr'}
+                        onChange={handleInputChange}
+                        onKeyDown={(e) => {
+                          if (mentionOpen && (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Enter')) {
+                            const filtered = MENTION_TOOLS.filter((t) =>
+                              t.label.toLowerCase().includes(mentionQuery) ||
+                              t.id.toLowerCase().includes(mentionQuery) ||
+                              t.description.toLowerCase().includes(mentionQuery)
+                            );
+                            if (filtered.length > 0) {
+                              if (e.key === 'ArrowDown') {
+                                e.preventDefault();
+                                setMentionSelectedIndex((prev) => (prev + 1) % filtered.length);
+                                return;
+                              }
+                              if (e.key === 'ArrowUp') {
+                                e.preventDefault();
+                                setMentionSelectedIndex((prev) => (prev - 1 + filtered.length) % filtered.length);
+                                return;
+                              }
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                handleSelectMentionTool(filtered[mentionSelectedIndex] || filtered[0]);
+                                return;
+                              }
+                            }
+                          }
+                          if (shouldSubmitChatComposerKeyDown(e)) {
+                            e.preventDefault();
+                            void handleSend();
+                          }
+                        }}
+                        placeholder={t.inputPlaceholder || 'Ask Aadesh AI anything (type @ for tools)...'}
+                        aria-label="Message Aadesh AI"
+                        aria-keyshortcuts="Enter Control+Enter Meta+Enter"
+                        className="w-full bg-transparent text-gray-100 placeholder-purple-300/50 text-sm sm:text-[15px] py-2 px-1 outline-none font-medium resize-none min-h-[40px] max-h-36 overflow-y-auto leading-relaxed"
+                      />
+                    </div>
 
                     {/* 3. Voice Assistant Microphone Button */}
                     <button

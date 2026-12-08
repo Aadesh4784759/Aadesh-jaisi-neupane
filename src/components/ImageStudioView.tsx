@@ -1281,6 +1281,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                   <img
                     src={activeImage.imageDataUrl}
                     alt={activeImage.prompt}
+                    decoding="async"
                     onClick={() =>
                       setLightboxImage({
                         url: activeImage.imageDataUrl,
@@ -1460,6 +1461,8 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                       <img
                         src={item.imageDataUrl}
                         alt={item.prompt}
+                        loading="lazy"
+                        decoding="async"
                         className="w-full h-full object-cover hover:scale-105 transition-transform duration-300"
                       />
                       {item.mode === 'edit' && (
