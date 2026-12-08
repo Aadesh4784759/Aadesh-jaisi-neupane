@@ -2458,9 +2458,17 @@ export async function loadFocusSessionsFromFirestore(userId: string): Promise<Fo
     );
     return snap.docs.map((d) => {
       const data = d.data();
-      const createdAtMs = data.createdAt ? new Date(data.createdAt).getTime() : Date.now();
-      const startedAtMs = data.startedAt ? new Date(data.startedAt).getTime() : createdAtMs;
-      const endedAtMs = data.endedAt ? new Date(data.endedAt).getTime() : createdAtMs;
+      const parseTime = (val: unknown): number => {
+        if (typeof val === 'number' && Number.isFinite(val)) return val;
+        if (typeof val === 'string' && val.trim()) {
+          const parsed = new Date(val).getTime();
+          return Number.isNaN(parsed) ? Date.now() : parsed;
+        }
+        return Date.now();
+      };
+      const createdAtMs = parseTime(data.createdAt);
+      const startedAtMs = parseTime(data.startedAt);
+      const endedAtMs = parseTime(data.endedAt);
       return {
         id: data.id || d.id,
         userId: uid,
@@ -2475,9 +2483,9 @@ export async function loadFocusSessionsFromFirestore(userId: string): Promise<Fo
           typeof data.completedPomodoros === 'number' && Number.isFinite(data.completedPomodoros)
             ? Math.max(0, Math.floor(data.completedPomodoros))
             : 0,
-        startedAt: Number.isFinite(startedAtMs) ? startedAtMs : createdAtMs,
-        endedAt: Number.isFinite(endedAtMs) ? endedAtMs : createdAtMs,
-        createdAt: Number.isFinite(createdAtMs) ? createdAtMs : Date.now(),
+        startedAt: startedAtMs,
+        endedAt: endedAtMs,
+        createdAt: createdAtMs,
       };
     });
   } catch (err) {
