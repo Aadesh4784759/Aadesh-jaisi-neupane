@@ -704,7 +704,7 @@ ${trimmed}`;
             </span>
           </div>
 
-          <div className="grid grid-cols-3 gap-2.5">
+          <div className="grid grid-cols-1 xs:grid-cols-3 gap-2.5">
             <div className="p-3 rounded-2xl v2-neu-inset text-center">
               <div className="text-[10px] font-bold uppercase text-purple-300">User Prompts</div>
               <div className="text-lg font-black text-white mt-1 tabular-nums">
@@ -732,7 +732,7 @@ ${trimmed}`;
           </div>
 
           <div className="space-y-2 pt-1">
-            <div className="flex items-center justify-between text-xs text-purple-200/80">
+            <div className="flex flex-wrap items-center justify-between gap-1.5 text-xs text-purple-200/80">
               <span>Input Modality Split</span>
               <span className="tabular-nums">
                 Text {textPercent}% · Voice {voicePercent}% · Vision {imagePercent}%
@@ -766,11 +766,11 @@ ${trimmed}`;
           </div>
 
           {user?.streakHistory && user.streakHistory.length > 0 && (
-            <div className="grid grid-cols-7 gap-1.5">
+            <div className="grid grid-cols-7 gap-1 sm:gap-1.5">
               {user.streakHistory.slice(-7).map((day) => (
                 <div
                   key={day.date}
-                  className={`p-2 rounded-xl border text-center ${
+                  className={`p-1 sm:p-2 rounded-xl border text-center min-w-0 ${
                     day.completed
                       ? 'bg-gradient-to-br from-purple-600/35 to-sky-600/30 border-sky-400/50 text-white'
                       : 'v2-neu-inset text-purple-300/60'

@@ -510,8 +510,8 @@ export const GamificationModal: React.FC<GamificationModalProps> = ({
         className="glass-card rounded-3xl max-w-2xl w-full border border-purple-500/50 shadow-2xl relative flex flex-col max-h-[90vh] max-h-[90dvh] overflow-hidden"
       >
         {/* Header */}
-        <div className="p-4 sm:p-5 border-b border-white/10 flex items-center justify-between bg-gradient-to-r from-purple-950/40 via-indigo-950/20 to-transparent shrink-0">
-          <div className="flex items-center gap-3">
+        <div className="p-3.5 sm:p-5 border-b border-white/10 flex items-start sm:items-center justify-between gap-2 bg-gradient-to-r from-purple-950/40 via-indigo-950/20 to-transparent shrink-0">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
             <motion.div
               initial={prefersReducedMotion ? { opacity: 0 } : { scale: 0.6, opacity: 0 }}
               animate={
@@ -528,12 +528,12 @@ export const GamificationModal: React.FC<GamificationModalProps> = ({
                     }
               }
               transition={{ duration: prefersReducedMotion ? 0.12 : 0.75, ease: [0.22, 1, 0.36, 1] }}
-              className="w-11 h-11 rounded-2xl bg-gradient-to-tr from-amber-400 via-orange-500 to-rose-500 flex items-center justify-center text-white shrink-0"
+              className="w-9 h-9 sm:w-11 sm:h-11 rounded-xl sm:rounded-2xl bg-gradient-to-tr from-amber-400 via-orange-500 to-rose-500 flex items-center justify-center text-white shrink-0"
             >
-              <Flame className="w-6 h-6 fill-white text-white" />
+              <Flame className="w-5 h-5 sm:w-6 sm:h-6 fill-white text-white" />
             </motion.div>
-            <div>
-              <h3 className="text-base sm:text-lg font-extrabold text-white flex flex-wrap items-center gap-2">
+            <div className="min-w-0 flex-1">
+              <h3 className="text-sm sm:text-lg font-extrabold text-white flex flex-wrap items-center gap-1.5 sm:gap-2">
                 <span>Activity Streak &amp; Gamification</span>
                 <motion.span
                   initial={prefersReducedMotion ? { opacity: 0 } : { scale: 0.7, opacity: 0 }}
@@ -555,7 +555,7 @@ export const GamificationModal: React.FC<GamificationModalProps> = ({
                     delay: prefersReducedMotion ? 0 : 0.1,
                     ease: [0.22, 1, 0.36, 1],
                   }}
-                  className="text-[11px] font-black px-2.5 py-0.5 rounded-full bg-gradient-to-r from-amber-400/30 to-orange-500/25 border border-amber-300/75 text-amber-200 inline-flex items-center gap-1"
+                  className="text-[10.5px] sm:text-[11px] font-black px-2 py-0.5 rounded-full bg-gradient-to-r from-amber-400/30 to-orange-500/25 border border-amber-300/75 text-amber-200 inline-flex items-center gap-1"
                 >
                   <Sparkles className="w-3 h-3 text-amber-300" />
                   <span>
@@ -565,18 +565,18 @@ export const GamificationModal: React.FC<GamificationModalProps> = ({
                   </span>
                 </motion.span>
               </h3>
-              <p className="text-xs text-gray-400">
+              <p className="text-[11px] sm:text-xs text-gray-400">
                 Track your consecutive interaction days from Firestore logs, XP points, and milestones
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <button
               type="button"
               onClick={handleShareStreak}
               disabled={isSharingStreak}
               aria-label="Share Streak Card"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gradient-to-r from-purple-600/90 via-indigo-600/90 to-amber-500/85 hover:from-purple-500 hover:via-indigo-500 hover:to-amber-400 text-white text-xs font-bold border border-purple-300/40 shadow-[0_0_16px_rgba(168,85,247,0.35)] cursor-pointer transition-all disabled:opacity-60 disabled:cursor-wait"
+              className="inline-flex items-center gap-1 px-2.5 sm:px-3 py-1.5 rounded-xl bg-gradient-to-r from-purple-600/90 via-indigo-600/90 to-amber-500/85 hover:from-purple-500 hover:via-indigo-500 hover:to-amber-400 text-white text-[11px] sm:text-xs font-bold border border-purple-300/40 shadow-[0_0_16px_rgba(168,85,247,0.35)] cursor-pointer transition-all disabled:opacity-60 disabled:cursor-wait"
             >
               {isSharingStreak ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -589,7 +589,7 @@ export const GamificationModal: React.FC<GamificationModalProps> = ({
             <button
               onClick={onClose}
               aria-label="Close Activity Streak and Gamification modal"
-              className="w-8 h-8 rounded-full bg-[#131520] border border-[#232738] text-gray-400 hover:text-white flex items-center justify-center cursor-pointer transition-colors"
+              className="w-8 h-8 rounded-full bg-[#131520] border border-[#232738] text-gray-400 hover:text-white flex items-center justify-center cursor-pointer transition-colors shrink-0"
             >
               <X className="w-4 h-4" />
             </button>
@@ -1106,7 +1106,7 @@ export const GamificationModal: React.FC<GamificationModalProps> = ({
           </div>
 
           {/* Main Streak & XP Scoreboard */}
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 xs:grid-cols-2 gap-3">
             <div className="p-4 rounded-2xl bg-[#090a0f] border border-amber-500/40 relative overflow-hidden shadow-[0_0_20px_rgba(245,158,11,0.12)]">
               <div className="flex items-center justify-between text-xs text-amber-400 font-bold mb-1">
                 <span className="flex items-center gap-1.5">

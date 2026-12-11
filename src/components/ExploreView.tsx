@@ -668,7 +668,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                   aria-label="Optional Birth Date"
                   className="min-h-[42px] px-3 py-2 rounded-xl bg-[#0c081a] border border-purple-400/30 text-xs text-white outline-none"
                 />
-                <div className="grid grid-cols-2 gap-1.5">
+                <div className="grid grid-cols-1 xs:grid-cols-2 gap-1.5">
                   <input
                     type="time"
                     value={birthTime}

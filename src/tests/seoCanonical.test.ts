@@ -107,8 +107,11 @@ test('index.html has approved title, description, canonical, Open Graph, Twitter
   assert.equal(org?.logo?.height, 512);
   assert.equal(org?.sameAs, undefined, 'Must not attach unverified sameAs social links');
 
+  const websiteEntities = graphLd['@graph'].filter((e: any) => e['@type'] === 'WebSite');
+  assert.equal(websiteEntities.length, 1, 'Homepage must contain exactly one WebSite entity');
   assert.equal(website?.['@id'], 'https://aadesh-ai-global.web.app/#website');
   assert.equal(website?.name, 'Aadesh AI Global');
+  assert.deepEqual(website?.alternateName, ['Aadesh AI', 'aadesh-ai-global.web.app']);
   assert.equal(website?.url, 'https://aadesh-ai-global.web.app/');
   assert.equal(website?.description, expectedDesc);
   assert.deepEqual(
@@ -221,6 +224,8 @@ test('Official raster favicon, Apple touch icon, maskable 512 icon, 512x512 logo
     const htmlContent = fs.readFileSync(pub(htmlRel), 'utf-8');
     assert.ok(htmlContent.includes('<link rel="icon" type="image/png" sizes="48x48" href="/favicon-48x48.png" />'));
     assert.ok(htmlContent.includes('<meta name="application-name" content="Aadesh AI Global" />'));
+    assert.doesNotMatch(htmlContent, /rel=["']shortcut icon["']/i);
+    assert.doesNotMatch(htmlContent, /<link[^>]+rel=["']icon["'][^>]+sizes=["'](?:16x16|32x32)["']/i);
     const hrefAssets = [...htmlContent.matchAll(/<link[^>]+href=["'](\/[^"'#?]+\.(?:ico|png|svg|json))["']/gi)].map(
       (m) => m[1]
     );

@@ -492,7 +492,7 @@ export const MoreToolWorkspace: React.FC<MoreToolWorkspaceProps> = ({
       )}
 
       {toolId === 'writing-assist' && (
-        <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
+        <div className="grid grid-cols-2 xs:grid-cols-3 sm:grid-cols-6 gap-1.5">
           {['article', 'social post', 'report', 'essay', 'story', 'product copy'].map((f) => (
             <button
               key={f}

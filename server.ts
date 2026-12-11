@@ -432,10 +432,21 @@ const envPort = process.env.PORT ? Number(process.env.PORT) : undefined;
 const nginxPort = process.env.NGINX_PORT ? Number(process.env.NGINX_PORT) : undefined;
 const defaultAppPort = Number(process.env.DEFAULT_APP_PORT) || 3000;
 
-// In dev, never collide with NGINX_PORT (e.g. 8080) even if .env omits PORT
+const isBundledServerJs =
+  typeof import.meta !== 'undefined' &&
+  Boolean(import.meta.url) &&
+  path.basename(fileURLToPath(import.meta.url)) === 'server.js';
+const isProductionRuntime =
+  process.env.NODE_ENV === 'production' ||
+  Boolean(process.env.VERCEL) ||
+  Boolean(process.env.VERCEL_ENV) ||
+  isBundledServerJs;
+
+// In local dev, avoid colliding with NGINX_PORT (e.g. 8080) if --port wasn't passed;
+// in Cloud Run / production runtime (server.js), honor PORT directly.
 const PORT =
   (cliPort && Number.isFinite(cliPort) ? cliPort : undefined) ??
-  (process.env.NODE_ENV !== 'production' && envPort && nginxPort && envPort === nginxPort
+  (!isProductionRuntime && envPort && nginxPort && envPort === nginxPort
     ? defaultAppPort
     : envPort) ??
   defaultAppPort;
@@ -8823,7 +8834,7 @@ app.use((err: any, req: Request, res: Response, _next: NextFunction): void => {
 
 // Vite middleware in dev or static files in local production
 async function startServer() {
-  if (process.env.NODE_ENV !== 'production' && !process.env.VERCEL && !process.env.VERCEL_ENV) {
+  if (!isProductionRuntime) {
     const vitePackage = 'vite';
     const { createServer } = await import(/* @vite-ignore */ vitePackage);
     const vite = await createServer({
@@ -8866,19 +8877,23 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
+    const distDir = path.resolve(safeDirname, 'dist');
+    app.get(['/healthz', '/_ah/health'], (_req: Request, res: Response) => {
+      res.status(200).json({ ok: true, status: 'ok' });
+    });
     app.get('/ai-assistant-for-students/', (_req: Request, res: Response) => {
       res.redirect(301, '/ai-assistant-for-students');
     });
     app.get('/ai-assistant-for-students', (_req: Request, res: Response) => {
       res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-      res.sendFile(path.resolve(safeDirname, 'dist', 'ai-assistant-for-students.html'));
+      res.sendFile(path.resolve(distDir, 'ai-assistant-for-students.html'));
     });
     app.get('/about/', (_req: Request, res: Response) => {
       res.redirect(301, '/about');
     });
     app.get('/about', (_req: Request, res: Response) => {
       res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-      res.sendFile(path.resolve(safeDirname, 'dist', 'about.html'));
+      res.sendFile(path.resolve(distDir, 'about.html'));
     });
     app.get('/seo-preview/', (_req: Request, res: Response) => {
       res.redirect(301, '/seo-preview');
@@ -8886,23 +8901,78 @@ async function startServer() {
     app.get('/seo-preview', (_req: Request, res: Response) => {
       res.setHeader('X-Robots-Tag', 'noindex, nofollow');
       res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-      res.sendFile(path.resolve(safeDirname, 'dist', 'seo-preview.html'));
+      res.sendFile(path.resolve(distDir, 'seo-preview.html'));
     });
-    app.use(express.static(path.resolve(safeDirname, 'dist')));
+    app.use(
+      express.static(distDir, {
+        setHeaders: (res, filePath) => {
+          const normalized = filePath.replace(/\\/g, '/');
+          const fileName = path.basename(normalized);
+          if (
+            fileName === 'index.html' ||
+            fileName === 'about.html' ||
+            fileName === 'ai-assistant-for-students.html' ||
+            fileName === 'seo-preview.html' ||
+            fileName === 'manifest.json' ||
+            fileName === 'sw.js'
+          ) {
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+            return;
+          }
+          if (fileName === 'robots.txt' || fileName === 'sitemap.xml' || fileName === 'sitemap.txt' || fileName === 'sitemap.xsl') {
+            res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+            return;
+          }
+          if (normalized.includes('/assets/')) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+            return;
+          }
+          if (fileName === 'favicon.ico') {
+            res.setHeader('Content-Type', 'image/x-icon');
+            res.setHeader('Cache-Control', 'public, max-age=86400');
+            return;
+          }
+          if (fileName.endsWith('.svg')) {
+            res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
+            res.setHeader('Cache-Control', 'public, max-age=86400');
+            return;
+          }
+          if (
+            /\.(?:png|jpe?g|webp|ico)$/i.test(fileName)
+          ) {
+            res.setHeader('Cache-Control', 'public, max-age=86400');
+          }
+        },
+      })
+    );
     app.get('*', (_req: Request, res: Response) => {
-      res.sendFile(path.resolve(safeDirname, 'dist', 'index.html'));
+      const indexFile = path.resolve(distDir, 'index.html');
+      if (fs.existsSync(indexFile)) {
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+        res.sendFile(indexFile);
+      } else {
+        res.status(503).send('Application bundle missing. Run npm run build first.');
+      }
     });
   }
 
-  app.listen(PORT, HOST, () => {
+  const httpServer = app.listen(PORT, HOST, () => {
     const candidates = getCandidateModels();
     console.log(`Aadesh AI server active on http://${HOST}:${PORT} (primary model: ${candidates[0]})`);
+  });
+
+  httpServer.on('error', (err) => {
+    console.error('Failed to bind HTTP server:', err);
+    process.exit(1);
   });
 }
 
 // Only start HTTP listener locally; on Vercel or test imports, /api/index.ts or tests use exported helpers directly
 if (!process.env.VERCEL && !process.env.VERCEL_ENV && !process.env.AADESH_SKIP_SERVER_LISTEN) {
-  void startServer();
+  startServer().catch((err) => {
+    console.error('Fatal server startup error:', err);
+    process.exit(1);
+  });
 }
 
 export { app };

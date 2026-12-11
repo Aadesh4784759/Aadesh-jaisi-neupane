@@ -800,7 +800,7 @@ export const OwnerControlPanel: React.FC<OwnerControlPanelProps> = ({
               }
             }
           }}
-          className="v2-neu-inset border border-white/15 focus:border-sky-400 rounded-xl px-3 py-2 text-xs text-white bg-slate-950/90 min-w-[240px]"
+          className="v2-neu-inset border border-white/15 focus:border-sky-400 rounded-xl px-3 py-2 text-xs text-white bg-slate-950/90 w-full sm:w-auto sm:min-w-[240px] max-w-full"
         >
           {users.map((u) => (
             <option key={u.uid} value={u.uid}>

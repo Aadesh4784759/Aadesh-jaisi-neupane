@@ -1,13 +1,13 @@
 // Aadesh AI Global Hub Service Worker
-const CACHE_NAME = 'aadesh-ai-v7';
+const CACHE_NAME = 'aadesh-ai-v8';
 const STATIC_ASSETS = [
-  '/manifest.json',
+  '/favicon.ico',
   '/icon.svg',
-  '/favicon-16x16.png',
-  '/favicon-32x32.png',
   '/favicon-48x48.png',
   '/favicon.png',
   '/favicon-192x192.png',
+  '/apple-touch-icon.png',
+  '/logo-512.png',
   '/maskable-icon-512x512.png',
 ];
 
@@ -51,7 +51,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Always network-first for HTML / navigation so deployments never serve stale index.html -> old JS hashes
+  // Always network-first for HTML, navigation, and manifest.json so deployments never serve stale entrypoints or manifest metadata
   const acceptHeader = event.request.headers.get('accept') || '';
   const isNavigationOrHtml =
     event.request.mode === 'navigate' ||
@@ -59,6 +59,7 @@ self.addEventListener('fetch', (event) => {
     pathname === '/' ||
     pathname === '/about' ||
     pathname === '/ai-assistant-for-students' ||
+    pathname === '/manifest.json' ||
     pathname.endsWith('/index.html') ||
     pathname.endsWith('.html');
 
@@ -75,39 +76,57 @@ self.addEventListener('fetch', (event) => {
           return networkResponse;
         })
         .catch(() =>
-          caches.match(event.request).then((cached) => cached || caches.match('/index.html'))
+          caches.match(event.request).then((cached) => cached || (pathname === '/manifest.json' ? Response.error() : caches.match('/index.html')))
         )
     );
     return;
   }
 
-  const isCacheableStaticAsset =
-    pathname.startsWith('/assets/') ||
-    STATIC_ASSETS.includes(pathname) ||
-    pathname === '/favicon.ico' ||
-    pathname === '/apple-touch-icon.png' ||
-    pathname === '/logo-512.png' ||
-    pathname === '/og-image.jpg';
-
-  if (!isCacheableStaticAsset) {
+  // Cache-first only for hashed immutable Vite bundle assets
+  if (pathname.startsWith('/assets/')) {
+    event.respondWith(
+      caches.match(event.request).then((cachedResponse) => {
+        if (cachedResponse) {
+          return cachedResponse;
+        }
+        return fetch(event.request).then((networkResponse) => {
+          if (networkResponse && networkResponse.status === 200) {
+            const copy = networkResponse.clone();
+            caches.open(CACHE_NAME).then((cache) => {
+              cache.put(event.request, copy);
+            });
+          }
+          return networkResponse;
+        });
+      })
+    );
     return;
   }
 
-  // Cache-first only for hashed immutable static assets and icons
+  const isBrandOrIconAsset =
+    STATIC_ASSETS.includes(pathname) ||
+    pathname === '/og-image.jpg';
+
+  if (!isBrandOrIconAsset) {
+    return;
+  }
+
+  // Stale-while-revalidate for favicons and brand images so updates propagate cleanly without blocking offline use
   event.respondWith(
     caches.match(event.request).then((cachedResponse) => {
-      if (cachedResponse) {
-        return cachedResponse;
-      }
-      return fetch(event.request).then((networkResponse) => {
-        if (networkResponse && networkResponse.status === 200) {
-          const copy = networkResponse.clone();
-          caches.open(CACHE_NAME).then((cache) => {
-            cache.put(event.request, copy);
-          });
-        }
-        return networkResponse;
-      });
+      const networkFetch = fetch(event.request)
+        .then((networkResponse) => {
+          if (networkResponse && networkResponse.status === 200) {
+            const copy = networkResponse.clone();
+            caches.open(CACHE_NAME).then((cache) => {
+              cache.put(event.request, copy);
+            });
+          }
+          return networkResponse;
+        })
+        .catch(() => cachedResponse);
+
+      return cachedResponse || networkFetch;
     })
   );
 });

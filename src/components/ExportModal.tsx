@@ -256,7 +256,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({ isOpen, onClose, sessi
             <label className="text-xs font-bold text-gray-300 uppercase tracking-wider block">
               1. Choose Export File Format
             </label>
-            <div className="grid grid-cols-3 gap-2.5">
+            <div className="grid grid-cols-1 xs:grid-cols-3 gap-2 sm:gap-2.5">
               {/* Formatted Text */}
               <button
                 type="button"
@@ -371,17 +371,17 @@ export const ExportModal: React.FC<ExportModalProps> = ({ isOpen, onClose, sessi
         </div>
 
         {/* Modal Footer Actions */}
-        <div className="p-4 sm:p-6 border-t border-white/10 flex items-center justify-between gap-3 bg-[#0d0f17]/90">
+        <div className="p-4 sm:p-6 border-t border-white/10 flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 bg-[#0d0f17]/90">
           <button
             type="button"
             onClick={handleCopy}
-            className="px-4 py-2.5 rounded-xl bg-[#131520] hover:bg-white/5 border border-[#232738] text-xs font-semibold text-gray-200 flex items-center gap-2 transition-colors cursor-pointer"
+            className="px-3.5 sm:px-4 py-2.5 rounded-xl bg-[#131520] hover:bg-white/5 border border-[#232738] text-xs font-semibold text-gray-200 flex items-center gap-2 transition-colors cursor-pointer"
           >
             {copied ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
             <span>{copied ? 'Copied to Clipboard' : 'Copy Content'}</span>
           </button>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={onClose}

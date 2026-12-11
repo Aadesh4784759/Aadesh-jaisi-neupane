@@ -129,27 +129,33 @@ export function registerAndroidLifecycleAndBackHandler(handlers: {
       const { Keyboard } = await import('@capacitor/keyboard');
       if (disposed) return;
 
-      const showHandle = await Keyboard.addListener('keyboardWillShow', (info) => {
+      const handleShow = (info?: { keyboardHeight?: number }) => {
         const height = Number(info?.keyboardHeight || 0);
         if (typeof document !== 'undefined') {
           document.body.classList.add('keyboard-open');
           document.documentElement.style.setProperty('--keyboard-height', `${height}px`);
         }
         handlers.onKeyboardVisibilityChange?.(true, height);
-      });
-      cleanups.push(() => {
-        void showHandle.remove();
-      });
+      };
 
-      const hideHandle = await Keyboard.addListener('keyboardWillHide', () => {
+      const handleHide = () => {
         if (typeof document !== 'undefined') {
           document.body.classList.remove('keyboard-open');
           document.documentElement.style.setProperty('--keyboard-height', '0px');
         }
         handlers.onKeyboardVisibilityChange?.(false, 0);
-      });
+      };
+
+      const willShowHandle = await Keyboard.addListener('keyboardWillShow', handleShow);
+      const didShowHandle = await Keyboard.addListener('keyboardDidShow', handleShow);
+      const willHideHandle = await Keyboard.addListener('keyboardWillHide', handleHide);
+      const didHideHandle = await Keyboard.addListener('keyboardDidHide', handleHide);
+
       cleanups.push(() => {
-        void hideHandle.remove();
+        void willShowHandle.remove();
+        void didShowHandle.remove();
+        void willHideHandle.remove();
+        void didHideHandle.remove();
       });
     } catch {
       // Keyboard plugin unavailable

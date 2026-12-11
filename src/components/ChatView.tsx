@@ -23,10 +23,8 @@ import {
   ArrowUpRight,
   Globe2,
   HelpCircle,
-  Lightbulb,
   FileText,
   FileCode,
-  SlidersHorizontal,
   Square,
   Share2,
   ExternalLink,
@@ -301,7 +299,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onSendChatImage,
   onStopGeneration,
   onRetryPersistMessage,
-  onUpdateSessionTargetLang,
+  onUpdateSessionTargetLang: _onUpdateSessionTargetLang,
   onTranslateMessage,
   onFeedbackMessage,
   onTogglePinMessage,
@@ -420,9 +418,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
   useEffect(() => {
     if (!mentionOpen) return;
     const handleClickOutside = (e: MouseEvent | TouchEvent) => {
+      const target = e.target as HTMLElement | null;
       if (
         mentionPopupRef.current &&
-        !mentionPopupRef.current.contains(e.target as Node)
+        !mentionPopupRef.current.contains(target)
       ) {
         setMentionOpen(false);
       }
@@ -496,18 +495,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [reactionPickerMsgId, setReactionPickerMsgId] = useState<string | null>(null);
   const [sessionsSidebarOpen, setSessionsSidebarOpen] = useState(false);
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
-  const [exportDropdownOpen, setExportDropdownOpen] = useState(false);
   const [exportToast, setExportToast] = useState<string | null>(null);
   const [recordingDuration, setRecordingDuration] = useState(0);
-  const [showInlineSearch, setShowInlineSearch] = useState(false);
   const [pinnedCollapsed, setPinnedCollapsed] = useState(false);
   const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
   const [lightboxImage, setLightboxImage] = useState<LightboxImageData | null>(null);
   const [drawerSearchQuery, setDrawerSearchQuery] = useState<string>('');
   const [drawerDateFilter, setDrawerDateFilter] = useState<string>('');
-  const [sessionSearchDropdownOpen, setSessionSearchDropdownOpen] = useState(false);
-  const [langSwitcherOpen, setLangSwitcherOpen] = useState(false);
-  const [langSearchQuery, setLangSearchQuery] = useState('');
   const [providerSwitcherOpen, setProviderSwitcherOpen] = useState(false);
   const [chatProviderTestFeedback, setChatProviderTestFeedback] = useState<{
     provider: AIProviderId;
@@ -552,34 +546,21 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const longPressTimerRef = useRef<number | null>(null);
   const longPressOriginRef = useRef<{ x: number; y: number } | null>(null);
   const justTriggeredQuickContextRef = useRef<boolean>(false);
-  const langSwitcherRef = useRef<HTMLDivElement>(null);
-  const langSearchInputRef = useRef<HTMLInputElement>(null);
   const providerSwitcherRef = useRef<HTMLDivElement>(null);
-  const sessionSearchRef = useRef<HTMLDivElement>(null);
   const conversationOverflowRef = useRef<HTMLDivElement>(null);
   const composerAreaRef = useRef<HTMLDivElement>(null);
   const documentOnlyInputRef = useRef<HTMLInputElement>(null);
 
-  // Close Quick Language Switcher, Provider Switcher, Session Search Dropdown, PLUS menu, Overflow menu, and Folder Assign popover
+  // Close Provider Switcher, PLUS menu, Overflow menu, and Folder Assign popover
   useEffect(() => {
-    if (!langSwitcherOpen && !providerSwitcherOpen && !folderAssignSessionId && !sessionSearchDropdownOpen && !plusMenuOpen && !conversationOverflowOpen) return;
+    if (!providerSwitcherOpen && !folderAssignSessionId && !plusMenuOpen && !conversationOverflowOpen) return;
     const handleOutsideClick = (e: MouseEvent | TouchEvent) => {
       const target = e.target as HTMLElement | null;
       if (plusMenuOpen && composerAreaRef.current && !composerAreaRef.current.contains(target)) {
         setPlusMenuOpen(false);
       }
-      if (langSwitcherOpen && langSwitcherRef.current && !langSwitcherRef.current.contains(target)) {
-        setLangSwitcherOpen(false);
-      }
       if (providerSwitcherOpen && providerSwitcherRef.current && !providerSwitcherRef.current.contains(target)) {
         setProviderSwitcherOpen(false);
-      }
-      if (
-        sessionSearchDropdownOpen &&
-        sessionSearchRef.current &&
-        !sessionSearchRef.current.contains(target)
-      ) {
-        setSessionSearchDropdownOpen(false);
       }
       if (
         conversationOverflowOpen &&
@@ -595,10 +576,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const handleEscape = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setPlusMenuOpen(false);
-        setLangSwitcherOpen(false);
         setProviderSwitcherOpen(false);
-        setSessionSearchDropdownOpen(false);
         setFolderAssignSessionId(null);
+        setConversationOverflowOpen(false);
       }
     };
     window.addEventListener('mousedown', handleOutsideClick);
@@ -609,17 +589,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       window.removeEventListener('touchstart', handleOutsideClick);
       window.removeEventListener('keydown', handleEscape);
     };
-  }, [langSwitcherOpen, providerSwitcherOpen, folderAssignSessionId, sessionSearchDropdownOpen, plusMenuOpen]);
-
-  useEffect(() => {
-    if (langSwitcherOpen) {
-      setLangSearchQuery('');
-      const timer = window.setTimeout(() => {
-        langSearchInputRef.current?.focus();
-      }, 40);
-      return () => window.clearTimeout(timer);
-    }
-  }, [langSwitcherOpen]);
+  }, [providerSwitcherOpen, folderAssignSessionId, plusMenuOpen, conversationOverflowOpen]);
 
   const clearLongPressTimer = () => {
     if (longPressTimerRef.current !== null) {
@@ -810,7 +780,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
     if (chosen) {
       onSearchChange?.(chosen);
       setDrawerSearchQuery(chosen);
-      setShowInlineSearch(true);
       setExportToast(`Searching related term: "${chosen}"`);
       setTimeout(() => setExportToast(null), 2400);
     }
@@ -1580,7 +1549,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
       setExportToast('Markdown backup saved locally!');
     }
 
-    setExportDropdownOpen(false);
     setTimeout(() => setExportToast(null), 3000);
   };
 
@@ -1873,27 +1841,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
     setCollapsedFolders((prev) => ({ ...prev, [targetFolder]: false }));
     handleQuickAssignFolder(droppedId, targetFolder);
-  };
-
-  const quickSwitcherFilteredLangs = SUPPORTED_LANGUAGES.filter((lang) => {
-    const q = langSearchQuery.trim().toLowerCase();
-    if (!q) return true;
-    return (
-      lang.name.toLowerCase().includes(q) ||
-      lang.nativeName.toLowerCase().includes(q) ||
-      lang.code.toLowerCase().includes(q) ||
-      lang.region.toLowerCase().includes(q)
-    );
-  });
-
-  const handleQuickSelectLanguage = (langCode: string) => {
-    onUpdateSessionTargetLang(langCode);
-    setLangSwitcherOpen(false);
-    const chosen = SUPPORTED_LANGUAGES.find((l) => l.code === langCode);
-    if (chosen) {
-      setExportToast(`Target language switched to ${chosen.flag} ${chosen.name}`);
-      setTimeout(() => setExportToast(null), 2200);
-    }
   };
 
   const renderSessionRow = ({
@@ -2613,8 +2560,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
       {/* MAIN CHAT STREAM CONTAINER */}
       <div className="flex-1 min-w-0 flex flex-col h-full min-h-0 bg-transparent overflow-hidden relative">
         {/* Session Sub-Header Controls */}
-        <div className="glass-nav px-3 sm:px-4 py-2 border-b border-[#232738] flex items-center justify-between gap-2 z-20">
-          <div className="flex items-center gap-2 min-w-0">
+        <div className="glass-nav px-2 sm:px-4 py-1.5 sm:py-2 border-b border-[#232738] flex items-center justify-between gap-1.5 sm:gap-2 z-20 min-w-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
             <button
               type="button"
               onClick={() => setSessionsSidebarOpen(!sessionsSidebarOpen)}
@@ -2628,9 +2575,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
             >
               <Layers className="w-3.5 h-3.5 text-purple-400 shrink-0" />
               <span className="hidden sm:inline">Conversation Log</span>
-              <span className="sm:hidden">Log</span>
+              <span className="hidden xs:inline sm:hidden">Log</span>
             </button>
-            <div className="flex items-center gap-2 min-w-0">
+            <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
               <span
                 className={`w-2 h-2 rounded-full animate-pulse shrink-0 ${
                   isTemporaryChat ? 'bg-amber-400' : 'bg-emerald-400'
@@ -2645,7 +2592,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     }
                     setIsRenamingActiveChat(false);
                   }}
-                  className="flex items-center gap-1"
+                  className="flex items-center gap-1 min-w-0"
                 >
                   <input
                     type="text"
@@ -2656,22 +2603,22 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       if (e.key === 'Escape') setIsRenamingActiveChat(false);
                     }}
                     aria-label="Rename current conversation"
-                    className="bg-[#090a0f] border border-purple-400 rounded-lg px-2 py-0.5 text-xs text-white w-36 sm:w-52 outline-none"
+                    className="bg-[#090a0f] border border-purple-400 rounded-lg px-2 py-0.5 text-xs text-white w-28 xs:w-36 sm:w-52 outline-none"
                   />
                   <button
                     type="submit"
-                    className="px-2 py-0.5 rounded-lg bg-purple-600 text-white text-[11px] font-bold cursor-pointer"
+                    className="px-2 py-0.5 rounded-lg bg-purple-600 text-white text-[11px] font-bold cursor-pointer shrink-0"
                   >
                     Save
                   </button>
                 </form>
               ) : (
-                <h2 className="text-xs sm:text-sm font-bold text-white truncate max-w-[130px] sm:max-w-[230px]">
+                <h2 className="text-xs sm:text-sm font-bold text-white truncate max-w-[90px] xs:max-w-[125px] sm:max-w-[230px]">
                   {isTemporaryChat ? 'Temporary Chat' : currentSession.title}
                 </h2>
               )}
               {isTemporaryChat && (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border border-amber-400/45 bg-amber-950/60 text-amber-200 text-[10px] font-bold uppercase tracking-wider shrink-0">
+                <span className="inline-flex items-center gap-1 px-1.5 sm:px-2 py-0.5 rounded-lg border border-amber-400/45 bg-amber-950/60 text-amber-200 text-[10px] font-bold uppercase tracking-wider shrink-0">
                   <EyeOff className="w-3 h-3 text-amber-400 shrink-0" />
                   <span className="hidden sm:inline">Incognito</span>
                 </span>
@@ -2692,8 +2639,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center space-x-1.5 sm:space-x-2 shrink-0">
-            {/* Two AI Modes Switcher: AI Chatbot vs AI Agent */}
+          <div className="flex items-center gap-1 sm:gap-2 shrink-0">
+            {/* Two AI Modes Switcher: Chatbot vs Agent */}
             <div
               className="inline-flex items-center p-0.5 rounded-xl bg-[#090a0f] border border-[#232738]"
               role="tablist"
@@ -2704,372 +2651,29 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 role="tab"
                 aria-selected={aiMode === 'chatbot'}
                 onClick={() => setAiMode('chatbot')}
-                className={`px-2 sm:px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 transition-all duration-200 active:scale-95 cursor-pointer ${
+                className={`px-2 sm:px-2.5 py-1 rounded-lg text-[10.5px] sm:text-[11px] font-bold flex items-center gap-1 transition-all duration-200 active:scale-95 cursor-pointer whitespace-nowrap ${
                   aiMode === 'chatbot'
                     ? 'bg-purple-600/40 text-purple-100 border border-purple-400/50 shadow-[0_0_12px_rgba(139,92,246,0.28)]'
                     : 'text-gray-400 hover:text-white hover:bg-white/5 border border-transparent'
                 }`}
               >
-                <Sparkles className="w-3 h-3 text-purple-400" />
-                <span className="hidden sm:inline">Chatbot</span>
+                <Sparkles className="w-3 h-3 text-purple-400 shrink-0" />
+                <span>Chatbot</span>
               </button>
               <button
                 type="button"
                 role="tab"
                 aria-selected={aiMode === 'agent'}
                 onClick={() => setAiMode('agent')}
-                className={`px-2 sm:px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 transition-all duration-200 active:scale-95 cursor-pointer ${
+                className={`px-2 sm:px-2.5 py-1 rounded-lg text-[10.5px] sm:text-[11px] font-bold flex items-center gap-1 transition-all duration-200 active:scale-95 cursor-pointer whitespace-nowrap ${
                   aiMode === 'agent'
                     ? 'bg-cyan-600/35 text-cyan-100 border border-cyan-400/50 shadow-[0_0_14px_rgba(34,211,238,0.3)]'
                     : 'text-gray-400 hover:text-white hover:bg-white/5 border border-transparent'
                 }`}
               >
-                <Bot className="w-3 h-3 text-cyan-400" />
-                <span className="hidden sm:inline">Agent</span>
+                <Bot className="w-3 h-3 text-cyan-400 shrink-0" />
+                <span>Agent</span>
               </button>
-            </div>
-
-            {/* Inline Conversation Session Search Bar (Filters existing sessions by title or content keywords) */}
-            <div className="relative hidden md:block" ref={sessionSearchRef}>
-              <div className="relative flex items-center">
-                <Search className="w-3.5 h-3.5 text-purple-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="text"
-                  value={drawerSearchQuery}
-                  onFocus={() => setSessionSearchDropdownOpen(true)}
-                  onChange={(e) => {
-                    setDrawerSearchQuery(e.target.value);
-                    setSessionSearchDropdownOpen(true);
-                  }}
-                  placeholder="Search sessions by title or content..."
-                  aria-label="Filter existing sessions by title or content keywords"
-                  className="w-48 lg:w-60 bg-[#131520] border border-[#232738] focus:border-purple-500 rounded-xl pl-8 pr-7 py-1 text-xs text-gray-200 placeholder-gray-500 outline-none transition-all"
-                />
-                {drawerSearchQuery && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setDrawerSearchQuery('');
-                      setSessionSearchDropdownOpen(false);
-                    }}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 hover:text-white cursor-pointer"
-                    aria-label="Clear session search"
-                  >
-                    <X className="w-3 h-3" />
-                  </button>
-                )}
-              </div>
-
-              {sessionSearchDropdownOpen && trimmedDrawerQuery && (
-                <div
-                  role="listbox"
-                  aria-label="Matching conversation sessions"
-                  className="absolute right-0 mt-2 w-80 max-w-[90vw] glass-card rounded-2xl border border-purple-500/45 shadow-2xl p-2 z-50 space-y-1.5"
-                >
-                  <div className="flex items-center justify-between px-2 py-1 border-b border-white/10 text-[10px] font-bold uppercase tracking-wider text-purple-300">
-                    <span>Matching Sessions ({filteredSessions.length})</span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSessionsSidebarOpen(true);
-                        setSessionSearchDropdownOpen(false);
-                      }}
-                      className="text-gray-400 hover:text-white normal-case font-semibold cursor-pointer"
-                    >
-                      Open Logs
-                    </button>
-                  </div>
-
-                  {filteredSessions.length === 0 ? (
-                    <div className="py-4 px-3 text-center text-xs text-gray-400">
-                      No sessions match "{trimmedDrawerQuery}"
-                    </div>
-                  ) : (
-                    <div className="max-h-64 overflow-y-auto space-y-1 pr-0.5">
-                      {filteredSessions.slice(0, 8).map(({ session: s, matchCount, snippet }) => (
-                        <button
-                          key={`quick-session-${s.id}`}
-                          type="button"
-                          onClick={() => {
-                            onSelectSession(s.id);
-                            if (matchCount > 0 && onSearchChange) {
-                              onSearchChange(trimmedDrawerQuery);
-                            }
-                            setSessionSearchDropdownOpen(false);
-                          }}
-                          className={`w-full text-left p-2 rounded-xl border transition-colors cursor-pointer space-y-0.5 ${
-                            s.id === currentSession.id
-                              ? 'bg-purple-900/45 border-purple-400/50 text-white'
-                              : 'bg-[#131520]/80 hover:bg-white/10 border-white/5 text-gray-200'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-xs font-semibold truncate">
-                              <HighlightText text={s.title} query={trimmedDrawerQuery} />
-                            </span>
-                            {matchCount > 0 && (
-                              <span className="text-[10px] text-amber-300 font-semibold shrink-0">
-                                {matchCount} {matchCount === 1 ? 'hit' : 'hits'}
-                              </span>
-                            )}
-                          </div>
-                          {snippet && (
-                            <p className="text-[10px] text-purple-200/80 truncate">
-                              <HighlightText text={snippet} query={trimmedDrawerQuery} />
-                            </p>
-                          )}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-
-            {onSearchChange && (
-              <button
-                type="button"
-                onClick={() => setShowInlineSearch((prev) => !prev)}
-                className={`md:hidden p-1.5 rounded-xl border transition-colors cursor-pointer ${
-                  showInlineSearch || trimmedSearch || trimmedDrawerQuery
-                    ? 'bg-amber-950/60 border-amber-500/50 text-amber-300'
-                    : 'bg-[#131520] border-[#232738] text-gray-300 hover:text-white'
-                }`}
-                title="Search sessions and messages"
-                aria-label="Toggle session and message search"
-              >
-                <Search className="w-3.5 h-3.5" />
-              </button>
-            )}
-
-
-
-            {/* Quick Language Switcher Dropdown */}
-            <div className="relative" ref={langSwitcherRef}>
-              <button
-                type="button"
-                onClick={() => {
-                  setLangSwitcherOpen((prev) => !prev);
-                  setExportDropdownOpen(false);
-                }}
-                aria-haspopup="listbox"
-                aria-expanded={langSwitcherOpen}
-                aria-label="Quick Language Switcher"
-                title="Quick Language Switcher: change active session target language"
-                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-xl border text-xs transition-all cursor-pointer shadow-sm ${
-                  langSwitcherOpen
-                    ? 'bg-purple-900/50 border-purple-400/70 text-white'
-                    : 'bg-[#131520] hover:bg-purple-900/30 border-[#232738] hover:border-purple-500/40 text-purple-200'
-                }`}
-              >
-                <Languages className="w-3.5 h-3.5 text-purple-400 shrink-0" />
-                <span className="text-[11px] text-gray-400 hidden lg:inline">Target:</span>
-                <span className="text-sm leading-none">{targetLangObj.flag}</span>
-                <span className="font-semibold text-xs truncate max-w-[82px] sm:max-w-[125px]">
-                  {targetLangObj.name}
-                </span>
-                <ChevronDown
-                  className={`w-3 h-3 text-gray-400 transition-transform duration-150 ${
-                    langSwitcherOpen ? 'rotate-180 text-purple-300' : ''
-                  }`}
-                />
-              </button>
-
-              {langSwitcherOpen && (
-                <div
-                  role="listbox"
-                  aria-label="Select active session target language"
-                  className="absolute right-0 mt-2 w-72 sm:w-80 glass-card rounded-2xl border border-purple-500/45 shadow-2xl p-2.5 z-50 animate-in fade-in zoom-in-95 duration-150 space-y-2"
-                >
-                  <div className="flex items-center justify-between px-1">
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-purple-300 flex items-center gap-1.5">
-                      <Globe2 className="w-3.5 h-3.5 text-purple-400" />
-                      <span>Quick Language Switcher</span>
-                    </span>
-                    <span className="text-[10px] text-gray-400 font-mono uppercase">
-                      {targetLangObj.code}
-                    </span>
-                  </div>
-
-                  {/* Filter Input */}
-                  <div className="relative">
-                    <Search className="w-3.5 h-3.5 text-gray-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <input
-                      ref={langSearchInputRef}
-                      type="text"
-                      value={langSearchQuery}
-                      onChange={(e) => setLangSearchQuery(e.target.value)}
-                      placeholder="Filter language (Nepali, Spanish, ja...)"
-                      aria-label="Filter target languages"
-                      className="w-full bg-[#090a0f] border border-[#232738] focus:border-purple-500 rounded-xl pl-8 pr-7 py-1.5 text-xs text-white placeholder-gray-500 outline-none"
-                    />
-                    {langSearchQuery && (
-                      <button
-                        type="button"
-                        onClick={() => setLangSearchQuery('')}
-                        className="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 hover:text-white cursor-pointer"
-                        aria-label="Clear language search"
-                      >
-                        <X className="w-3 h-3" />
-                      </button>
-                    )}
-                  </div>
-
-                  {/* Quick One-Tap Popular Picks */}
-                  {!langSearchQuery.trim() && (
-                    <div className="flex items-center gap-1 flex-wrap px-0.5">
-                      {['en', 'ne', 'hi', 'es', 'ja', 'ar'].map((code) => {
-                        const l = SUPPORTED_LANGUAGES.find((item) => item.code === code);
-                        if (!l) return null;
-                        const active = currentSession.targetLanguage === l.code;
-                        return (
-                          <button
-                            key={`quick-${l.code}`}
-                            type="button"
-                            onClick={() => handleQuickSelectLanguage(l.code)}
-                            className={`px-2 py-0.5 rounded-lg border text-[10px] font-semibold flex items-center gap-1 transition-all cursor-pointer ${
-                              active
-                                ? 'bg-purple-600/45 border-purple-400 text-white'
-                                : 'bg-[#090a0f] border-white/10 text-gray-300 hover:border-purple-400/50 hover:text-white'
-                            }`}
-                          >
-                            <span>{l.flag}</span>
-                            <span>{l.name}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-
-                  {/* Full Scrollable Language List */}
-                  <div className="max-h-60 overflow-y-auto space-y-0.5 pr-1">
-                    {quickSwitcherFilteredLangs.length === 0 ? (
-                      <div className="py-4 text-center text-xs text-gray-400">
-                        No languages match "{langSearchQuery}"
-                      </div>
-                    ) : (
-                      quickSwitcherFilteredLangs.map((lang) => {
-                        const isSelected = currentSession.targetLanguage === lang.code;
-                        return (
-                          <button
-                            key={lang.code}
-                            type="button"
-                            role="option"
-                            aria-selected={isSelected}
-                            onClick={() => handleQuickSelectLanguage(lang.code)}
-                            className={`w-full px-2.5 py-2 rounded-xl text-left text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer ${
-                              isSelected
-                                ? 'bg-purple-600/35 border border-purple-400/50 text-white font-bold'
-                                : 'hover:bg-white/10 text-gray-200 border border-transparent'
-                            }`}
-                          >
-                            <div className="flex items-center gap-2 min-w-0">
-                              <span className="text-base leading-none shrink-0">{lang.flag}</span>
-                              <div className="min-w-0">
-                                <div className="truncate flex items-center gap-1.5">
-                                  <span>{lang.name}</span>
-                                  <span className="text-[11px] text-purple-300/90 font-normal truncate">
-                                    {lang.nativeName}
-                                  </span>
-                                </div>
-                                <div className="text-[9px] text-gray-400 flex items-center gap-1.5">
-                                  <span>{lang.region}</span>
-                                  {lang.rtl && (
-                                    <span className="px-1 rounded bg-amber-950/60 text-amber-300 border border-amber-500/30">
-                                      RTL
-                                    </span>
-                                  )}
-                                </div>
-                              </div>
-                            </div>
-                            {isSelected && <Check className="w-3.5 h-3.5 text-purple-300 shrink-0" />}
-                          </button>
-                        );
-                      })
-                    )}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* Active AI Voice Persona Badge */}
-            <div className="hidden lg:flex items-center gap-1.5 bg-[#131520] border border-purple-500/30 px-2.5 py-1 rounded-xl text-xs text-purple-300">
-              <Sparkles className="w-3.5 h-3.5 text-purple-400" />
-              <span className="capitalize font-semibold">{settings.voicePersona || 'friendly'} Voice</span>
-            </div>
-
-            {/* Export Chat Dropdown & Trigger */}
-            <div className="relative">
-              <button
-                onClick={() => setExportDropdownOpen(!exportDropdownOpen)}
-                className="p-1.5 sm:px-2.5 sm:py-1 rounded-xl bg-[#131520] hover:bg-purple-900/30 border border-[#232738] hover:border-purple-500/40 text-purple-300 text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer shadow-sm"
-                title="Export Conversation History & Local Backup"
-              >
-                <Download className="w-3.5 h-3.5 text-purple-400" />
-                <span className="hidden sm:inline">Export</span>
-                <ChevronDown className="w-3 h-3 text-gray-400" />
-              </button>
-
-              {/* Export Dropdown Menu */}
-              {exportDropdownOpen && (
-                <div className="absolute right-0 mt-2 w-64 glass-card rounded-2xl p-2 border border-purple-500/40 shadow-2xl z-50 animate-in fade-in zoom-in-95 duration-150 space-y-1">
-                  <div className="text-[10px] font-bold text-gray-400 uppercase tracking-wider px-2 py-1 border-b border-white/5">
-                    Save Local Backup (.txt / .json)
-                  </div>
-
-                  <button
-                    onClick={() => handleQuickExport('txt')}
-                    className="w-full text-left p-2 rounded-xl text-xs hover:bg-purple-900/30 text-gray-200 hover:text-white flex items-center justify-between transition-colors cursor-pointer group"
-                  >
-                    <div className="flex items-center gap-2">
-                      <FileText className="w-4 h-4 text-purple-400" />
-                      <div>
-                        <div className="font-semibold">Formatted Text (.txt)</div>
-                        <div className="text-[10px] text-gray-400">Timestamped conversation transcript</div>
-                      </div>
-                    </div>
-                  </button>
-
-                  <button
-                    onClick={() => handleQuickExport('json')}
-                    className="w-full text-left p-2 rounded-xl text-xs hover:bg-purple-900/30 text-gray-200 hover:text-white flex items-center justify-between transition-colors cursor-pointer group"
-                  >
-                    <div className="flex items-center gap-2">
-                      <FileCode className="w-4 h-4 text-purple-400" />
-                      <div>
-                        <div className="font-semibold">Structured JSON (.json)</div>
-                        <div className="text-[10px] text-gray-400">Complete raw backup data</div>
-                      </div>
-                    </div>
-                  </button>
-
-                  <button
-                    onClick={() => handleQuickExport('md')}
-                    className="w-full text-left p-2 rounded-xl text-xs hover:bg-purple-900/30 text-gray-200 hover:text-white flex items-center justify-between transition-colors cursor-pointer group"
-                  >
-                    <div className="flex items-center gap-2">
-                      <Download className="w-4 h-4 text-purple-400" />
-                      <div>
-                        <div className="font-semibold">Markdown (.md)</div>
-                        <div className="text-[10px] text-gray-400">Formatted documentation</div>
-                      </div>
-                    </div>
-                  </button>
-
-                  <div className="pt-1 border-t border-white/5">
-                    <button
-                      onClick={() => {
-                        setExportDropdownOpen(false);
-                        setIsExportModalOpen(true);
-                      }}
-                      className="w-full text-center py-1.5 px-2 rounded-lg bg-purple-900/30 hover:bg-purple-900/60 text-purple-300 text-[11px] font-semibold border border-purple-500/30 transition-all flex items-center justify-center gap-1.5 cursor-pointer"
-                    >
-                      <SlidersHorizontal className="w-3 h-3 text-purple-400" />
-                      <span>Customize & Preview Backup...</span>
-                    </button>
-                  </div>
-                </div>
-              )}
             </div>
 
             {/* Temporary Chat (Incognito) Toggle */}
@@ -3109,11 +2713,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             <div className="relative" ref={conversationOverflowRef}>
               <button
                 type="button"
-                onClick={() => {
-                  setConversationOverflowOpen((prev) => !prev);
-                  setExportDropdownOpen(false);
-                  setLangSwitcherOpen(false);
-                }}
+                onClick={() => setConversationOverflowOpen((prev) => !prev)}
                 aria-haspopup="menu"
                 aria-expanded={conversationOverflowOpen}
                 aria-label="Conversation options"
@@ -3127,7 +2727,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 <div
                   role="menu"
                   aria-label="Conversation actions"
-                  className="absolute right-0 mt-2 w-60 glass-card rounded-2xl p-2 border border-purple-500/45 shadow-2xl z-50 space-y-1 text-xs"
+                  className="absolute right-0 mt-2 w-60 max-w-[calc(100vw-1rem)] glass-card rounded-2xl p-2 border border-purple-500/45 shadow-2xl z-50 space-y-1 text-xs"
                 >
                   {onRenameSession && !isTemporaryChat && (
                     <button
@@ -3170,19 +2770,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     </div>
                   )}
 
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setConversationOverflowOpen(false);
-                      setIsExportModalOpen(true);
-                    }}
-                    className="w-full text-left px-2.5 py-2 rounded-xl hover:bg-white/10 text-gray-200 hover:text-white flex items-center gap-2 cursor-pointer"
-                  >
-                    <Download className="w-3.5 h-3.5 text-purple-300" />
-                    <span>Export / Backup...</span>
-                  </button>
-
                   {!isTemporaryChat && (
                     <button
                       type="button"
@@ -3220,78 +2807,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
               >
                 Exit
               </button>
-            )}
-          </div>
-        )}
-
-        {/* Inline Session & Message Search Input for Mobile Viewports */}
-        {showInlineSearch && (
-          <div className="md:hidden px-4 py-2 bg-[#0c0e17] border-b border-[#232738] space-y-2">
-            <div className="relative flex-1">
-              <Search className="w-3.5 h-3.5 text-purple-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="text"
-                autoFocus
-                value={drawerSearchQuery}
-                onChange={(e) => {
-                  setDrawerSearchQuery(e.target.value);
-                  onSearchChange?.(e.target.value);
-                }}
-                placeholder="Search sessions by title or content..."
-                aria-label="Search sessions by title or content keywords"
-                className="w-full bg-[#131520] border border-[#232738] focus:border-purple-500 rounded-xl pl-8 pr-7 py-1.5 text-xs text-gray-200 placeholder-gray-500 outline-none"
-              />
-              {(drawerSearchQuery || searchFilter) && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDrawerSearchQuery('');
-                    onSearchChange?.('');
-                  }}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 hover:text-white cursor-pointer"
-                  aria-label="Clear search"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </div>
-
-            {trimmedDrawerQuery && (
-              <div className="max-h-40 overflow-y-auto space-y-1">
-                {filteredSessions.length === 0 ? (
-                  <p className="text-[11px] text-gray-400 px-1">
-                    No sessions match "{trimmedDrawerQuery}"
-                  </p>
-                ) : (
-                  filteredSessions.slice(0, 5).map(({ session: s, matchCount, snippet }) => (
-                    <button
-                      key={`mob-session-${s.id}`}
-                      type="button"
-                      onClick={() => {
-                        onSelectSession(s.id);
-                        setShowInlineSearch(false);
-                      }}
-                      className="w-full text-left px-2.5 py-1.5 rounded-xl bg-[#131520] hover:bg-purple-900/30 border border-white/10 text-xs flex items-center justify-between gap-2 cursor-pointer"
-                    >
-                      <div className="min-w-0">
-                        <div className="font-semibold text-white truncate">
-                          <HighlightText text={s.title} query={trimmedDrawerQuery} />
-                        </div>
-                        {snippet && (
-                          <div className="text-[10px] text-purple-200/80 truncate">
-                            <HighlightText text={snippet} query={trimmedDrawerQuery} />
-                          </div>
-                        )}
-                      </div>
-                      {matchCount > 0 && (
-                        <span className="text-[10px] text-amber-300 font-semibold shrink-0">
-                          {matchCount} hits
-                        </span>
-                      )}
-                    </button>
-                  ))
-                )}
-              </div>
             )}
           </div>
         )}
@@ -3584,7 +3099,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
           {/* Centered Main Chat Welcome Screen: Logo + Personalized Greeting + 4 Interactive Cards */}
           {!trimmedSearch && displayedMessages.length === 0 && (
-            <div className="min-h-[60vh] flex flex-col items-center justify-center text-center py-6 px-2 sm:px-4 space-y-6 max-w-2xl mx-auto">
+            <div className="min-h-[50vh] sm:min-h-[60vh] flex flex-col items-center justify-center text-center py-3 sm:py-6 px-2 sm:px-4 space-y-3.5 sm:space-y-6 max-w-2xl mx-auto">
               <motion.div
                 initial={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.9, y: 12 }}
                 animate={prefersReducedMotion ? { opacity: 1 } : { opacity: 1, scale: 1, y: 0 }}
@@ -3602,7 +3117,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 initial={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: 10 }}
                 animate={prefersReducedMotion ? { opacity: 1 } : { opacity: 1, y: 0 }}
                 transition={{ duration: 0.4, delay: 0.08 }}
-                className="space-y-2"
+                className="space-y-1.5 sm:space-y-2"
               >
                 <div className="text-sm sm:text-base font-bold text-purple-300">
                   Hello, {user?.nickname?.trim() || user?.name?.trim() || 'Friend'}!
@@ -3615,79 +3130,45 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 </p>
               </motion.div>
 
-              {/* 4 Interactive Feature Cards */}
-              <div className="grid grid-cols-2 gap-3 w-full max-w-xl pt-2 text-left">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setInputText('Help me learn something fascinating step by step: ');
-                    window.setTimeout(() => textareaRef.current?.focus(), 20);
-                  }}
-                  className="glass-card glass-card-hover p-4 rounded-2xl border border-purple-400/30 flex flex-col gap-2 cursor-pointer group min-h-[104px]"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="w-9 h-9 rounded-xl bg-purple-500/25 border border-purple-400/40 flex items-center justify-center text-purple-200">
-                      <Lightbulb className="w-4 h-4" />
-                    </span>
-                    <ArrowUpRight className="w-4 h-4 text-purple-300/70 group-hover:text-white group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-transform" />
-                  </div>
-                  <div>
-                    <div className="text-sm font-bold text-white">Help Me</div>
-                    <div className="text-xs text-purple-200/75">Learn something.</div>
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setActivePlusTool('translation')}
-                  className="glass-card glass-card-hover p-4 rounded-2xl border border-purple-400/30 flex flex-col gap-2 cursor-pointer group min-h-[104px]"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="w-9 h-9 rounded-xl bg-violet-500/25 border border-violet-400/40 flex items-center justify-center text-violet-200">
-                      <Languages className="w-4 h-4" />
-                    </span>
-                    <ArrowUpRight className="w-4 h-4 text-purple-300/70 group-hover:text-white group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-transform" />
-                  </div>
-                  <div>
-                    <div className="text-sm font-bold text-white">Translation</div>
-                    <div className="text-xs text-purple-200/75">Translate anything.</div>
-                  </div>
-                </button>
-
+              {/* 2 Core Feature Cards: Write A Program & Transfer */}
+              <div
+                data-testid="dashboard-feature-cards"
+                className="grid grid-cols-1 xs:grid-cols-2 gap-2.5 sm:gap-3.5 w-full max-w-xl pt-1 sm:pt-2 text-left"
+              >
                 <button
                   type="button"
                   onClick={() => {
                     setInputText('Write a clean, well-documented program for: ');
                     window.setTimeout(() => textareaRef.current?.focus(), 20);
                   }}
-                  className="glass-card glass-card-hover p-4 rounded-2xl border border-purple-400/30 flex flex-col gap-2 cursor-pointer group min-h-[104px]"
+                  className="glass-card glass-card-hover p-3.5 sm:p-4 rounded-2xl border border-purple-400/30 flex flex-col gap-1.5 sm:gap-2 cursor-pointer group min-h-[88px] sm:min-h-[104px]"
                 >
                   <div className="flex items-center justify-between">
-                    <span className="w-9 h-9 rounded-xl bg-fuchsia-500/25 border border-fuchsia-400/40 flex items-center justify-center text-fuchsia-200">
+                    <span className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-fuchsia-500/25 border border-fuchsia-400/40 flex items-center justify-center text-fuchsia-200">
                       <Code2 className="w-4 h-4" />
                     </span>
                     <ArrowUpRight className="w-4 h-4 text-purple-300/70 group-hover:text-white group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-transform" />
                   </div>
                   <div>
-                    <div className="text-sm font-bold text-white">Write A Program</div>
-                    <div className="text-xs text-purple-200/75">Code with me.</div>
+                    <div className="text-xs sm:text-sm font-bold text-white">Write A Program</div>
+                    <div className="text-[11px] sm:text-xs text-purple-200/75">Code with me.</div>
                   </div>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => onOpenTransfer?.()}
-                  className="glass-card glass-card-hover p-4 rounded-2xl border border-purple-400/30 flex flex-col gap-2 cursor-pointer group min-h-[104px]"
+                  className="glass-card glass-card-hover p-3.5 sm:p-4 rounded-2xl border border-purple-400/30 flex flex-col gap-1.5 sm:gap-2 cursor-pointer group min-h-[88px] sm:min-h-[104px]"
                 >
                   <div className="flex items-center justify-between">
-                    <span className="w-9 h-9 rounded-xl bg-indigo-500/25 border border-indigo-400/40 flex items-center justify-center text-indigo-200">
+                    <span className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-indigo-500/25 border border-indigo-400/40 flex items-center justify-center text-indigo-200">
                       <ArrowLeftRight className="w-4 h-4" />
                     </span>
                     <ArrowUpRight className="w-4 h-4 text-purple-300/70 group-hover:text-white group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-transform" />
                   </div>
                   <div>
-                    <div className="text-sm font-bold text-white">Transfer</div>
-                    <div className="text-xs text-purple-200/75">Send files.</div>
+                    <div className="text-xs sm:text-sm font-bold text-white">Transfer</div>
+                    <div className="text-[11px] sm:text-xs text-purple-200/75">Send files.</div>
                   </div>
                 </button>
               </div>
@@ -4897,10 +4378,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
         {/* SMART BOTTOM-ANCHORED GLASS MESSAGE BOX: ONLY [+] [Message Input] [Voice Mic] [Send] */}
         <div
-          className={`shrink-0 z-20 w-full px-2.5 sm:px-6 pt-2 bg-gradient-to-t from-[#070510]/95 via-[#070510]/70 to-transparent transition-[padding] duration-150 ${
+          className={`shrink-0 z-30 w-full px-2 sm:px-6 pt-2 bg-gradient-to-t from-[#070510]/95 via-[#070510]/70 to-transparent transition-[padding] duration-150 ${
             isKeyboardOpen
               ? 'pb-[max(0.5rem,env(safe-area-inset-bottom))]'
-              : 'pb-[calc(5.5rem+env(safe-area-inset-bottom))]'
+              : 'pb-[calc(5.5rem+env(safe-area-inset-bottom))] sm:pb-[calc(5.75rem+env(safe-area-inset-bottom))]'
           }`}
         >
           <div className="max-w-3xl mx-auto w-full space-y-2 relative" ref={composerAreaRef}>
@@ -5317,28 +4798,120 @@ export const ChatView: React.FC<ChatViewProps> = ({
               </div>
             )}
 
-            {/* CLEAN 4-CONTROL GLASS CHATBOX: [+] [Message Input] [Voice Assistant Mic] [Send] */}
-            <div className="glow-input-container">
-              <div className="glow-input-inner px-2 sm:px-3 py-2 flex items-end gap-1.5 sm:gap-2">
+            {/* @ MENTION TOOL SUGGESTION POPUP (Anchored cleanly to composer without horizontal overflow or covering welcome heading) */}
+            {mentionOpen && (() => {
+              const filteredTools = MENTION_TOOLS.filter((t) =>
+                t.label.toLowerCase().includes(mentionQuery) ||
+                t.id.toLowerCase().includes(mentionQuery) ||
+                t.description.toLowerCase().includes(mentionQuery)
+              );
+              return (
+                <div
+                  ref={mentionPopupRef}
+                  role="dialog"
+                  aria-label="Mention Assistant or Tool"
+                  className={`absolute bottom-full mb-2 left-0 w-full sm:max-w-md z-50 rounded-2xl glass-card border border-purple-400/45 p-2.5 shadow-[0_18px_48px_rgba(4,2,14,0.94)] flex flex-col gap-2 overflow-hidden [@media(max-height:460px)]:!max-h-[min(7.5rem,30dvh)] ${
+                    isKeyboardOpen
+                      ? 'max-h-[min(10.5rem,36dvh)] sm:max-h-[min(15rem,44dvh)]'
+                      : 'max-h-[min(13rem,36dvh)] sm:max-h-[min(17rem,46dvh)]'
+                  }`}
+                >
+                  <div className="px-1.5 pt-0.5 flex items-center justify-between gap-2 text-[11px] font-bold text-purple-300 shrink-0">
+                    <span>Mention Assistant or Tool</span>
+                    <button
+                      type="button"
+                      onClick={() => setMentionOpen(false)}
+                      aria-label="Close mention tool menu"
+                      className="text-purple-200/75 hover:text-white cursor-pointer text-[10px] px-1.5 py-0.5 rounded-lg hover:bg-white/10"
+                    >
+                      Esc ✕
+                    </button>
+                  </div>
+                  <input
+                    ref={mentionSearchInputRef}
+                    type="text"
+                    value={mentionQuery}
+                    onChange={(e) => {
+                      setMentionQuery(e.target.value.toLowerCase());
+                      setMentionSelectedIndex(0);
+                    }}
+                    onKeyDown={(e) => {
+                      if (filteredTools.length === 0) return;
+                      if (e.key === 'ArrowDown') {
+                        e.preventDefault();
+                        setMentionSelectedIndex((prev) => (prev + 1) % filteredTools.length);
+                      } else if (e.key === 'ArrowUp') {
+                        e.preventDefault();
+                        setMentionSelectedIndex((prev) => (prev - 1 + filteredTools.length) % filteredTools.length);
+                      } else if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleSelectMentionTool(filteredTools[mentionSelectedIndex] || filteredTools[0]);
+                      }
+                    }}
+                    placeholder="Search tools (@study, @image, @research...)"
+                    aria-label="Search mention tools"
+                    className="w-full px-3 py-1.5 rounded-xl bg-[#0e091f] border border-purple-400/35 focus:border-sky-400 text-xs text-white placeholder-purple-300/50 outline-none shrink-0"
+                  />
+                  <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain scroll-pane space-y-1 pr-0.5">
+                    {filteredTools.length === 0 ? (
+                      <div className="px-3 py-3 text-center text-[11px] text-purple-200/65">
+                        No matching tools for &ldquo;{mentionQuery}&rdquo;.
+                      </div>
+                    ) : (
+                      filteredTools.map((tool, idx) => {
+                        const isSelected = idx === mentionSelectedIndex;
+                        return (
+                          <button
+                            key={tool.id}
+                            type="button"
+                            onClick={() => handleSelectMentionTool(tool)}
+                            className={`w-full px-2.5 sm:px-3 py-2 rounded-xl text-left flex items-start gap-2.5 cursor-pointer transition-colors ${
+                              isSelected
+                                ? 'bg-purple-600/35 border border-purple-400/50 text-white'
+                                : 'hover:bg-purple-600/20 text-purple-100 border border-transparent'
+                            }`}
+                          >
+                            <span className="text-base shrink-0 mt-0.5">{tool.icon}</span>
+                            <div className="min-w-0 flex-1">
+                              <div className="text-xs font-bold flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                                <span>{tool.label}</span>
+                                <span className="font-mono text-[10px] text-sky-300">@{tool.id}</span>
+                              </div>
+                              <div className="text-[10.5px] sm:text-[11px] text-purple-200/75 leading-snug line-clamp-2 sm:line-clamp-none">
+                                {tool.description}
+                              </div>
+                            </div>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* CLEAN 4-CONTROL GLASS CHATBOX: [+] [@] [Message Input] [Voice Assistant Mic] [Send] */}
+            <div className="glow-input-container w-full max-w-full">
+              <div className="glow-input-inner px-1.5 sm:px-3 py-1.5 sm:py-2 flex items-end gap-1 sm:gap-2 min-w-0 w-full">
                 {isRecording ? (
                   /* VISUAL AUDIO-WAVE ANIMATION & STOP BUTTON OVERLAY */
-                  <div className="flex-1 flex items-center justify-between gap-2 sm:gap-3 py-1 animate-in fade-in zoom-in-95 duration-150">
-                    <div className="flex items-center gap-2 shrink-0">
-                      <span className="w-3 h-3 rounded-full bg-red-500 recording-pulse shrink-0" />
-                      <div className="flex flex-col">
-                        <span className="text-xs font-bold text-red-300 flex items-center gap-1.5 leading-tight">
+                  <div className="flex-1 min-w-0 flex items-center justify-between gap-1.5 sm:gap-3 py-1 animate-in fade-in zoom-in-95 duration-150">
+                    <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 shrink">
+                      <span className="w-2.5 h-2.5 sm:w-3 sm:h-3 rounded-full bg-red-500 recording-pulse shrink-0" />
+                      <div className="flex flex-col min-w-0">
+                        <span className="text-xs font-bold text-red-300 flex items-center gap-1.5 leading-tight whitespace-nowrap">
                           <span>Listening...</span>
                           <span className="text-[10px] text-gray-400 font-mono tabular-nums">
                             00:{recordingDuration < 10 ? `0${recordingDuration}` : recordingDuration}
                           </span>
                         </span>
-                        <span className="text-[10px] text-purple-300/80 font-medium max-w-[120px] sm:max-w-xs truncate">
+                        <span className="text-[10px] text-purple-300/80 font-medium max-w-[115px] xs:max-w-[160px] sm:max-w-xs truncate">
                           {voiceInterimTranscript ? `"${voiceInterimTranscript}"` : 'Speak now...'}
                         </span>
                       </div>
                     </div>
 
-                    <div className="flex-1 flex items-center justify-center gap-1 sm:gap-1.5 h-8 px-2 overflow-hidden">
+                    <div className="hidden xs:flex flex-1 min-w-0 items-center justify-center gap-1 sm:gap-1.5 h-8 px-1.5 sm:px-2 overflow-hidden">
                       {[35, 75, 45, 90, 60, 100, 70, 85, 40, 95, 65, 80, 50, 90, 40, 70, 55, 30].map((h, i) => (
                         <span
                           key={i}
@@ -5352,7 +4925,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       ))}
                     </div>
 
-                    <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
                       <button
                         type="button"
                         onClick={() => {
@@ -5360,8 +4933,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
                           setIsRecording(false);
                           setVoiceInterimTranscript('');
                         }}
-                        className="p-2 min-w-[40px] min-h-[40px] rounded-xl bg-gray-800/80 hover:bg-gray-700 text-gray-300 hover:text-white text-xs cursor-pointer transition-colors"
+                        className="p-1.5 sm:p-2 min-w-[36px] min-h-[36px] sm:min-w-[40px] sm:min-h-[40px] rounded-xl bg-gray-800/80 hover:bg-gray-700 text-gray-300 hover:text-white text-xs cursor-pointer transition-colors"
                         title="Cancel listening"
+                        aria-label="Cancel listening"
                       >
                         ✕
                       </button>
@@ -5376,7 +4950,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                             handleSend(finalSpeech, true);
                           }
                         }}
-                        className="bg-gradient-to-r from-red-600 via-rose-600 to-red-500 hover:from-red-500 hover:to-rose-400 text-white font-bold py-2 px-3.5 min-h-[40px] rounded-xl text-xs flex items-center gap-1.5 shadow-lg shadow-red-600/40 cursor-pointer"
+                        className="bg-gradient-to-r from-red-600 via-rose-600 to-red-500 hover:from-red-500 hover:to-rose-400 text-white font-bold py-1.5 sm:py-2 px-2.5 sm:px-3.5 min-h-[36px] sm:min-h-[40px] rounded-xl text-xs flex items-center gap-1.5 shadow-lg shadow-red-600/40 cursor-pointer"
                         title="Stop listening and send"
                       >
                         <Square className="w-3.5 h-3.5 fill-white text-white" />
@@ -5386,143 +4960,33 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   </div>
                 ) : (
                   <>
-                    {/* 1. PLUS (+) Button & `@` Mention Tool Trigger */}
-                    <div className="flex items-center gap-1.5 shrink-0">
+                    {/* 1. PLUS (+) Button */}
+                    <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
                       <button
                         type="button"
-                        onClick={() => setPlusMenuOpen((prev) => !prev)}
+                        onClick={() => {
+                          setMentionOpen(false);
+                          setPlusMenuOpen((prev) => !prev);
+                        }}
                         aria-expanded={plusMenuOpen}
                         aria-label="Open primary chat tools (Camera, Documents, Files, Location)"
                         title="Primary Tools: Camera, Upload Documents, Upload Files, Location Sharing"
-                        className={`min-w-[42px] min-h-[42px] rounded-2xl flex items-center justify-center transition-all cursor-pointer border ${
+                        className={`w-9 h-9 sm:w-auto sm:h-auto sm:min-w-[42px] sm:min-h-[42px] rounded-xl sm:rounded-2xl flex items-center justify-center transition-all cursor-pointer border shrink-0 ${
                           plusMenuOpen
                             ? 'purple-glow-btn text-white border-purple-300/60'
                             : 'bg-purple-950/60 hover:bg-purple-900/70 text-purple-200 border-purple-400/35'
                         }`}
                       >
                         <Plus
-                          className={`w-5 h-5 transition-transform duration-200 ${
+                          className={`w-4 h-4 sm:w-5 sm:h-5 transition-transform duration-200 ${
                             plusMenuOpen ? 'rotate-45' : ''
                           }`}
                         />
                       </button>
-
-                      <button
-                        type="button"
-                        data-testid="chat-mention-button"
-                        onClick={() => {
-                          setMentionOpen((prev) => {
-                            const next = !prev;
-                            if (next) {
-                              setMentionQuery('');
-                              setMentionSelectedIndex(0);
-                              window.setTimeout(() => mentionSearchInputRef.current?.focus(), 30);
-                            }
-                            return next;
-                          });
-                        }}
-                        aria-expanded={mentionOpen}
-                        aria-label="Mention assistant or tool with @ symbol"
-                        title="Mention Tool / Assistant (@study, @image, @research, @document, @voice, @translator)"
-                        className={`min-w-[38px] min-h-[42px] px-2 rounded-2xl border flex items-center justify-center font-extrabold text-xs cursor-pointer transition-all shrink-0 ${
-                          mentionOpen || selectedMentionTool
-                            ? 'purple-glow-btn text-white border-purple-300/60'
-                            : 'bg-purple-950/60 hover:bg-purple-900/70 text-purple-200 border-purple-400/35'
-                        }`}
-                      >
-                        @
-                      </button>
                     </div>
 
-                    {/* 2. Message Input Field & Mention Popup */}
-                    <div className="flex-1 relative min-w-0">
-                      {mentionOpen && (() => {
-                        const filteredTools = MENTION_TOOLS.filter((t) =>
-                          t.label.toLowerCase().includes(mentionQuery) ||
-                          t.id.toLowerCase().includes(mentionQuery) ||
-                          t.description.toLowerCase().includes(mentionQuery)
-                        );
-                        return (
-                          <div
-                            ref={mentionPopupRef}
-                            role="dialog"
-                            aria-label="Mention Assistant or Tool"
-                            className="absolute bottom-full mb-2 left-0 w-[min(92vw,380px)] sm:w-full z-50 rounded-2xl glass-card border border-purple-400/40 p-2.5 shadow-[0_18px_48px_rgba(4,2,14,0.92)] space-y-2 max-h-72 overflow-y-auto"
-                          >
-                            <div className="px-1.5 pt-0.5 flex items-center justify-between gap-2 text-[11px] font-bold text-purple-300">
-                              <span>Mention Assistant or Tool</span>
-                              <button
-                                type="button"
-                                onClick={() => setMentionOpen(false)}
-                                aria-label="Close mention tool menu"
-                                className="text-purple-200/70 hover:text-white cursor-pointer text-[10px]"
-                              >
-                                Esc ✕
-                              </button>
-                            </div>
-                            <input
-                              ref={mentionSearchInputRef}
-                              type="text"
-                              value={mentionQuery}
-                              onChange={(e) => {
-                                setMentionQuery(e.target.value.toLowerCase());
-                                setMentionSelectedIndex(0);
-                              }}
-                              onKeyDown={(e) => {
-                                if (filteredTools.length === 0) return;
-                                if (e.key === 'ArrowDown') {
-                                  e.preventDefault();
-                                  setMentionSelectedIndex((prev) => (prev + 1) % filteredTools.length);
-                                } else if (e.key === 'ArrowUp') {
-                                  e.preventDefault();
-                                  setMentionSelectedIndex((prev) => (prev - 1 + filteredTools.length) % filteredTools.length);
-                                } else if (e.key === 'Enter') {
-                                  e.preventDefault();
-                                  handleSelectMentionTool(filteredTools[mentionSelectedIndex] || filteredTools[0]);
-                                }
-                              }}
-                              placeholder="Search tools (@study, @image, @research...)"
-                              aria-label="Search mention tools"
-                              className="w-full px-3 py-1.5 rounded-xl bg-[#0e091f] border border-purple-400/35 focus:border-sky-400 text-xs text-white placeholder-purple-300/50 outline-none"
-                            />
-                            <div className="space-y-1">
-                              {filteredTools.length === 0 ? (
-                                <div className="px-3 py-3 text-center text-[11px] text-purple-200/65">
-                                  No matching tools for &ldquo;{mentionQuery}&rdquo;.
-                                </div>
-                              ) : (
-                                filteredTools.map((tool, idx) => {
-                                  const isSelected = idx === mentionSelectedIndex;
-                                  return (
-                                    <button
-                                      key={tool.id}
-                                      type="button"
-                                      onClick={() => handleSelectMentionTool(tool)}
-                                      className={`w-full px-3 py-2 rounded-xl text-left flex items-center gap-2.5 cursor-pointer transition-colors ${
-                                        isSelected
-                                          ? 'bg-purple-600/35 border border-purple-400/50 text-white'
-                                          : 'hover:bg-purple-600/20 text-purple-100'
-                                      }`}
-                                    >
-                                      <span className="text-base shrink-0">{tool.icon}</span>
-                                      <div className="min-w-0 flex-1">
-                                        <div className="text-xs font-bold flex items-center gap-2">
-                                          <span>{tool.label}</span>
-                                          <span className="font-mono text-[10px] text-sky-300">@{tool.id}</span>
-                                        </div>
-                                        <div className="text-[10.5px] text-purple-200/70 truncate">
-                                          {tool.description}
-                                        </div>
-                                      </div>
-                                    </button>
-                                  );
-                                })
-                              )}
-                            </div>
-                          </div>
-                        );
-                      })()}
-
+                    {/* 2. Message Input Field */}
+                    <div className="flex-1 min-w-0">
                       <textarea
                         ref={textareaRef}
                         rows={1}
@@ -5562,7 +5026,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         placeholder={t.inputPlaceholder || 'Ask Aadesh AI anything (type @ for tools)...'}
                         aria-label="Message Aadesh AI"
                         aria-keyshortcuts="Enter Control+Enter Meta+Enter"
-                        className="w-full bg-transparent text-gray-100 placeholder-purple-300/50 text-sm sm:text-[15px] py-2 px-1 outline-none font-medium resize-none min-h-[40px] max-h-36 overflow-y-auto leading-relaxed"
+                        className="w-full min-w-0 bg-transparent text-gray-100 placeholder-purple-300/50 text-sm sm:text-[15px] py-1.5 sm:py-2 px-1 outline-none font-medium resize-none min-h-[36px] sm:min-h-[40px] max-h-36 overflow-y-auto leading-relaxed"
                       />
                     </div>
 
@@ -5570,7 +5034,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     <button
                       type="button"
                       onClick={() => void toggleVoiceRecording()}
-                      className={`min-w-[42px] min-h-[42px] rounded-2xl transition-all cursor-pointer border flex items-center justify-center shrink-0 ${
+                      className={`w-9 h-9 sm:w-auto sm:h-auto sm:min-w-[42px] sm:min-h-[42px] rounded-xl sm:rounded-2xl transition-all cursor-pointer border flex items-center justify-center shrink-0 ${
                         isRecording
                           ? 'bg-rose-600 text-white border-rose-400/70 shadow-lg shadow-rose-500/30'
                           : 'bg-purple-950/60 hover:bg-purple-900/70 text-purple-200 border-purple-400/35'
@@ -5588,7 +5052,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         onClick={onStopGeneration}
                         aria-label="Stop AI generation"
                         title="Stop generating response"
-                        className="bg-gradient-to-r from-rose-600 to-pink-600 hover:from-rose-500 hover:to-pink-500 text-white font-bold min-w-[44px] min-h-[42px] px-3 sm:px-4 rounded-2xl flex items-center justify-center gap-1.5 text-xs sm:text-sm shadow-lg shadow-rose-600/35 transition-all cursor-pointer shrink-0"
+                        className="bg-gradient-to-r from-rose-600 to-pink-600 hover:from-rose-500 hover:to-pink-500 text-white font-bold w-9 h-9 sm:w-auto sm:h-auto sm:min-w-[44px] sm:min-h-[42px] px-0 sm:px-4 rounded-xl sm:rounded-2xl flex items-center justify-center gap-1.5 text-xs sm:text-sm shadow-lg shadow-rose-600/35 transition-all cursor-pointer shrink-0"
                       >
                         <Square className="w-3.5 h-3.5 fill-white" />
                         <span className="hidden sm:inline">Stop</span>
@@ -5603,7 +5067,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         }
                         aria-label="Send message"
                         title="Send message (Enter or Ctrl/Cmd + Enter)"
-                        className="electric-purple-btn text-white font-semibold min-w-[44px] min-h-[42px] px-3 sm:px-4 rounded-2xl flex items-center justify-center gap-1.5 text-xs sm:text-sm disabled:opacity-40 disabled:cursor-not-allowed transition-all cursor-pointer shrink-0"
+                        className="electric-purple-btn text-white font-semibold w-9 h-9 sm:w-auto sm:h-auto sm:min-w-[44px] sm:min-h-[42px] px-0 sm:px-4 rounded-xl sm:rounded-2xl flex items-center justify-center gap-1.5 text-xs sm:text-sm disabled:opacity-40 disabled:cursor-not-allowed transition-all cursor-pointer shrink-0"
                       >
                         {isLoading ? (
                           <RefreshCw className="w-4 h-4 animate-spin" />

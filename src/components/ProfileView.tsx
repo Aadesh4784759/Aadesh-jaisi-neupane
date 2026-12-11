@@ -137,13 +137,13 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 </p>
               )}
 
-              <div className="flex flex-wrap items-center gap-4 text-xs text-gray-400 pt-0.5">
-                <span className="flex items-center gap-1.5">
-                  <Mail className="w-3.5 h-3.5 text-purple-400" />
-                  <span>{user.email || 'Not signed in — sign in to sync across devices'}</span>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-gray-400 pt-0.5 min-w-0">
+                <span className="flex items-center gap-1.5 min-w-0">
+                  <Mail className="w-3.5 h-3.5 text-purple-400 shrink-0" />
+                  <span className="break-all">{user.email || 'Not signed in — sign in to sync across devices'}</span>
                 </span>
-                <span className="flex items-center gap-1.5">
-                  <Calendar className="w-3.5 h-3.5 text-indigo-400" />
+                <span className="flex items-center gap-1.5 shrink-0">
+                  <Calendar className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
                   <span>Joined: {createdDateStr}</span>
                 </span>
               </div>
@@ -305,7 +305,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           </label>
 
           {/* Live Generated Palette Preview */}
-          <div className="flex items-center gap-2 text-[10px] text-gray-400">
+          <div className="flex flex-wrap items-center gap-2 text-[10px] text-gray-400">
             <span>Generated Palette:</span>
             <span
               className="px-2 py-1 rounded-lg border border-white/15 text-white font-semibold"
@@ -342,7 +342,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             <strong className="text-gray-200">नेपाली (Nepali)</strong>. RTL layout automatically activates for Arabic and Urdu.
           </p>
 
-          <div className="grid grid-cols-2 gap-2 max-h-56 overflow-y-auto pr-1">
+          <div className="grid grid-cols-1 xs:grid-cols-2 gap-2 max-h-56 overflow-y-auto pr-1">
             {SUPPORTED_LANGUAGES.map((lang) => {
               const selected = preferredLang === lang.code;
               return (
@@ -375,7 +375,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             </div>
 
             <div className="space-y-2 text-xs">
-              <div className="p-3 rounded-xl bg-[#090a0f] border border-[#232738] flex items-center justify-between">
+              <div className="p-3 rounded-xl bg-[#090a0f] border border-[#232738] flex flex-wrap items-center justify-between gap-2">
                 <span className="text-gray-300">AI Response Language</span>
                 <select
                   value={settings.aiResponseLanguage || settings.defaultTargetLanguage || 'en'}
@@ -385,7 +385,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                       defaultTargetLanguage: e.target.value,
                     })
                   }
-                  className="bg-[#131520] border border-purple-500/30 rounded-lg px-2 py-1 text-purple-200 font-semibold outline-none"
+                  className="bg-[#131520] border border-purple-500/30 rounded-lg px-2 py-1 text-purple-200 font-semibold outline-none max-w-full"
                 >
                   {SUPPORTED_LANGUAGES.map((l) => (
                     <option key={l.code} value={l.code}>

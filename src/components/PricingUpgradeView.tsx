@@ -139,11 +139,11 @@ export const PricingUpgradeView: React.FC<PricingUpgradeViewProps> = ({
           ))}
         </div>
 
-        {loading && plans.length === 0 ? (
+        {loading && (!plans || plans.length === 0) ? (
           <div className="py-10 text-center text-xs text-purple-200">Loading plan specifications...</div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            {plans.map((plan) => {
+            {(plans || []).map((plan) => {
               const isCurrent = activeTier === plan.tier;
               const price = cycle === 'monthly' ? plan.monthlyPriceUsd : plan.yearlyPriceUsd;
               return (
@@ -186,7 +186,7 @@ export const PricingUpgradeView: React.FC<PricingUpgradeViewProps> = ({
                     </div>
 
                     <div className="space-y-1.5 pt-2 border-t border-white/10">
-                      {plan.highlights.map((h) => (
+                      {(plan.highlights || []).map((h) => (
                         <div key={h} className="flex items-start gap-2 text-[11px] text-purple-100">
                           <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5" />
                           <span>{h}</span>

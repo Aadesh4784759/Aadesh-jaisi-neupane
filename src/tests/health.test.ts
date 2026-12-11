@@ -221,3 +221,15 @@ test('Sanitized error logger strips API keys, private keys, and tokens from erro
   assert.ok(location.includes('api/index.ts'));
   assert.ok(!location.includes('node_modules'));
 });
+
+test('Production start script uses compiled server.js bundle and honors Cloud Run PORT regardless of NODE_ENV', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8'));
+  assert.equal(pkg.scripts?.start, 'node server.js');
+  assert.match(String(pkg.scripts?.build || ''), /--outfile=server\.js/);
+
+  const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf8');
+  assert.match(serverSrc, /isBundledServerJs/);
+  assert.match(serverSrc, /isProductionRuntime/);
+  assert.match(serverSrc, /app\.get\(\['\/healthz',\s*'\/_ah\/health'\]/);
+});
+

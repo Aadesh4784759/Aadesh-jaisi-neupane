@@ -73,6 +73,11 @@ import {
   hideNativeSplashScreen,
   registerAndroidLifecycleAndBackHandler,
 } from './utils/capacitorRuntime';
+import {
+  evaluateVirtualKeyboardState,
+  isEditableElement,
+  ViewportBaselineState,
+} from './utils/mobileViewport';
 import { Header } from './components/Header';
 import { NavigationDock, BottomNavTab } from './components/NavigationDock';
 import { FuturisticBackground } from './components/FuturisticBackground';
@@ -1324,27 +1329,79 @@ export default function App() {
     isPlansOpen: false,
     isSupportOpen: false,
   });
+  const nativeKeyboardOpenRef = useRef(false);
+  const viewportBaselineRef = useRef<ViewportBaselineState>({
+    width: typeof window !== 'undefined' ? window.innerWidth : 0,
+    maxHeight: typeof window !== 'undefined' ? (window.visualViewport?.height ?? window.innerHeight) : 0,
+  });
 
-  // Detect Android/iOS virtual keyboard open state via visualViewport
+  // Detect Android/iOS virtual keyboard open state via visualViewport + baseline tracking
+  // Handles both interactive-widget=resizes-content (Android) and resizes-visual (iOS)
   useEffect(() => {
-    if (typeof window === 'undefined' || !window.visualViewport) return;
+    if (typeof window === 'undefined') return;
     const vv = window.visualViewport;
+    let focusOutTimer: number | null = null;
 
     const updateKeyboardState = () => {
-      const isNarrowViewport = window.innerWidth < 1024;
-      const activeTag = document.activeElement?.tagName;
-      const isInputFocused = activeTag === 'TEXTAREA' || activeTag === 'INPUT';
-      const heightRatio = vv.height / Math.max(1, window.innerHeight);
-      setIsKeyboardOpen(isNarrowViewport && isInputFocused && heightRatio < 0.8);
+      const vw = window.innerWidth;
+      const innerH = window.innerHeight;
+      const vvH = vv ? vv.height : innerH;
+      const isCoarsePointer =
+        typeof window.matchMedia === 'function'
+          ? window.matchMedia('(pointer: coarse)').matches
+          : false;
+
+      const result = evaluateVirtualKeyboardState(
+        {
+          viewportWidth: vw,
+          windowInnerHeight: innerH,
+          visualViewportHeight: vvH,
+          baselineMaxHeight: viewportBaselineRef.current.maxHeight,
+          isEditableFocused: isEditableElement(document.activeElement),
+          nativeKeyboardOpen: nativeKeyboardOpenRef.current,
+          isCoarsePointer,
+        },
+        viewportBaselineRef.current
+      );
+
+      viewportBaselineRef.current = result.nextBaseline;
+      setIsKeyboardOpen(result.isKeyboardOpen);
+      document.body.classList.toggle('keyboard-open', result.isKeyboardOpen);
+
+      if (vw < 1024 && result.effectiveHeight > 0) {
+        document.documentElement.style.setProperty('--vv-height', `${result.effectiveHeight}px`);
+      } else {
+        document.documentElement.style.removeProperty('--vv-height');
+      }
+
+      if (androidBackStateRef.current.activeTab === 'chat' && (window.scrollY !== 0 || (vv && vv.offsetTop !== 0))) {
+        window.scrollTo(0, 0);
+      }
     };
 
-    vv.addEventListener('resize', updateKeyboardState, { passive: true });
+    const handleFocusOut = () => {
+      if (focusOutTimer !== null) window.clearTimeout(focusOutTimer);
+      focusOutTimer = window.setTimeout(() => {
+        focusOutTimer = null;
+        updateKeyboardState();
+      }, 60);
+    };
+
+    updateKeyboardState();
+    vv?.addEventListener('resize', updateKeyboardState, { passive: true });
+    vv?.addEventListener('scroll', updateKeyboardState, { passive: true });
+    window.addEventListener('resize', updateKeyboardState, { passive: true });
+    window.addEventListener('orientationchange', updateKeyboardState, { passive: true });
     window.addEventListener('focusin', updateKeyboardState, { passive: true });
-    window.addEventListener('focusout', updateKeyboardState, { passive: true });
+    window.addEventListener('focusout', handleFocusOut, { passive: true });
     return () => {
-      vv.removeEventListener('resize', updateKeyboardState);
+      if (focusOutTimer !== null) window.clearTimeout(focusOutTimer);
+      vv?.removeEventListener('resize', updateKeyboardState);
+      vv?.removeEventListener('scroll', updateKeyboardState);
+      window.removeEventListener('resize', updateKeyboardState);
+      window.removeEventListener('orientationchange', updateKeyboardState);
       window.removeEventListener('focusin', updateKeyboardState);
-      window.removeEventListener('focusout', updateKeyboardState);
+      window.removeEventListener('focusout', handleFocusOut);
     };
   }, []);
 
@@ -1419,6 +1476,7 @@ export default function App() {
         void refreshNotificationsList();
       },
       onKeyboardVisibilityChange: (isOpen) => {
+        nativeKeyboardOpenRef.current = isOpen;
         setIsKeyboardOpen(isOpen);
       },
     });
@@ -4983,6 +5041,12 @@ export default function App() {
             ...(providerId === 'openrouter' && modelId ? { openRouterModel: modelId } : {}),
           });
         }}
+        selectedProvider={normalizeAIProviderId(settings.aiProvider)}
+        selectedModel={
+          normalizeAIProviderId(settings.aiProvider) === 'openrouter'
+            ? settings.openRouterModel || settings.aiModel
+            : settings.aiModel
+        }
         onLogoClick={() => setActiveTab('chat')}
         onProfileClick={() => {
           setSettingsSection('profile');
@@ -5567,6 +5631,8 @@ export default function App() {
             onDeleteFocusSession={handleDeleteFocusSession}
             activeChatSessionId={currentSession.id}
             activeChatSessionTitle={currentSession.title}
+            currentSession={activeChatSession}
+            onUpdateSessionTargetLang={(langCode) => handleUpdateSessionTargetLang(langCode)}
             onOpenStudyMode={() => setActiveTab('study')}
           />
         )}

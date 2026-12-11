@@ -265,7 +265,7 @@ export const GeotagGalleryView: React.FC<GeotagGalleryViewProps> = ({
   };
 
   return (
-    <div className="max-w-7xl mx-auto px-3 sm:px-6 py-4 space-y-6 pb-28">
+    <div className="w-full min-w-0 max-w-7xl mx-auto px-3 sm:px-6 py-4 space-y-6 pb-28">
       {/* Top Banner & Upload Action */}
       <div className="glass-card rounded-2xl p-4 sm:p-6 border border-purple-500/30 flex flex-col md:flex-row md:items-center justify-between gap-4 shadow-xl">
         <div>
@@ -415,19 +415,19 @@ export const GeotagGalleryView: React.FC<GeotagGalleryViewProps> = ({
       <div className="space-y-3">
         <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between">
           {/* Search Input */}
-          <div className="relative flex-1 max-w-md">
+          <div className="relative flex-1 min-w-0 max-w-md">
             <Search className="w-4 h-4 text-gray-400 absolute left-3 top-3" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search landmarks, tags, cities, or captions..."
-              className="w-full bg-[#131520] border border-[#232738] focus:border-purple-500 rounded-xl pl-9 pr-3 py-2 text-xs sm:text-sm text-gray-200 outline-none placeholder-gray-500"
+              className="w-full min-w-0 bg-[#131520] border border-[#232738] focus:border-purple-500 rounded-xl pl-9 pr-3 py-2 text-xs sm:text-sm text-gray-200 outline-none placeholder-gray-500"
             />
           </div>
 
           {/* Filters */}
-          <div className="flex items-center gap-2 overflow-x-auto pb-1 sm:pb-0">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
             {/* Near Me (5 km Radius) Filter Button */}
             <button
               type="button"
@@ -459,7 +459,7 @@ export const GeotagGalleryView: React.FC<GeotagGalleryViewProps> = ({
             <select
               value={selectedLocationFilter}
               onChange={(e) => setSelectedLocationFilter(e.target.value)}
-              className="bg-[#131520] border border-[#232738] text-xs font-medium text-gray-300 rounded-xl px-3 py-2 outline-none cursor-pointer"
+              className="min-w-0 max-w-full bg-[#131520] border border-[#232738] text-xs font-medium text-gray-300 rounded-xl px-3 py-2 outline-none cursor-pointer"
             >
               <option value="all">All Locations</option>
               {allLocations.map((loc) => (
@@ -473,7 +473,7 @@ export const GeotagGalleryView: React.FC<GeotagGalleryViewProps> = ({
             <select
               value={selectedTagFilter}
               onChange={(e) => setSelectedTagFilter(e.target.value)}
-              className="bg-[#131520] border border-[#232738] text-xs font-medium text-gray-300 rounded-xl px-3 py-2 outline-none cursor-pointer"
+              className="min-w-0 max-w-full bg-[#131520] border border-[#232738] text-xs font-medium text-gray-300 rounded-xl px-3 py-2 outline-none cursor-pointer"
             >
               <option value="all">All Tags</option>
               {allTags.map((t) => (

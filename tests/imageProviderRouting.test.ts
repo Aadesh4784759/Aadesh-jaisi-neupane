@@ -585,7 +585,7 @@ test('UI1: Header hides Free badge/Notification bell/Focus timer visually, Setti
   assert.match(moreSrc, /data-testid="more-pomodoro-countdown"/);
 
   const chatSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/ChatView.tsx'), 'utf8');
-  assert.match(chatSrc, /data-testid="chat-mention-button"/);
+  assert.equal(/data-testid="chat-mention-button"/.test(chatSrc), false);
   assert.match(chatSrc, /data-testid="selected-mention-chip"/);
   assert.match(chatSrc, /Open Image Generator/);
   assert.match(chatSrc, /mentionSearchInputRef/);

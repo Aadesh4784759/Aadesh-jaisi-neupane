@@ -333,7 +333,7 @@ export const AgentModePanel: React.FC<AgentModePanelProps> = ({
   };
 
   return (
-    <div className="flex-1 min-h-0 overflow-y-auto px-3 sm:px-6 py-4 space-y-4 max-w-4xl mx-auto w-full">
+    <div className="flex-1 min-h-0 overflow-y-auto px-3 sm:px-6 pt-4 pb-[calc(6rem+env(safe-area-inset-bottom))] space-y-4 max-w-4xl mx-auto w-full">
       {/* Agent Header & Goal Form */}
       <div className="glass-card rounded-3xl p-4 sm:p-5 border border-cyan-500/35 space-y-4 shadow-xl">
         <div className="flex flex-wrap items-center justify-between gap-2">

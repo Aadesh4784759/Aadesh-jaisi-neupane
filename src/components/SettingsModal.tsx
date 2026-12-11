@@ -956,7 +956,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <Type className="w-4 h-4 text-purple-400" />
                   <span>Text Scaling for Diverse Users</span>
                 </label>
-                <div className="grid grid-cols-3 gap-2">
+                <div className="grid grid-cols-1 xs:grid-cols-3 gap-2">
                   {[
                     { id: 'normal', label: 'Default', desc: '16px standard' },
                     { id: 'large', label: 'Large', desc: '18px increased' },
@@ -979,7 +979,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
 
               {/* High Contrast Mode */}
-              <div className="flex items-center justify-between p-3.5 rounded-xl bg-[#090a0f] border border-[#232738]">
+              <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl bg-[#090a0f] border border-[#232738]">
                 <div>
                   <h4 className="text-xs sm:text-sm font-semibold text-white flex items-center gap-1.5">
                     <SunMoon className="w-4 h-4 text-purple-400" />
@@ -1002,7 +1002,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
 
               {/* Screen Reader Voice Announcement */}
-              <div className="flex items-center justify-between p-3.5 rounded-xl bg-[#090a0f] border border-[#232738]">
+              <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl bg-[#090a0f] border border-[#232738]">
                 <div>
                   <h4 className="text-xs sm:text-sm font-semibold text-white">Screen Reader Optimization</h4>
                   <p className="text-[11px] text-gray-400">ARIA live regions & announced status transitions</p>
@@ -1027,7 +1027,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           {activeTab === 'offline' && (
             <div className="space-y-5">
               {/* Online / Offline Simulator */}
-              <div className="p-4 rounded-2xl bg-[#090a0f] border border-[#232738] flex items-center justify-between">
+              <div className="p-4 rounded-2xl bg-[#090a0f] border border-[#232738] flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-3">
                   <div className={`w-9 h-9 rounded-xl flex items-center justify-center ${isOnline ? 'bg-emerald-950 border border-emerald-500/40 text-emerald-400' : 'bg-amber-950 border border-amber-500/40 text-amber-400'}`}>
                     {isOnline ? <Wifi className="w-5 h-5" /> : <WifiOff className="w-5 h-5" />}

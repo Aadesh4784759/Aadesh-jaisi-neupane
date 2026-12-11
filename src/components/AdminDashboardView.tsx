@@ -970,7 +970,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               onChange={(e) => setCfDiagModelInput(e.target.value)}
               placeholder="Optional @cf/... model ID"
               aria-label="Optional Cloudflare model ID"
-              className="v2-neu-inset border border-white/10 focus:border-orange-400 rounded-xl px-3 py-1.5 text-xs font-mono text-white outline-none w-56"
+              className="v2-neu-inset border border-white/10 focus:border-orange-400 rounded-xl px-3 py-1.5 text-xs font-mono text-white outline-none w-full sm:w-56"
             />
             <button
               type="button"
@@ -1076,11 +1076,11 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
             <span className="text-xs text-purple-200/70">Firestore Timeline</span>
           </div>
 
-          <div className="h-36 flex items-end justify-between gap-2 pt-4">
+          <div className="h-36 flex items-end justify-between gap-1 sm:gap-2 pt-4">
             {dailyRegEntries.map(([dateKey, count]) => {
               const pct = Math.max(10, Math.round((count / maxDailyReg) * 100));
               return (
-                <div key={dateKey} className="flex-1 flex flex-col items-center gap-1.5 h-full justify-end">
+                <div key={dateKey} className="flex-1 min-w-0 flex flex-col items-center gap-1.5 h-full justify-end">
                   <span className="text-[10px] font-bold text-sky-300 tabular-nums">{count}</span>
                   <div
                     style={{ height: `${pct}%` }}

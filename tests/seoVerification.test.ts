@@ -78,9 +78,11 @@ test('SEO5: index.html contains correct site name, schema alternateName, and fav
 
   assert.match(html, /<title>Aadesh AI Global<\/title>/);
   assert.match(html, /"name":\s*"Aadesh AI Global"/);
-  assert.match(html, /"alternateName":\s*"Aadesh AI"/);
+  assert.match(html, /"alternateName":\s*\[\s*"Aadesh AI",\s*"aadesh-ai-global\.web\.app"\s*\]/);
   assert.match(html, /<link rel="icon" href="\/favicon\.ico"/);
   assert.match(html, /<link rel="icon" type="image\/png" sizes="48x48" href="\/favicon-48x48\.png"/);
+  assert.doesNotMatch(html, /rel="shortcut icon"/i);
+  assert.doesNotMatch(html, /sizes="(?:16x16|32x32)"/i);
 });
 
 test('SEO6: favicon.ico contains exactly 3 frames: 16x16, 32x32, and 48x48', () => {
@@ -99,4 +101,20 @@ test('SEO6: favicon.ico contains exactly 3 frames: 16x16, 32x32, and 48x48', () 
     sizes.push(`${w}x${h}`);
   }
   assert.deepEqual(sizes, ['16x16', '32x32', '48x48']);
+});
+
+test('SEO7: sw.js serves manifest.json network-first, revalidates icons, and seo-preview.html matches favicon metadata', () => {
+  const swContent = fs.readFileSync(path.resolve(process.cwd(), 'public/sw.js'), 'utf8');
+  assert.doesNotMatch(swContent, /'aadesh-ai-v7'/);
+  const staticAssetsBlock = swContent.match(/const STATIC_ASSETS = \[([^\]]*)\];/)?.[1] ?? '';
+  assert.ok(staticAssetsBlock.length > 0);
+  assert.doesNotMatch(staticAssetsBlock, /'\/manifest\.json'/);
+  assert.doesNotMatch(staticAssetsBlock, /'\/favicon-16x16\.png'/);
+  assert.doesNotMatch(staticAssetsBlock, /'\/favicon-32x32\.png'/);
+  assert.match(swContent, /pathname === '\/manifest\.json'/);
+
+  const previewHtml = fs.readFileSync(path.resolve(process.cwd(), 'seo-preview.html'), 'utf8');
+  assert.match(previewHtml, /<link rel="manifest" href="\/manifest\.json" \/>/);
+  assert.match(previewHtml, /<link rel="icon" type="image\/png" sizes="192x192" href="\/favicon-192x192\.png" \/>/);
+  assert.match(previewHtml, /<link rel="apple-touch-icon" sizes="180x180" href="\/apple-touch-icon\.png" \/>/);
 });

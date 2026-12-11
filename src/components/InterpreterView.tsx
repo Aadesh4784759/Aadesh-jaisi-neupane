@@ -233,13 +233,13 @@ export const InterpreterView: React.FC<InterpreterViewProps> = ({
   };
 
   return (
-    <div className="max-w-5xl mx-auto px-3 sm:px-6 py-4 space-y-6 pb-28">
+    <div className="w-full min-w-0 max-w-5xl mx-auto px-3 sm:px-6 py-4 space-y-6 pb-28">
       {/* Top Banner & Language Pairing */}
       <div className="glass-card rounded-2xl p-4 sm:p-6 border border-purple-500/30 shadow-xl space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 min-w-0">
+          <div className="min-w-0">
             <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-purple-950/70 border border-purple-500/30 text-purple-300 text-xs font-semibold mb-1">
-              <Sparkles className="w-3.5 h-3.5 text-purple-400" />
+              <Sparkles className="w-3.5 h-3.5 text-purple-400 shrink-0" />
               <span>Real-Time Bilateral Interpreter</span>
             </div>
             <h2 className="text-xl sm:text-2xl font-extrabold text-white">Live Regional Translation</h2>
@@ -249,12 +249,12 @@ export const InterpreterView: React.FC<InterpreterViewProps> = ({
           </div>
 
           {/* Language Pair Selectors with Swap */}
-          <div className="flex items-center justify-center gap-2 sm:gap-3 bg-[#090a0f] p-2 rounded-2xl border border-[#232738]">
+          <div className="flex flex-wrap sm:flex-nowrap items-center justify-center gap-2 sm:gap-3 bg-[#090a0f] p-2 rounded-2xl border border-[#232738] max-w-full min-w-0">
             {/* Lang A */}
             <select
               value={langA}
               onChange={(e) => setLangA(e.target.value)}
-              className="bg-[#131520] border border-[#232738] text-white text-xs sm:text-sm font-semibold rounded-xl px-2.5 py-2 outline-none cursor-pointer"
+              className="min-w-0 flex-1 sm:flex-initial max-w-full bg-[#131520] border border-[#232738] text-white text-xs sm:text-sm font-semibold rounded-xl px-2.5 py-2 outline-none cursor-pointer"
             >
               {SUPPORTED_LANGUAGES.map((l) => (
                 <option key={l.code} value={l.code}>
@@ -265,7 +265,7 @@ export const InterpreterView: React.FC<InterpreterViewProps> = ({
 
             <button
               onClick={handleSwapLanguages}
-              className="p-2 rounded-xl bg-purple-900/40 hover:bg-purple-900/80 border border-purple-500/30 text-purple-300 transition-all"
+              className="p-2 rounded-xl bg-purple-900/40 hover:bg-purple-900/80 border border-purple-500/30 text-purple-300 transition-all shrink-0 cursor-pointer"
               title="Swap Languages"
             >
               <ArrowRightLeft className="w-4 h-4" />
@@ -275,7 +275,7 @@ export const InterpreterView: React.FC<InterpreterViewProps> = ({
             <select
               value={langB}
               onChange={(e) => setLangB(e.target.value)}
-              className="bg-[#131520] border border-[#232738] text-white text-xs sm:text-sm font-semibold rounded-xl px-2.5 py-2 outline-none cursor-pointer"
+              className="min-w-0 flex-1 sm:flex-initial max-w-full bg-[#131520] border border-[#232738] text-white text-xs sm:text-sm font-semibold rounded-xl px-2.5 py-2 outline-none cursor-pointer"
             >
               {SUPPORTED_LANGUAGES.map((l) => (
                 <option key={l.code} value={l.code}>
@@ -307,7 +307,7 @@ export const InterpreterView: React.FC<InterpreterViewProps> = ({
             className="w-full bg-[#090a0f] border border-[#232738] focus:border-purple-500 rounded-xl p-3 text-xs sm:text-sm text-gray-100 placeholder-gray-500 outline-none resize-none"
           />
 
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <button
               onClick={() => handleStartVoice('A')}
               className={`py-2 px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all ${
@@ -349,7 +349,7 @@ export const InterpreterView: React.FC<InterpreterViewProps> = ({
             className="w-full bg-[#090a0f] border border-[#232738] focus:border-indigo-500 rounded-xl p-3 text-xs sm:text-sm text-gray-100 placeholder-gray-500 outline-none resize-none"
           />
 
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <button
               onClick={() => handleStartVoice('B')}
               className={`py-2 px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all ${

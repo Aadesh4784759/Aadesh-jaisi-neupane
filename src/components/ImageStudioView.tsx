@@ -1045,7 +1045,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
               <SlidersHorizontal className="w-3.5 h-3.5 text-purple-400" />
               <span>Visual Style</span>
             </div>
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-2 xs:grid-cols-3 gap-2">
               {STYLE_PRESETS.map((preset) => {
                 const active = style === preset;
                 return (
@@ -1095,7 +1095,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                 </span>
               )}
             </div>
-            <div className="grid grid-cols-4 gap-2">
+            <div className="grid grid-cols-2 xs:grid-cols-4 gap-2">
               {activeModelMeta.aspectRatios.map((ratio) => {
                 const active = aspectRatio === ratio;
                 return (
@@ -1324,7 +1324,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                       <span className="px-2 py-0.5 rounded-lg bg-purple-950/70 border border-purple-500/40 text-purple-200 font-semibold">
                         {formatProviderDisplay(activeImage.provider)}
                       </span>
-                      <span className="px-2 py-0.5 rounded-lg bg-[#090a0f] border border-purple-500/30 text-purple-200 font-mono">
+                      <span className="px-2 py-0.5 rounded-lg bg-[#090a0f] border border-purple-500/30 text-purple-200 font-mono max-w-full truncate">
                         {activeImage.modelName}
                       </span>
                       {activeImage.mode === 'edit' && (

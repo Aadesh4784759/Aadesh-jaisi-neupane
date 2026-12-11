@@ -52,6 +52,7 @@
 .app-shell-chat {
   height: 100vh;
   height: 100dvh;
+  height: var(--vv-height, 100dvh);
   min-height: 0;
   overflow: hidden;
 }
