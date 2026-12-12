@@ -162,7 +162,30 @@ test('Official raster favicon, Apple touch icon, maskable 512 icon, 512x512 logo
     ['public/favicon-48x48.png', 48],
     ['public/favicon.png', 96],
     ['public/apple-touch-icon.png', 180],
+    ['public/apple-icon-57x57.png', 57],
+    ['public/apple-icon-60x60.png', 60],
+    ['public/apple-icon-72x72.png', 72],
+    ['public/apple-icon-76x76.png', 76],
+    ['public/apple-icon-87x87.png', 87],
+    ['public/apple-icon-114x114.png', 114],
+    ['public/apple-icon-120x120.png', 120],
+    ['public/apple-icon-144x144.png', 144],
+    ['public/apple-icon-152x152.png', 152],
+    ['public/apple-icon-167x167.png', 167],
+    ['public/android-icon-108x108.png', 108],
+    ['public/android-icon-162x162.png', 162],
+    ['public/android-icon-192x192.png', 192],
+    ['public/android-icon-216x216.png', 216],
+    ['public/android-icon-324x324.png', 324],
+    ['public/android-icon-432x432.png', 432],
+    ['public/android-icon-512x512.png', 512],
     ['public/favicon-192x192.png', 192],
+    ['public/icon-128x128.png', 128],
+    ['public/icon-255x255.png', 255],
+    ['public/icon-560x560.png', 560],
+    ['public/icon-1024x1024.png', 1024],
+    ['public/icon-1200x1200.png', 1200],
+    ['public/ms-icon-144x144.png', 144],
     ['public/logo-512.png', 512],
     ['public/maskable-icon-512x512.png', 512],
   ] as const) {
@@ -179,7 +202,8 @@ test('Official raster favicon, Apple touch icon, maskable 512 icon, 512x512 logo
   assert.equal(manifest.name, 'Aadesh AI Global');
   assert.equal(manifest.short_name, 'Aadesh AI');
   assert.ok(manifest.icons.some((i: any) => i.src === '/favicon-48x48.png' && i.sizes === '48x48'));
-  assert.ok(manifest.icons.some((i: any) => i.src === '/logo-512.png' && i.purpose === 'any'));
+  assert.ok(manifest.icons.some((i: any) => i.src === '/android-icon-192x192.png' && i.sizes === '192x192' && i.purpose === 'any'));
+  assert.ok(manifest.icons.some((i: any) => i.src === '/android-icon-512x512.png' && i.sizes === '512x512' && i.purpose === 'any'));
   assert.ok(manifest.icons.some((i: any) => i.src === '/maskable-icon-512x512.png' && i.purpose === 'maskable'));
 
   assert.ok(fs.existsSync(pub('public/og-image.jpg')));
