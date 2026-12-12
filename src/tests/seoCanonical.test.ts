@@ -76,10 +76,11 @@ test('index.html has approved title, description, canonical, Open Graph, Twitter
   assert.equal(twitterImages.length, 1);
   assert.ok(twitterImages[0].includes('content="https://aadesh-ai-global.web.app/og-image.jpg"'));
 
-  assert.ok(html.includes('<link rel="icon" href="/favicon.ico" sizes="any" />'));
+  const iconLinks = html.match(/<link\s+rel=["']icon["'][^>]*>/gi) ?? [];
+  assert.equal(iconLinks.length, 1);
   assert.ok(html.includes('<link rel="icon" type="image/png" sizes="96x96" href="/favicon.png" />'));
-  assert.ok(html.includes('<link rel="icon" type="image/png" sizes="192x192" href="/favicon-192x192.png" />'));
-  assert.ok(html.includes('<link rel="icon" type="image/svg+xml" href="/icon.svg" />'));
+  const appleTouchLinks = html.match(/<link\s+rel=["']apple-touch-icon["'][^>]*>/gi) ?? [];
+  assert.equal(appleTouchLinks.length, 1);
   assert.ok(html.includes('<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />'));
 
   const { SUPPORTED_LANGUAGES } = await import('../data/languages.ts');
@@ -220,11 +221,19 @@ test('Official raster favicon, Apple touch icon, maskable 512 icon, 512x512 logo
     assert.ok(fs.existsSync(pub(`public${assetPath}`)), `Missing SW asset in public/: ${assetPath}`);
   }
 
-  for (const htmlRel of ['index.html', 'about.html', 'ai-assistant-for-students.html']) {
+  for (const htmlRel of ['index.html', 'about.html', 'ai-assistant-for-students.html', 'seo-preview.html']) {
     const htmlContent = fs.readFileSync(pub(htmlRel), 'utf-8');
-    assert.ok(htmlContent.includes('<link rel="icon" type="image/png" sizes="48x48" href="/favicon-48x48.png" />'));
-    assert.ok(htmlContent.includes('<meta name="application-name" content="Aadesh AI Global" />'));
+    const relIcons = htmlContent.match(/<link\s+rel=["']icon["'][^>]*>/gi) ?? [];
+    assert.equal(relIcons.length, 1, `${htmlRel} must have exactly one rel="icon" declaration`);
+    assert.ok(htmlContent.includes('<link rel="icon" type="image/png" sizes="96x96" href="/favicon.png" />'));
+    const appleIcons = htmlContent.match(/<link\s+rel=["']apple-touch-icon["'][^>]*>/gi) ?? [];
+    assert.equal(appleIcons.length, 1, `${htmlRel} must have exactly one rel="apple-touch-icon" declaration`);
+    assert.ok(htmlContent.includes('<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />'));
+    if (htmlRel !== 'seo-preview.html') {
+      assert.ok(htmlContent.includes('<meta name="application-name" content="Aadesh AI Global" />'));
+    }
     assert.doesNotMatch(htmlContent, /rel=["']shortcut icon["']/i);
+    assert.doesNotMatch(htmlContent, /icon\.svg/i);
     assert.doesNotMatch(htmlContent, /<link[^>]+rel=["']icon["'][^>]+sizes=["'](?:16x16|32x32)["']/i);
     const hrefAssets = [...htmlContent.matchAll(/<link[^>]+href=["'](\/[^"'#?]+\.(?:ico|png|svg|json))["']/gi)].map(
       (m) => m[1]
