@@ -1,5 +1,5 @@
 // Aadesh AI Global Hub Service Worker
-const CACHE_NAME = 'aadesh-ai-v8';
+const CACHE_NAME = 'aadesh-ai-v9';
 const STATIC_ASSETS = [
   '/favicon.ico',
   '/icon.svg',
@@ -82,15 +82,25 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Cache-first only for hashed immutable Vite bundle assets
+  // Cache-first only for hashed immutable Vite bundle assets (never cache HTML fallbacks as JS/CSS)
   if (pathname.startsWith('/assets/')) {
     event.respondWith(
       caches.match(event.request).then((cachedResponse) => {
         if (cachedResponse) {
-          return cachedResponse;
+          const cachedType = cachedResponse.headers.get('content-type') || '';
+          if (!cachedType.includes('text/html')) {
+            return cachedResponse;
+          }
+          // Evict corrupted cached HTML masquerading as asset
+          caches.open(CACHE_NAME).then((cache) => cache.delete(event.request)).catch(() => {});
         }
         return fetch(event.request).then((networkResponse) => {
-          if (networkResponse && networkResponse.status === 200) {
+          const contentType = networkResponse?.headers?.get('content-type') || '';
+          if (
+            networkResponse &&
+            networkResponse.status === 200 &&
+            !contentType.includes('text/html')
+          ) {
             const copy = networkResponse.clone();
             caches.open(CACHE_NAME).then((cache) => {
               cache.put(event.request, copy);

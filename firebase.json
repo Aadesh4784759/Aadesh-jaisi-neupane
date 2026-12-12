@@ -61,7 +61,16 @@
     ],
     "headers": [
       {
-        "source": "/assets/**",
+        "source": "**",
+        "headers": [
+          {
+            "key": "X-Content-Type-Options",
+            "value": "nosniff"
+          }
+        ]
+      },
+      {
+        "source": "/assets/**/*.{js,css,png,jpg,jpeg,svg,webp,woff,woff2,ttf,eot,json}",
         "headers": [
           {
             "key": "Cache-Control",

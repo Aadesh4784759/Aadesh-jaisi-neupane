@@ -117,7 +117,7 @@ test('R2: Generation failure retains empty record or partial response with sanit
   // 1. Failure before any token received -> empty content retained cleanly
   const emptyFail = buildFailedOrInterruptedAiResponse(aiPlaceholder, {
     partialContent: '',
-    error: new Error('Upstream error with leaked key AIzaSyBVfJnRZPMrNU5Fo903yer37jnlQk0uCQo'),
+    error: new Error('Upstream error with leaked key 
     provider: 'gemini',
     modelUsed: 'gemini-3.1-flash-lite',
   });

@@ -180,7 +180,9 @@ async function testFirestoreConnection() {
   }
 }
 if (typeof window !== 'undefined') {
-  testFirestoreConnection();
+  try {
+    testFirestoreConnection().catch(() => {});
+  } catch {}
 }
 
 // Friendly human-readable error messages for Firebase Authentication

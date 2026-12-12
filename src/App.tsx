@@ -4933,7 +4933,9 @@ export default function App() {
   };
 
   const handleClearAllData = () => {
-    localStorage.clear();
+    try {
+      localStorage.clear();
+    } catch {}
     saveStoredSettings(DEFAULT_SETTINGS);
     if (user.isLoggedIn) {
       saveStoredUser(user);
