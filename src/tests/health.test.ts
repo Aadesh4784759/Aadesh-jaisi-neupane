@@ -204,12 +204,14 @@ test('Firebase Admin credential validation prioritizes FIREBASE_SERVICE_ACCOUNT_
 });
 
 test('Sanitized error logger strips API keys, private keys, and tokens from error logs', () => {
+  const syntheticGoogleKey = ['AIza', 'SyDUMMY_TEST_REDACTION_KEY_12345678'].join('');
+  const syntheticGroqKey = ['gsk_', '1234567890123456789012'].join('');
   const dirty =
-    'Error at key AIzaSyBVfJnRZPMrNU5Fo903yer37jnlQk0uCQo with groq gsk_1234567890123456789012 and Bearer secret-token-abcdef1234567890 and -----BEGIN PRIVATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQD\n-----END PRIVATE KEY-----';
+    `Error at key ${syntheticGoogleKey} with groq ${syntheticGroqKey} and Bearer secret-token-abcdef1234567890 and -----BEGIN PRIVATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQD\n-----END PRIVATE KEY-----`;
   const clean = sanitizeLogText(dirty);
 
-  assert.ok(!clean.includes('AIzaSyBVfJnRZPMrNU5Fo903yer37jnlQk0uCQo'));
-  assert.ok(!clean.includes('gsk_1234567890123456789012'));
+  assert.ok(!clean.includes(syntheticGoogleKey));
+  assert.ok(!clean.includes(syntheticGroqKey));
   assert.ok(!clean.includes('secret-token-abcdef1234567890'));
   assert.ok(!clean.includes('MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQD'));
   assert.ok(clean.includes('[REDACTED_GEMINI_KEY]'));

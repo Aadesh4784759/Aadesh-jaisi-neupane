@@ -115,9 +115,10 @@ test('R2: Generation failure retains empty record or partial response with sanit
   });
 
   // 1. Failure before any token received -> empty content retained cleanly
+  const syntheticLeakedKey = ['AIza', 'SyDUMMY_TEST_REDACTION_KEY_12345678'].join('');
   const emptyFail = buildFailedOrInterruptedAiResponse(aiPlaceholder, {
     partialContent: '',
-    error: new Error('Upstream error with leaked key 
+    error: new Error(`Upstream error with leaked key ${syntheticLeakedKey}`),
     provider: 'gemini',
     modelUsed: 'gemini-3.1-flash-lite',
   });
@@ -127,7 +128,7 @@ test('R2: Generation failure retains empty record or partial response with sanit
   assert.equal(emptyFail.isError, true);
   assert.equal(emptyFail.isStreaming, false);
   assert.ok(emptyFail.failureReason);
-  assert.equal(emptyFail.failureReason?.includes('AIzaSyBVfJnRZPMrNU5Fo903yer37jnlQk0uCQo'), false);
+  assert.equal(emptyFail.failureReason?.includes(syntheticLeakedKey), false);
 
   // 2. Failure mid-stream after partial output -> classified interrupted & partial preserved
   const partialInterrupted = buildFailedOrInterruptedAiResponse(aiPlaceholder, {
