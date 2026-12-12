@@ -48,7 +48,6 @@ export default defineConfig(() => {
                 name: 'vendor-jspdf',
                 test: /node_modules[\\/]jspdf[\\/]/,
                 priority: 45,
-                maxSize: 400 * 1024,
               },
               {
                 name: 'vendor-html2canvas',
@@ -71,20 +70,9 @@ export default defineConfig(() => {
                 priority: 40,
               },
               {
-                name: 'vendor-firebase-firestore',
-                test: /node_modules[\\/]@firebase[\\/]firestore/,
-                priority: 40,
-                maxSize: 400 * 1024,
-              },
-              {
-                name: 'vendor-firebase-auth',
-                test: /node_modules[\\/]@firebase[\\/]auth/,
-                priority: 40,
-              },
-              {
-                name: 'vendor-firebase-core',
+                name: 'vendor-firebase',
                 test: /node_modules[\\/](firebase|@firebase)[\\/]/,
-                priority: 30,
+                priority: 40,
               },
               {
                 name: 'vendor-motion',
@@ -100,7 +88,6 @@ export default defineConfig(() => {
                 name: 'vendor-misc',
                 test: /node_modules[\\/]/,
                 priority: 10,
-                maxSize: 380 * 1024,
               },
             ],
           },
