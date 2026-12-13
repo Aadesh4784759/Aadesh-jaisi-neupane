@@ -77,7 +77,9 @@ test('index.html has approved title, description, canonical, Open Graph, Twitter
   assert.ok(twitterImages[0].includes('content="https://aadesh-ai-global.web.app/og-image.jpg"'));
 
   const iconLinks = html.match(/<link\s+rel=["']icon["'][^>]*>/gi) ?? [];
-  assert.equal(iconLinks.length, 16);
+  assert.equal(iconLinks.length, 18);
+  assert.ok(html.includes('<link rel="icon" type="image/svg+xml" href="/favicon.svg" />'));
+  assert.ok(html.includes('<link rel="icon" href="/favicon.ico" sizes="any" />'));
   assert.ok(html.includes('<link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png" />'));
   assert.ok(html.includes('<link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />'));
   assert.ok(html.includes('<link rel="icon" type="image/png" sizes="48x48" href="/favicon-48x48.png" />'));
@@ -210,14 +212,21 @@ test('Official raster favicon, Apple touch icon, maskable 512 icon, 512x512 logo
   const iconSvg = fs.readFileSync(pub('public/icon.svg'), 'utf-8');
   assert.ok(iconSvg.includes('M32 11L49 48H41.8L38 39.2H26L22.2 48H15L32 11Z'));
   assert.ok(iconSvg.includes('stroke-dasharray="10 5 3 5"'));
+  const faviconSvg = fs.readFileSync(pub('public/favicon.svg'), 'utf-8');
+  assert.ok(faviconSvg.includes('M32 11L49 48H41.8L38 39.2H26L22.2 48H15L32 11Z'));
+  assert.ok(faviconSvg.includes('stroke-dasharray="10 5 3 5"'));
 
   const manifest = JSON.parse(fs.readFileSync(pub('public/manifest.json'), 'utf-8'));
   assert.equal(manifest.name, 'Aadesh AI Global');
   assert.equal(manifest.short_name, 'Aadesh AI');
+  assert.equal(manifest.theme_color, '#070510');
+  assert.equal(manifest.background_color, '#070510');
   assert.ok(manifest.icons.some((i: any) => i.src === '/favicon-48x48.png' && i.sizes === '48x48'));
+  assert.ok(manifest.icons.some((i: any) => i.src === '/favicon-96x96.png' && i.sizes === '96x96'));
   assert.ok(manifest.icons.some((i: any) => i.src === '/android-icon-192x192.png' && i.sizes === '192x192' && i.purpose === 'any'));
   assert.ok(manifest.icons.some((i: any) => i.src === '/android-icon-512x512.png' && i.sizes === '512x512' && i.purpose === 'any'));
   assert.ok(manifest.icons.some((i: any) => i.src === '/maskable-icon-512x512.png' && i.purpose === 'maskable'));
+  assert.ok(manifest.icons.some((i: any) => i.src === '/icon.svg' && i.type === 'image/svg+xml'));
 
   assert.ok(fs.existsSync(pub('public/og-image.jpg')));
   const ogBuf = fs.readFileSync(pub('public/og-image.jpg'));
@@ -261,7 +270,9 @@ test('Official raster favicon, Apple touch icon, maskable 512 icon, 512x512 logo
   for (const htmlRel of ['index.html', 'about.html', 'ai-assistant-for-students.html', 'seo-preview.html']) {
     const htmlContent = fs.readFileSync(pub(htmlRel), 'utf-8');
     const relIcons = htmlContent.match(/<link\s+rel=["']icon["'][^>]*>/gi) ?? [];
-    assert.equal(relIcons.length, 16, `${htmlRel} must declare all 16 PNG rel="icon" sizes`);
+    assert.equal(relIcons.length, 18, `${htmlRel} must declare favicon.svg, favicon.ico, and all 16 PNG rel="icon" links`);
+    assert.ok(htmlContent.includes('<link rel="icon" type="image/svg+xml" href="/favicon.svg" />'));
+    assert.ok(htmlContent.includes('<link rel="icon" href="/favicon.ico" sizes="any" />'));
     assert.ok(htmlContent.includes('<link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png" />'));
     assert.ok(htmlContent.includes('<link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />'));
     assert.ok(htmlContent.includes('<link rel="icon" type="image/png" sizes="48x48" href="/favicon-48x48.png" />'));
@@ -278,7 +289,7 @@ test('Official raster favicon, Apple touch icon, maskable 512 icon, 512x512 logo
       assert.ok(htmlContent.includes('<meta name="application-name" content="Aadesh AI Global" />'));
     }
     assert.doesNotMatch(htmlContent, /rel=["']shortcut icon["']/i);
-    assert.doesNotMatch(htmlContent, /icon\.svg/i);
+    assert.doesNotMatch(htmlContent, /\/icon\.svg/i);
     const hrefAssets = [...htmlContent.matchAll(/<link[^>]+href=["'](?:https:\/\/aadesh-ai-global\.web\.app)?(\/[^"'#?]+\.(?:ico|png|svg|json))["']/gi)].map(
       (m) => m[1]
     );

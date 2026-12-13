@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <clipPath id="card-clip">
+      <rect x="8" y="8" width="496" height="496" rx="116" />
+    </clipPath>
+    <radialGradient id="card-bg" cx="28%" cy="22%" r="86%" fx="28%" fy="22%">
+      <stop offset="0%" stop-color="#e9d5ff" stop-opacity="0.52" />
+      <stop offset="38%" stop-color="#7c3aed" stop-opacity="0.90" />
+      <stop offset="72%" stop-color="#4338ca" stop-opacity="0.94" />
+      <stop offset="100%" stop-color="#0c081e" stop-opacity="0.98" />
+    </radialGradient>
+    <linearGradient id="glass-sheen" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.30" />
+      <stop offset="48%" stop-color="#ffffff" stop-opacity="0" />
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.20" />
+    </linearGradient>
+    <linearGradient id="emblem-grad" x1="12" y1="8" x2="52" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="52%" stop-color="#e9d5ff" />
+      <stop offset="100%" stop-color="#38bdf8" />
+    </linearGradient>
+    <linearGradient id="ring-grad" x1="8" y1="8" x2="56" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#c084fc" />
+      <stop offset="50%" stop-color="#60a5fa" />
+      <stop offset="100%" stop-color="#e9d5ff" />
+    </linearGradient>
+  </defs>
+
+  <g clip-path="url(#card-clip)">
+    <rect x="8" y="8" width="496" height="496" fill="#2e1d6b" />
+    <rect x="8" y="8" width="496" height="496" fill="url(#card-bg)" />
+    <rect x="8" y="8" width="496" height="496" fill="url(#glass-sheen)" />
+  </g>
+  <rect x="10" y="10" width="492" height="492" rx="114" stroke="#d8b4fe" stroke-opacity="0.52" stroke-width="5" />
+
+  <g transform="translate(80, 80) scale(5.5)">
+    <circle
+      cx="32"
+      cy="32"
+      r="26"
+      stroke="url(#ring-grad)"
+      stroke-opacity="0.72"
+      stroke-width="1.8"
+      stroke-dasharray="10 5 3 5"
+    />
+    <circle cx="58" cy="32" r="2.3" fill="#38bdf8" />
+    <circle cx="6" cy="32" r="1.9" fill="#e9d5ff" />
+
+    <path
+      d="M32 11L49 48H41.8L38 39.2H26L22.2 48H15L32 11Z"
+      stroke="url(#emblem-grad)"
+      stroke-width="2.9"
+      stroke-linejoin="round"
+      fill="#ffffff"
+      fill-opacity="0.14"
+    />
+
+    <circle cx="32" cy="27" r="3.5" fill="#ffffff" />
+
+    <path
+      d="M21.5 34.8C25.5 31.6 38.5 31.6 42.5 34.8"
+      stroke="#e9d5ff"
+      stroke-width="2.5"
+      stroke-linecap="round"
+    />
+  </g>
+</svg>
