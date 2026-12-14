@@ -124,9 +124,20 @@ self.addEventListener('fetch', (event) => {
   // Stale-while-revalidate for favicons and brand images so updates propagate cleanly without blocking offline use
   event.respondWith(
     caches.match(event.request).then((cachedResponse) => {
+      const cachedType = cachedResponse?.headers?.get('content-type') || '';
+      const validCached = cachedResponse && !cachedType.includes('text/html') ? cachedResponse : undefined;
+      if (cachedResponse && !validCached) {
+        caches.open(CACHE_NAME).then((cache) => cache.delete(event.request)).catch(() => {});
+      }
+
       const networkFetch = fetch(event.request)
         .then((networkResponse) => {
-          if (networkResponse && networkResponse.status === 200) {
+          const contentType = networkResponse?.headers?.get('content-type') || '';
+          if (
+            networkResponse &&
+            networkResponse.status === 200 &&
+            !contentType.includes('text/html')
+          ) {
             const copy = networkResponse.clone();
             caches.open(CACHE_NAME).then((cache) => {
               cache.put(event.request, copy);
@@ -134,9 +145,9 @@ self.addEventListener('fetch', (event) => {
           }
           return networkResponse;
         })
-        .catch(() => cachedResponse);
+        .catch(() => validCached || Response.error());
 
-      return cachedResponse || networkFetch;
+      return validCached || networkFetch;
     })
   );
 });

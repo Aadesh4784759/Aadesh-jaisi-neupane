@@ -84,9 +84,10 @@ test('SEO5: index.html contains correct site name, schema alternateName, and fav
   assert.match(html, /<link rel="icon" type="image\/png" sizes="48x48" href="\/favicon-48x48\.png" \/>/);
   assert.match(html, /<link rel="icon" type="image\/png" sizes="96x96" href="\/favicon\.png" \/>/);
   assert.match(html, /<link rel="icon" type="image\/png" sizes="192x192" href="\/favicon-192x192\.png" \/>/);
+  assert.match(html, /<link rel="icon" type="image\/svg\+xml" href="\/icon\.svg" \/>/);
   assert.match(html, /<link rel="apple-touch-icon" sizes="180x180" href="\/apple-touch-icon\.png" \/>/);
   assert.match(html, /<meta name="msapplication-TileImage" content="\/ms-icon-144x144\.png" \/>/);
-  assert.equal((html.match(/<link[^>]+rel="icon"[^>]*>/gi) ?? []).length, 4);
+  assert.equal((html.match(/<link[^>]+rel="icon"[^>]*>/gi) ?? []).length, 5);
   assert.equal((html.match(/<link[^>]+rel="apple-touch-icon"[^>]*>/gi) ?? []).length, 14);
   assert.doesNotMatch(html, /rel="shortcut icon"/i);
   assert.doesNotMatch(html, /favicon\.svg/i);
@@ -126,7 +127,8 @@ test('SEO7: sw.js serves manifest.json network-first, revalidates icons, and seo
   assert.match(previewHtml, /<link rel="icon" type="image\/png" sizes="48x48" href="\/favicon-48x48\.png" \/>/);
   assert.match(previewHtml, /<link rel="icon" type="image\/png" sizes="96x96" href="\/favicon\.png" \/>/);
   assert.match(previewHtml, /<link rel="icon" type="image\/png" sizes="192x192" href="\/favicon-192x192\.png" \/>/);
+  assert.match(previewHtml, /<link rel="icon" type="image\/svg\+xml" href="\/icon\.svg" \/>/);
   assert.match(previewHtml, /<link rel="apple-touch-icon" sizes="180x180" href="\/apple-touch-icon\.png" \/>/);
-  assert.equal((previewHtml.match(/<link[^>]+rel="icon"[^>]*>/gi) ?? []).length, 4);
+  assert.equal((previewHtml.match(/<link[^>]+rel="icon"[^>]*>/gi) ?? []).length, 5);
   assert.equal((previewHtml.match(/<link[^>]+rel="apple-touch-icon"[^>]*>/gi) ?? []).length, 14);
 });

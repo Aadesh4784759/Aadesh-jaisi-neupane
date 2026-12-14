@@ -77,11 +77,12 @@ test('index.html has approved title, description, canonical, Open Graph, Twitter
   assert.ok(twitterImages[0].includes('content="https://aadesh-ai-global.web.app/og-image.jpg"'));
 
   const iconLinks = html.match(/<link\s+rel=["']icon["'][^>]*>/gi) ?? [];
-  assert.equal(iconLinks.length, 4);
+  assert.equal(iconLinks.length, 5);
   assert.ok(html.includes('<link rel="icon" href="/favicon.ico" sizes="any" />'));
   assert.ok(html.includes('<link rel="icon" type="image/png" sizes="48x48" href="/favicon-48x48.png" />'));
   assert.ok(html.includes('<link rel="icon" type="image/png" sizes="96x96" href="/favicon.png" />'));
   assert.ok(html.includes('<link rel="icon" type="image/png" sizes="192x192" href="/favicon-192x192.png" />'));
+  assert.ok(html.includes('<link rel="icon" type="image/svg+xml" href="/icon.svg" />'));
   const appleTouchLinks = html.match(/<link[^>]*rel=["']apple-touch-icon["'][^>]*>/gi) ?? [];
   assert.equal(appleTouchLinks.length, 14);
   assert.ok(html.includes('<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />'));
@@ -264,11 +265,12 @@ test('Official raster favicon, Apple touch icon, maskable 512 icon, 512x512 logo
   for (const htmlRel of ['index.html', 'about.html', 'ai-assistant-for-students.html', 'seo-preview.html']) {
     const htmlContent = fs.readFileSync(pub(htmlRel), 'utf-8');
     const relIcons = htmlContent.match(/<link\s+rel=["']icon["'][^>]*>/gi) ?? [];
-    assert.equal(relIcons.length, 4, `${htmlRel} must declare all 4 rel="icon" tags`);
+    assert.equal(relIcons.length, 5, `${htmlRel} must declare all 5 rel="icon" tags`);
     assert.ok(htmlContent.includes('<link rel="icon" href="/favicon.ico" sizes="any" />'));
     assert.ok(htmlContent.includes('<link rel="icon" type="image/png" sizes="48x48" href="/favicon-48x48.png" />'));
     assert.ok(htmlContent.includes('<link rel="icon" type="image/png" sizes="96x96" href="/favicon.png" />'));
     assert.ok(htmlContent.includes('<link rel="icon" type="image/png" sizes="192x192" href="/favicon-192x192.png" />'));
+    assert.ok(htmlContent.includes('<link rel="icon" type="image/svg+xml" href="/icon.svg" />'));
     const appleIcons = htmlContent.match(/<link[^>]*rel=["']apple-touch-icon["'][^>]*>/gi) ?? [];
     assert.equal(appleIcons.length, 14, `${htmlRel} must declare all 14 rel="apple-touch-icon" tags`);
     assert.ok(htmlContent.includes('<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />'));
@@ -277,7 +279,6 @@ test('Official raster favicon, Apple touch icon, maskable 512 icon, 512x512 logo
       assert.ok(htmlContent.includes('<meta name="application-name" content="Aadesh AI Global" />'));
     }
     assert.doesNotMatch(htmlContent, /rel=["']shortcut icon["']/i);
-    assert.doesNotMatch(htmlContent, /\/icon\.svg/i);
     const hrefAssets = [...htmlContent.matchAll(/<link[^>]+href=["'](?:https:\/\/aadesh-ai-global\.web\.app)?(\/[^"'#?]+\.(?:ico|png|svg|json))["']/gi)].map(
       (m) => m[1]
     );
