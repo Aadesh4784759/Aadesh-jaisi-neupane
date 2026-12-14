@@ -319,6 +319,16 @@ function detectFreshAppLaunch(): boolean {
   }
 }
 
+function safeIsNavigatorOnline(): boolean {
+  try {
+    return typeof navigator !== 'undefined' && typeof navigator.onLine === 'boolean'
+      ? navigator.onLine
+      : true;
+  } catch {
+    return true;
+  }
+}
+
 function resolveReopenNewChat(
   sessionList: ChatSession[],
   targetLanguage: string,
@@ -385,18 +395,36 @@ export default function App() {
   const healthRequestInFlightRef = useRef<boolean>(false);
   const initialLaunchState = useRef<{ sessions: ChatSession[]; sessionId: string } | null>(null);
   if (!initialLaunchState.current) {
-    const initialUser = getStoredUser();
-    const stored = getStoredSessions(initialUser.id);
-    if (isFreshLaunchRef.current) {
-      initialLaunchState.current = resolveReopenNewChat(
-        stored,
-        settings.defaultTargetLanguage,
-        initialUser.id
-      );
-    } else {
+    try {
+      const initialUser = getStoredUser();
+      const stored = getStoredSessions(initialUser.id);
+      if (isFreshLaunchRef.current) {
+        initialLaunchState.current = resolveReopenNewChat(
+          stored,
+          settings.defaultTargetLanguage,
+          initialUser.id
+        );
+      } else {
+        initialLaunchState.current = {
+          sessions: stored,
+          sessionId: stored[0]?.id || 'session-default-welcome',
+        };
+      }
+    } catch {
+      const now = Date.now();
       initialLaunchState.current = {
-        sessions: stored,
-        sessionId: stored[0]?.id || 'session-default-welcome',
+        sessions: [
+          {
+            id: `session-${now}`,
+            title: 'New Conversation',
+            createdAt: now,
+            updatedAt: now,
+            targetLanguage: settings.defaultTargetLanguage || 'en',
+            category: 'General',
+            messages: [],
+          },
+        ],
+        sessionId: `session-${now}`,
       };
     }
   }
@@ -435,9 +463,7 @@ export default function App() {
   );
   const hydratingSessionRef = useRef<{ uid: string; promise: Promise<void> } | null>(null);
   const [fbAuthUser, setFbAuthUser] = useState<FirebaseUser | null>(null);
-  const [isBrowserOnline, setIsBrowserOnline] = useState<boolean>(
-    typeof navigator !== 'undefined' ? navigator.onLine : true
-  );
+  const [isBrowserOnline, setIsBrowserOnline] = useState<boolean>(safeIsNavigatorOnline);
   const [isKeyboardOpen, setIsKeyboardOpen] = useState<boolean>(false);
   const [isAuthInitialized, setIsAuthInitialized] = useState<boolean>(false);
   const [showOnboarding, setShowOnboarding] = useState<boolean>(false);
@@ -1301,21 +1327,29 @@ export default function App() {
 
   // Apply dynamic UI color theme derived from selected color theme or user's avatar color
   useEffect(() => {
-    const presetHex = settings.colorTheme
-      ? COLOR_THEME_PRESETS.find((t) => t.id === settings.colorTheme)?.hex
-      : undefined;
-    applyAvatarDynamicTheme(presetHex || user.avatarColor, settings.dynamicAvatarTheme !== false || Boolean(presetHex));
+    try {
+      const presetHex = settings.colorTheme
+        ? COLOR_THEME_PRESETS.find((t) => t.id === settings.colorTheme)?.hex
+        : undefined;
+      applyAvatarDynamicTheme(presetHex || user.avatarColor, settings.dynamicAvatarTheme !== false || Boolean(presetHex));
+    } catch (err) {
+      console.warn('Theme application notice:', err);
+    }
   }, [settings.colorTheme, user.avatarColor, settings.dynamicAvatarTheme]);
 
   // Sync light/dark theme, font size, high-contrast classes, and Android system bars reactively
   useEffect(() => {
-    const isLight = settings.theme === 'light';
-    document.body.classList.toggle('light-theme', isLight);
-    document.documentElement.classList.toggle('dark', !isLight);
-    document.body.classList.toggle('font-size-large', settings.fontSize === 'large');
-    document.body.classList.toggle('font-size-xlarge', settings.fontSize === 'xlarge');
-    document.body.classList.toggle('high-contrast', Boolean(settings.highContrast));
-    void configureNativeSystemBars(isLight ? 'light' : 'dark');
+    try {
+      const isLight = settings.theme === 'light';
+      document.body.classList.toggle('light-theme', isLight);
+      document.documentElement.classList.toggle('dark', !isLight);
+      document.body.classList.toggle('font-size-large', settings.fontSize === 'large');
+      document.body.classList.toggle('font-size-xlarge', settings.fontSize === 'xlarge');
+      document.body.classList.toggle('high-contrast', Boolean(settings.highContrast));
+      void configureNativeSystemBars(isLight ? 'light' : 'dark');
+    } catch (err) {
+      console.warn('DOM theme sync notice:', err);
+    }
   }, [settings.theme, settings.fontSize, settings.highContrast]);
 
   // Ref holding live modal/tab state for synchronous Android hardware back-button resolution
@@ -1343,39 +1377,43 @@ export default function App() {
     let focusOutTimer: number | null = null;
 
     const updateKeyboardState = () => {
-      const vw = window.innerWidth;
-      const innerH = window.innerHeight;
-      const vvH = vv ? vv.height : innerH;
-      const isCoarsePointer =
-        typeof window.matchMedia === 'function'
-          ? window.matchMedia('(pointer: coarse)').matches
-          : false;
+      try {
+        const vw = window.innerWidth;
+        const innerH = window.innerHeight;
+        const vvH = vv ? vv.height : innerH;
+        const isCoarsePointer =
+          typeof window.matchMedia === 'function'
+            ? window.matchMedia('(pointer: coarse)').matches
+            : false;
 
-      const result = evaluateVirtualKeyboardState(
-        {
-          viewportWidth: vw,
-          windowInnerHeight: innerH,
-          visualViewportHeight: vvH,
-          baselineMaxHeight: viewportBaselineRef.current.maxHeight,
-          isEditableFocused: isEditableElement(document.activeElement),
-          nativeKeyboardOpen: nativeKeyboardOpenRef.current,
-          isCoarsePointer,
-        },
-        viewportBaselineRef.current
-      );
+        const result = evaluateVirtualKeyboardState(
+          {
+            viewportWidth: vw,
+            windowInnerHeight: innerH,
+            visualViewportHeight: vvH,
+            baselineMaxHeight: viewportBaselineRef.current.maxHeight,
+            isEditableFocused: isEditableElement(document.activeElement),
+            nativeKeyboardOpen: nativeKeyboardOpenRef.current,
+            isCoarsePointer,
+          },
+          viewportBaselineRef.current
+        );
 
-      viewportBaselineRef.current = result.nextBaseline;
-      setIsKeyboardOpen(result.isKeyboardOpen);
-      document.body.classList.toggle('keyboard-open', result.isKeyboardOpen);
+        viewportBaselineRef.current = result.nextBaseline;
+        setIsKeyboardOpen(result.isKeyboardOpen);
+        document.body.classList.toggle('keyboard-open', result.isKeyboardOpen);
 
-      if (vw < 1024 && result.effectiveHeight > 0) {
-        document.documentElement.style.setProperty('--vv-height', `${result.effectiveHeight}px`);
-      } else {
-        document.documentElement.style.removeProperty('--vv-height');
-      }
+        if (vw < 1024 && result.effectiveHeight > 0) {
+          document.documentElement.style.setProperty('--vv-height', `${result.effectiveHeight}px`);
+        } else {
+          document.documentElement.style.removeProperty('--vv-height');
+        }
 
-      if (androidBackStateRef.current.activeTab === 'chat' && (window.scrollY !== 0 || (vv && vv.offsetTop !== 0))) {
-        window.scrollTo(0, 0);
+        if (androidBackStateRef.current.activeTab === 'chat' && (window.scrollY !== 0 || (vv && vv.offsetTop !== 0))) {
+          window.scrollTo(0, 0);
+        }
+      } catch {
+        // Ignore viewport measurement errors in restricted browsers
       }
     };
 
@@ -1469,9 +1507,7 @@ export default function App() {
         return false;
       },
       onResume: () => {
-        if (typeof navigator !== 'undefined') {
-          setIsBrowserOnline(navigator.onLine);
-        }
+        setIsBrowserOnline(safeIsNavigatorOnline());
         void checkAIHealth(false);
         void refreshNotificationsList();
       },
@@ -1486,17 +1522,21 @@ export default function App() {
   useEffect(() => {
     if (typeof window === 'undefined') return;
     if (activeTab !== 'chat') {
-      window.scrollTo({ top: 0, behavior: 'auto' });
+      try {
+        window.scrollTo({ top: 0, behavior: 'auto' });
+      } catch {}
     }
   }, [activeTab]);
 
   // Sync voiceAssistant configuration whenever Read Aloud speed, pitch, or volume changes
   useEffect(() => {
-    voiceAssistant.configure({
-      rate: settings.voiceSpeed ?? 1.0,
-      pitch: settings.voicePitch ?? 1.0,
-      volume: settings.voiceVolume ?? 1.0,
-    });
+    try {
+      voiceAssistant.configure({
+        rate: settings.voiceSpeed ?? 1.0,
+        pitch: settings.voicePitch ?? 1.0,
+        volume: settings.voiceVolume ?? 1.0,
+      });
+    } catch {}
   }, [settings.voiceSpeed, settings.voicePitch, settings.voiceVolume]);
 
   // Listen for browser online / offline events, platform announcement, and Firebase Auth state
@@ -1521,74 +1561,100 @@ export default function App() {
     };
     const handleOffline = () => setIsBrowserOnline(false);
 
-    window.addEventListener('online', handleOnline);
-    window.addEventListener('offline', handleOffline);
+    try {
+      window.addEventListener('online', handleOnline);
+      window.addEventListener('offline', handleOffline);
+    } catch {}
 
-    saveStoredSettings(settings);
+    try {
+      saveStoredSettings(settings);
+    } catch {}
 
-    const unsubNotice = subscribeToPlatformAnnouncement((data) => {
-      setPlatformNotice(data);
-    });
+    let unsubNotice: () => void = () => {};
+    try {
+      unsubNotice = subscribeToPlatformAnnouncement((data) => {
+        setPlatformNotice(data);
+      });
+    } catch {
+      unsubNotice = () => {};
+    }
 
-    const unsubscribeAuth = subscribeToAuth(async (fbUser) => {
-      setFbAuthUser(fbUser);
-      setIsAuthInitialized(true);
-      if (fbUser) {
-        const isOwnerAccount =
-          (fbUser.email || '').trim().toLowerCase() === 'aadeshjaisi6@gmail.com';
-        if (isOwnerAccount && !fbUser.emailVerified) {
-          try {
-            await fbUser.reload();
-            await fbUser.getIdToken(true);
-          } catch {
-            // ignore network/reload error
+    let unsubscribeAuth: (() => void) | undefined;
+    try {
+      unsubscribeAuth = subscribeToAuth(async (fbUser) => {
+        try {
+          setFbAuthUser(fbUser);
+          setIsAuthInitialized(true);
+          if (fbUser) {
+            const isOwnerAccount =
+              (fbUser.email || '').trim().toLowerCase() === 'aadeshjaisi6@gmail.com';
+            if (isOwnerAccount && !fbUser.emailVerified) {
+              try {
+                await fbUser.reload();
+                await fbUser.getIdToken(true);
+              } catch {
+                // ignore network/reload error
+              }
+            }
+            const isVerified = Boolean(
+              fbUser.emailVerified || fbUser.providerData.some((p) => p.providerId === 'google.com')
+            );
+            if (isVerified || isOwnerAccount) {
+              await hydrateVerifiedUserSession(fbUser);
+            } else {
+              activeFbUidRef.current = null;
+              const detected = detectUserCountry();
+              setUser({
+                ...DEFAULT_USER,
+                id: fbUser?.uid || 'unauthenticated',
+                name: fbUser?.displayName || 'User',
+                username: 'user',
+                email: fbUser?.email || '',
+                country: detected.country,
+                countryFlag: detected.flag,
+                isLoggedIn: false,
+                provider: fbUser?.providerData[0]?.providerId?.includes('google') ? 'google' : 'email',
+              });
+            }
+          } else {
+            activeFbUidRef.current = null;
+            const detected = detectUserCountry();
+            setUser({
+              ...DEFAULT_USER,
+              id: 'guest_explorer',
+              name: 'Guest Explorer',
+              username: 'guest',
+              email: '',
+              country: detected.country,
+              countryFlag: detected.flag,
+              isLoggedIn: false,
+              provider: 'guest',
+            });
           }
+        } catch (err) {
+          console.warn('Auth state sync notice:', err);
+          setIsAuthInitialized(true);
         }
-        const isVerified = Boolean(
-          fbUser.emailVerified || fbUser.providerData.some((p) => p.providerId === 'google.com')
-        );
-        if (isVerified || isOwnerAccount) {
-          await hydrateVerifiedUserSession(fbUser);
-        } else {
-          activeFbUidRef.current = null;
-          const detected = detectUserCountry();
-          setUser({
-            ...DEFAULT_USER,
-            id: fbUser?.uid || 'unauthenticated',
-            name: fbUser?.displayName || 'User',
-            username: 'user',
-            email: fbUser?.email || '',
-            country: detected.country,
-            countryFlag: detected.flag,
-            isLoggedIn: false,
-            provider: fbUser?.providerData[0]?.providerId?.includes('google') ? 'google' : 'email',
-          });
-        }
-      } else {
-        activeFbUidRef.current = null;
-        const detected = detectUserCountry();
-        setUser({
-          ...DEFAULT_USER,
-          id: 'guest_explorer',
-          name: 'Guest Explorer',
-          username: 'guest',
-          email: '',
-          country: detected.country,
-          countryFlag: detected.flag,
-          isLoggedIn: false,
-          provider: 'guest',
-        });
-      }
-    });
+      });
+    } catch (err) {
+      console.warn('Auth subscription startup notice:', err);
+      setIsAuthInitialized(true);
+    }
     if (!unsubscribeAuth) {
       setIsAuthInitialized(true);
     }
 
     return () => {
-      window.removeEventListener('online', handleOnline);
-      window.removeEventListener('offline', handleOffline);
-      unsubNotice();
-      if (unsubscribeAuth) unsubscribeAuth();
+      try {
+        window.removeEventListener('online', handleOnline);
+        window.removeEventListener('offline', handleOffline);
+      } catch {}
+      try {
+        unsubNotice();
+      } catch {}
+      try {
+        if (unsubscribeAuth) unsubscribeAuth();
+      } catch {}
     };
   }, []);
 

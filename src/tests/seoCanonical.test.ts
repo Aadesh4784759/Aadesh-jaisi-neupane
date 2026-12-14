@@ -77,20 +77,14 @@ test('index.html has approved title, description, canonical, Open Graph, Twitter
   assert.ok(twitterImages[0].includes('content="https://aadesh-ai-global.web.app/og-image.jpg"'));
 
   const iconLinks = html.match(/<link\s+rel=["']icon["'][^>]*>/gi) ?? [];
-  assert.equal(iconLinks.length, 18);
-  assert.ok(html.includes('<link rel="icon" type="image/svg+xml" href="/favicon.svg" />'));
+  assert.equal(iconLinks.length, 4);
   assert.ok(html.includes('<link rel="icon" href="/favicon.ico" sizes="any" />'));
-  assert.ok(html.includes('<link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png" />'));
-  assert.ok(html.includes('<link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />'));
   assert.ok(html.includes('<link rel="icon" type="image/png" sizes="48x48" href="/favicon-48x48.png" />'));
-  assert.ok(html.includes('<link rel="icon" type="image/png" sizes="96x96" href="/favicon-96x96.png" />'));
-  assert.ok(html.includes('<link rel="icon" type="image/png" sizes="192x192" href="/android-icon-192x192.png" />'));
-  assert.ok(html.includes('<link rel="icon" type="image/png" sizes="512x512" href="/android-icon-512x512.png" />'));
-  assert.ok(html.includes('<link rel="icon" type="image/png" sizes="1200x1200" href="/icon-1200x1200.png" />'));
+  assert.ok(html.includes('<link rel="icon" type="image/png" sizes="96x96" href="/favicon.png" />'));
+  assert.ok(html.includes('<link rel="icon" type="image/png" sizes="192x192" href="/favicon-192x192.png" />'));
   const appleTouchLinks = html.match(/<link[^>]*rel=["']apple-touch-icon["'][^>]*>/gi) ?? [];
-  assert.equal(appleTouchLinks.length, 15);
-  assert.ok(html.includes('<link href="https://aadesh-ai-global.web.app/apple-touch-icon.png" rel="apple-touch-icon" />'));
-  assert.ok(html.includes('<link rel="apple-touch-icon" sizes="180x180" href="/apple-icon-180x180.png" />'));
+  assert.equal(appleTouchLinks.length, 14);
+  assert.ok(html.includes('<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />'));
   assert.ok(html.includes('<meta name="msapplication-TileImage" content="/ms-icon-144x144.png" />'));
 
   const { SUPPORTED_LANGUAGES } = await import('../data/languages.ts');
@@ -270,20 +264,14 @@ test('Official raster favicon, Apple touch icon, maskable 512 icon, 512x512 logo
   for (const htmlRel of ['index.html', 'about.html', 'ai-assistant-for-students.html', 'seo-preview.html']) {
     const htmlContent = fs.readFileSync(pub(htmlRel), 'utf-8');
     const relIcons = htmlContent.match(/<link\s+rel=["']icon["'][^>]*>/gi) ?? [];
-    assert.equal(relIcons.length, 18, `${htmlRel} must declare favicon.svg, favicon.ico, and all 16 PNG rel="icon" links`);
-    assert.ok(htmlContent.includes('<link rel="icon" type="image/svg+xml" href="/favicon.svg" />'));
+    assert.equal(relIcons.length, 4, `${htmlRel} must declare all 4 rel="icon" tags`);
     assert.ok(htmlContent.includes('<link rel="icon" href="/favicon.ico" sizes="any" />'));
-    assert.ok(htmlContent.includes('<link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png" />'));
-    assert.ok(htmlContent.includes('<link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />'));
     assert.ok(htmlContent.includes('<link rel="icon" type="image/png" sizes="48x48" href="/favicon-48x48.png" />'));
-    assert.ok(htmlContent.includes('<link rel="icon" type="image/png" sizes="96x96" href="/favicon-96x96.png" />'));
-    assert.ok(htmlContent.includes('<link rel="icon" type="image/png" sizes="192x192" href="/android-icon-192x192.png" />'));
-    assert.ok(htmlContent.includes('<link rel="icon" type="image/png" sizes="512x512" href="/android-icon-512x512.png" />'));
-    assert.ok(htmlContent.includes('<link rel="icon" type="image/png" sizes="1200x1200" href="/icon-1200x1200.png" />'));
+    assert.ok(htmlContent.includes('<link rel="icon" type="image/png" sizes="96x96" href="/favicon.png" />'));
+    assert.ok(htmlContent.includes('<link rel="icon" type="image/png" sizes="192x192" href="/favicon-192x192.png" />'));
     const appleIcons = htmlContent.match(/<link[^>]*rel=["']apple-touch-icon["'][^>]*>/gi) ?? [];
-    assert.equal(appleIcons.length, 15, `${htmlRel} must declare all 15 rel="apple-touch-icon" tags`);
-    assert.ok(htmlContent.includes('<link href="https://aadesh-ai-global.web.app/apple-touch-icon.png" rel="apple-touch-icon" />'));
-    assert.ok(htmlContent.includes('<link rel="apple-touch-icon" sizes="180x180" href="/apple-icon-180x180.png" />'));
+    assert.equal(appleIcons.length, 14, `${htmlRel} must declare all 14 rel="apple-touch-icon" tags`);
+    assert.ok(htmlContent.includes('<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />'));
     assert.ok(htmlContent.includes('<meta name="msapplication-TileImage" content="/ms-icon-144x144.png" />'));
     if (htmlRel !== 'seo-preview.html') {
       assert.ok(htmlContent.includes('<meta name="application-name" content="Aadesh AI Global" />'));

@@ -80,20 +80,16 @@ test('SEO5: index.html contains correct site name, schema alternateName, and fav
   assert.match(html, /<title>Aadesh AI Global<\/title>/);
   assert.match(html, /"name":\s*"Aadesh AI Global"/);
   assert.match(html, /"alternateName":\s*\[\s*"Aadesh AI",\s*"aadesh-ai-global\.web\.app"\s*\]/);
-  assert.match(html, /<link rel="icon" type="image\/svg\+xml" href="\/favicon\.svg" \/>/);
   assert.match(html, /<link rel="icon" href="\/favicon\.ico" sizes="any" \/>/);
-  assert.match(html, /<link rel="icon" type="image\/png" sizes="16x16" href="\/favicon-16x16\.png" \/>/);
-  assert.match(html, /<link rel="icon" type="image\/png" sizes="32x32" href="\/favicon-32x32\.png" \/>/);
   assert.match(html, /<link rel="icon" type="image\/png" sizes="48x48" href="\/favicon-48x48\.png" \/>/);
-  assert.match(html, /<link rel="icon" type="image\/png" sizes="96x96" href="\/favicon-96x96\.png" \/>/);
-  assert.match(html, /<link href="https:\/\/aadesh-ai-global\.web\.app\/apple-touch-icon\.png" rel="apple-touch-icon" \/>/);
-  assert.match(html, /<link rel="icon" type="image\/png" sizes="192x192" href="\/android-icon-192x192\.png" \/>/);
-  assert.match(html, /<link rel="icon" type="image\/png" sizes="512x512" href="\/android-icon-512x512\.png" \/>/);
-  assert.match(html, /<link rel="icon" type="image\/png" sizes="1200x1200" href="\/icon-1200x1200\.png" \/>/);
+  assert.match(html, /<link rel="icon" type="image\/png" sizes="96x96" href="\/favicon\.png" \/>/);
+  assert.match(html, /<link rel="icon" type="image\/png" sizes="192x192" href="\/favicon-192x192\.png" \/>/);
+  assert.match(html, /<link rel="apple-touch-icon" sizes="180x180" href="\/apple-touch-icon\.png" \/>/);
   assert.match(html, /<meta name="msapplication-TileImage" content="\/ms-icon-144x144\.png" \/>/);
-  assert.equal((html.match(/<link[^>]+rel="icon"[^>]*>/gi) ?? []).length, 18);
-  assert.equal((html.match(/<link[^>]+rel="apple-touch-icon"[^>]*>/gi) ?? []).length, 15);
+  assert.equal((html.match(/<link[^>]+rel="icon"[^>]*>/gi) ?? []).length, 4);
+  assert.equal((html.match(/<link[^>]+rel="apple-touch-icon"[^>]*>/gi) ?? []).length, 14);
   assert.doesNotMatch(html, /rel="shortcut icon"/i);
+  assert.doesNotMatch(html, /favicon\.svg/i);
 });
 
 test('SEO6: favicon.ico contains exactly 3 frames: 16x16, 32x32, and 48x48', () => {
@@ -126,11 +122,11 @@ test('SEO7: sw.js serves manifest.json network-first, revalidates icons, and seo
 
   const previewHtml = fs.readFileSync(path.resolve(process.cwd(), 'seo-preview.html'), 'utf8');
   assert.match(previewHtml, /<link rel="manifest" href="\/manifest\.json" \/>/);
-  assert.match(previewHtml, /<link rel="icon" type="image\/svg\+xml" href="\/favicon\.svg" \/>/);
   assert.match(previewHtml, /<link rel="icon" href="\/favicon\.ico" sizes="any" \/>/);
-  assert.match(previewHtml, /<link rel="icon" type="image\/png" sizes="96x96" href="\/favicon-96x96\.png" \/>/);
-  assert.match(previewHtml, /<link rel="icon" type="image\/png" sizes="192x192" href="\/android-icon-192x192\.png" \/>/);
-  assert.match(previewHtml, /<link href="https:\/\/aadesh-ai-global\.web\.app\/apple-touch-icon\.png" rel="apple-touch-icon" \/>/);
-  assert.equal((previewHtml.match(/<link[^>]+rel="icon"[^>]*>/gi) ?? []).length, 18);
-  assert.equal((previewHtml.match(/<link[^>]+rel="apple-touch-icon"[^>]*>/gi) ?? []).length, 15);
+  assert.match(previewHtml, /<link rel="icon" type="image\/png" sizes="48x48" href="\/favicon-48x48\.png" \/>/);
+  assert.match(previewHtml, /<link rel="icon" type="image\/png" sizes="96x96" href="\/favicon\.png" \/>/);
+  assert.match(previewHtml, /<link rel="icon" type="image\/png" sizes="192x192" href="\/favicon-192x192\.png" \/>/);
+  assert.match(previewHtml, /<link rel="apple-touch-icon" sizes="180x180" href="\/apple-touch-icon\.png" \/>/);
+  assert.equal((previewHtml.match(/<link[^>]+rel="icon"[^>]*>/gi) ?? []).length, 4);
+  assert.equal((previewHtml.match(/<link[^>]+rel="apple-touch-icon"[^>]*>/gi) ?? []).length, 14);
 });

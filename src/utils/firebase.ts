@@ -328,7 +328,20 @@ export function subscribeToAuth(callback: (user: FirebaseUser | null) => void) {
     callback(null);
     return () => {};
   }
-  return onAuthStateChanged(auth, callback);
+  try {
+    return onAuthStateChanged(
+      auth,
+      callback,
+      (err) => {
+        console.warn('Firebase auth listener notice:', err);
+        callback(null);
+      }
+    );
+  } catch (err) {
+    console.warn('Failed to attach Firebase auth listener:', err);
+    callback(null);
+    return () => {};
+  }
 }
 
 // ---------------- FIRESTORE USER & CHAT SYNC ----------------
@@ -2192,16 +2205,22 @@ export function subscribeToPlatformAnnouncement(
     onChange(null);
     return () => {};
   }
-  const ref = doc(db, 'admin_settings', 'global');
-  return onSnapshot(
-    ref,
-    (snap) => {
-      onChange(snap.exists() ? (snap.data() as any) : null);
-    },
-    () => {
-      onChange(null);
-    }
-  );
+  try {
+    const ref = doc(db, 'admin_settings', 'global');
+    return onSnapshot(
+      ref,
+      (snap) => {
+        onChange(snap.exists() ? (snap.data() as any) : null);
+      },
+      () => {
+        onChange(null);
+      }
+    );
+  } catch (err) {
+    console.warn('Platform announcement subscription notice:', err);
+    onChange(null);
+    return () => {};
+  }
 }
 
 export async function updateAdminSettingsInFirestore(settings: {
